@@ -1,10 +1,27 @@
 # Свой сервер Nervboard
 
-В примере один экземпляр Nervboard работает на Linux с Docker. Существующий
-обратный прокси на том же хосте принимает HTTPS для `board.example.org`
-и завершает TLS. Подставьте свой домен.
+## На одном компьютере
 
-## База и запуск
+При [локальном запуске](../README.md#первый-запуск-на-macos) клиент подключается к
+`NERVEBOARD_SERVER_URL=http://127.0.0.1:8787`. Адрес базы `DATABASE_URL` нужен серверу.
+В [Compose](../compose.yaml) это `postgres:5432`, при запуске через Cargo на хосте —
+`127.0.0.1:55432` из [`.env.example`](../.env.example).
+
+Если `NERVEBOARD_ALLOW_REGISTRATION` не задана, сервер разрешает регистрацию только
+при привязке к адресу loopback, например `127.0.0.1:8787` по умолчанию или `[::1]:8787`.
+Значение `true` или `1` открывает регистрацию на любом адресе, `false` или `0` закрывает.
+При закрытой регистрации сервер отвечает `403 registration_disabled` на попытку
+создать аккаунт. Вход в существующий аккаунт доступен.
+
+В образе задано `NERVEBOARD_BIND=0.0.0.0:8787`. Сервер учитывает адрес внутри
+контейнера. Локальный Compose публикует порты только на `127.0.0.1` хоста и явно
+включает регистрацию. Чтобы закрыть её, добавьте `NERVEBOARD_ALLOW_REGISTRATION=false`
+в `.env` рядом с `compose.yaml` и выполните `docker compose up -d --wait server`.
+
+## Сервер для команды
+
+В примере один экземпляр Nervboard работает на Linux с Docker. Обратный прокси
+на том же хосте принимает HTTPS для `board.example.org`. Подставьте свой домен.
 
 В PostgreSQL 18 создайте отдельную базу и назначьте роль Nervboard её владельцем.
 Сервер применяет встроенные миграции при запуске, до открытия порта.
@@ -13,17 +30,14 @@
 Создайте вне репозитория `~/nerveboard.env` с правами `0600`. В `DATABASE_URL`
 укажите доступное из контейнера имя сервера PostgreSQL и пароль в URL-кодировке.
 В примере PostgreSQL предъявляет доверенный TLS-сертификат для `db.example.org`.
+На время создания аккаунтов ограничьте доступ к домену участниками команды.
 
 ```dotenv
 DATABASE_URL=postgres://nerveboard:PASSWORD@db.example.org:5432/nerveboard?sslmode=verify-full
+NERVEBOARD_ALLOW_REGISTRATION=true
 ```
 
-В образе задано `NERVEBOARD_BIND=0.0.0.0:8787`. При таком адресе регистрация
-по умолчанию закрыта. Для первой установки ограничьте доступ к домену участниками
-команды и временно добавьте `NERVEBOARD_ALLOW_REGISTRATION=true` в `~/nerveboard.env`.
-
-Выполните команды из корня репозитория с `Cargo.lock`. Docker соберёт только
-сервер на Rust 1.100.1 и опубликует порт на `127.0.0.1` хоста.
+Из корня репозитория с `Cargo.lock` соберите образ и запустите сервер.
 
 ```sh
 docker build -t nerveboard-server:local .
@@ -49,11 +63,54 @@ curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8787/health
 
 ## Первые пользователи
 
-Запустите клиент с `NERVEBOARD_SERVER_URL=https://board.example.org` и
-зарегистрируйте участников команды. Затем удалите `NERVEBOARD_ALLOW_REGISTRATION`
-из `~/nerveboard.env`. Чтобы применить изменения, выполните `docker stop nerveboard-server`,
-затем `docker rm nerveboard-server` и повторите `docker run` выше.
+На каждом Mac запустите готовый клиент из корня репозитория с адресом вашего сервера.
 
-После входа откройте одну заметку в двух клиентах. При успешном переходе на
-WebSocket сервер отвечает `101 Switching Protocols`, и правки видны в обоих
-клиентах без перезагрузки.
+```sh
+NERVEBOARD_SERVER_URL=https://board.example.org target/debug/Nervboard.app/Contents/MacOS/nerveboard-desktop
+```
+
+Для [запуска из исходников](../README.md#сборка-и-разработка) замените путь к клиенту
+на `cargo run --locked -p nerveboard-desktop`. Проверьте адрес под формой входа.
+
+После регистрации участников установите `NERVEBOARD_ALLOW_REGISTRATION=false`
+в `~/nerveboard.env`. Выполните `docker stop nerveboard-server`, затем
+`docker rm nerveboard-server` и повторите `docker run` выше. Войдите под двумя
+аккаунтами и [проверьте совместную правку](../README.md#одна-заметка-в-двух-окнах).
+Кнопка **Пригласить** даёт доступ к пространству уже зарегистрированному пользователю.
+
+## Резервная копия и пробное восстановление
+
+Из корня репозитория сохраните архив базы Compose в домашний каталог.
+
+```sh
+nervboard_pg() { docker compose exec -T postgres "$@"; }
+archive=$(mktemp "$HOME/nerveboard.dump.XXXXXXXX") &&
+  nervboard_pg pg_dump -U nerveboard -Fc nerveboard > "$archive" &&
+  echo "Архив $archive"
+```
+
+После успешного `pg_dump` выполните следующий блок в том же терминале. Для проверки
+другого архива сначала задайте `archive=/путь/к/архиву`. Копия останется в отдельной
+базе того же PostgreSQL. Если имя занято, `createdb` остановит блок до восстановления.
+
+```sh
+(
+  set -e
+  restored=nerveboard_restore_$(date +%Y%m%d_%H%M%S)
+  nervboard_pg createdb -U nerveboard -T template0 "$restored"
+  nervboard_pg pg_restore -U nerveboard -d "$restored" \
+    --single-transaction --no-owner --no-privileges < "$archive"
+  for db in nerveboard "$restored"; do
+    nervboard_pg psql -X -U nerveboard -d "$db" -v ON_ERROR_STOP=1 \
+      -c 'SELECT current_database(), (SELECT count(*) FROM users) AS users,
+                 count(*) AS pages, coalesce(sum(revision), 0) AS revisions FROM pages'
+  done
+)
+```
+
+Если за время проверки данные не менялись, число пользователей, заметок и сумма
+их версий должны совпасть.
+
+Для внешней базы запустите оба блока с утилитами PostgreSQL 18 и `nervboard_pg() { "$@"; }`.
+Экспортируйте `PGHOST`, `PGPORT`, `PGSSLMODE=verify-full` и подставьте имена своей базы и роли.
+Для `createdb` нужна роль с правом создавать базы.
