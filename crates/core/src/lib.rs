@@ -165,6 +165,8 @@ pub struct Issue {
     pub version: i64,
 }
 
+pub const MAX_ISSUE_TITLE_CHARS: usize = 250;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreateIssue {
     pub title: String,

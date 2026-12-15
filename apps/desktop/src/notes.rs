@@ -168,6 +168,7 @@ impl Editor {
         if text_changed {
             self.preview_links(cx);
         }
+        self.finish_created_link();
         cx.notify();
     }
 
@@ -328,7 +329,10 @@ impl Render for Editor {
             .gap_3()
             .child(self.status())
             .child(div().flex_1())
-            .when(self.editable, |this| this.child(self.link_button(cx)))
+            .when(self.editable, |this| {
+                this.child(self.create_issue_button(cx))
+                    .child(self.link_button(cx))
+            })
             .when(self.editable, |this| {
                 this.child(
                     Button::new("undo")
@@ -350,6 +354,9 @@ impl Render for Editor {
             .pb(px(14.))
             .child(toolbar)
             .when(self.links.picking, |this| this.child(self.picker(cx)))
+            .when_some(self.issue_creation_message(), |this, msg| {
+                this.child(warning(msg))
+            })
             .when_some(self.warning_message(), |this, msg| this.child(warning(msg)))
             .when(self.edit_error.is_some(), |this| {
                 this.child(self.recovery_actions(cx))

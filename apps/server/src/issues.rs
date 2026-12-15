@@ -2,10 +2,10 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, put},
 };
 use chrono::{Datelike, NaiveDate};
-use nerveboard_core::{CreateIssue, Issue, IssueStatus, UpdateIssue};
+use nerveboard_core::{CreateIssue, Issue, IssueStatus, MAX_ISSUE_TITLE_CHARS, UpdateIssue};
 use serde::{Deserialize, de::value::StrDeserializer};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
@@ -15,6 +15,10 @@ use crate::{AppError, AppState, auth::CurrentUser, label, members::Scope};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/spaces/{id}/issues", get(list_issues).post(create_issue))
+        .route(
+            "/spaces/{id}/issue-requests/{request}",
+            put(retryable_create),
+        )
         .route("/issues/{id}", get(get_issue).patch(update_issue))
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
@@ -41,12 +45,52 @@ async fn create_issue(
     Path(space_id): Path<Uuid>,
     Json(input): Json<CreateIssue>,
 ) -> Result<(StatusCode, Json<Issue>), AppError> {
+    create(&state, user.id, space_id, None, input).await
+}
+
+async fn retryable_create(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((space_id, request_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<CreateIssue>,
+) -> Result<(StatusCode, Json<Issue>), AppError> {
+    create(&state, user.id, space_id, Some(request_id), input).await
+}
+
+async fn create(
+    state: &AppState,
+    actor: Uuid,
+    space_id: Uuid,
+    request_id: Option<Uuid>,
+    input: CreateIssue,
+) -> Result<(StatusCode, Json<Issue>), AppError> {
     let mut tx = state.pool.begin().await?;
-    let role = Scope::Space.role(&mut tx, user.id, space_id).await?;
+    let role = Scope::Space.role(&mut tx, actor, space_id).await?;
     if !role.can_write() {
         return Err(AppError::forbidden());
     }
-    let title = label(&input.title, 250)?;
+    if let Some(request_id) = request_id {
+        // Serialize retries before looking up the request or allocating a task key.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("issue-create:{space_id}:{actor}:{request_id}"))
+            .execute(&mut *tx)
+            .await?;
+        if let Some(issue) = sqlx::query(
+            "SELECT * FROM issues
+             WHERE space_id = $1 AND creation_actor = $2 AND creation_request = $3",
+        )
+        .bind(space_id)
+        .bind(actor)
+        .bind(request_id)
+        .try_map(read_issue)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            tx.commit().await?;
+            return Ok((StatusCode::OK, Json(issue)));
+        }
+    }
+    let title = label(&input.title, MAX_ISSUE_TITLE_CHARS)?;
     let (start, due) = validate_dates(input.start_date.as_deref(), input.due_date.as_deref())?;
     let (workspace_id, name): (Uuid, String) =
         sqlx::query_as("SELECT workspace_id, name FROM spaces WHERE id = $1")
@@ -63,8 +107,9 @@ async fn create_issue(
              SET last_number = issue_counters.last_number + 1
              RETURNING workspace_id, prefix || '-' || last_number AS key
          )
-         INSERT INTO issues (id, workspace_id, space_id, key, title, status, start_date, due_date)
-         SELECT $3, workspace_id, $4, key, $5, $6, $7, $8 FROM allocated
+         INSERT INTO issues (id, workspace_id, space_id, key, title, status, start_date, due_date,
+                             creation_actor, creation_request)
+         SELECT $3, workspace_id, $4, key, $5, $6, $7, $8, $9, $10 FROM allocated
          RETURNING *",
     )
     .bind(workspace_id)
@@ -75,6 +120,8 @@ async fn create_issue(
     .bind(status_name(input.status))
     .bind(start)
     .bind(due)
+    .bind(request_id.map(|_| actor))
+    .bind(request_id)
     .try_map(read_issue)
     .fetch_one(&mut *tx)
     .await?;
@@ -119,7 +166,7 @@ async fn update_issue(
     if !role.can_write() {
         return Err(AppError::forbidden());
     }
-    let title = label(&input.title, 250)?;
+    let title = label(&input.title, MAX_ISSUE_TITLE_CHARS)?;
     let (start, due) = validate_dates(input.start_date.as_deref(), input.due_date.as_deref())?;
     let issue = sqlx::query(
         "UPDATE issues SET title = $4, status = $5, start_date = $6, due_date = $7,

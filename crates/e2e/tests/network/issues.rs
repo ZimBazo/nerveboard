@@ -1,5 +1,5 @@
 use anyhow::Result;
-use nerveboard_core::{CreateIssue, IssueStatus, UpdateIssue};
+use nerveboard_core::{CreateIssue, IssueStatus, Role, UpdateIssue};
 use nerveboard_whiteboard::{Point, Shape, ShapeKind};
 use uuid::Uuid;
 
@@ -15,6 +15,43 @@ pub(super) fn issue_card(issue_id: Uuid) -> Shape {
             issue_id,
         },
     }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL via TEST_DATABASE_URL"]
+async fn concurrent_issue_creation_retries_share_one_task_and_key() -> Result<()> {
+    with_server(async |server| {
+        let (alice, bob, space) = shared_space(&server.start().await?).await?;
+        let request = Uuid::now_v7();
+        let draft = CreateIssue {
+            title: "Plan delivery".into(),
+            status: IssueStatus::Todo,
+            start_date: None,
+            due_date: None,
+        };
+        let (first, retry) = tokio::try_join!(
+            alice.create_issue_once(space.id, request, &draft),
+            alice.create_issue_once(space.id, request, &draft),
+        )?;
+        assert_eq!(retry, first);
+        assert_eq!(bob.issues(space.id).await?, [first.clone()]);
+        assert_eq!(first.key, "DEL-1");
+
+        let bob_issue = bob.create_issue_once(space.id, request, &draft).await?;
+        assert_ne!(bob_issue.id, first.id);
+        assert_eq!(bob_issue.key, "DEL-2");
+        let bob_user = bob.me().await?;
+        alice
+            .change_space_role(space.id, bob_user.id, Role::Viewer)
+            .await?;
+        expect_error(
+            bob.create_issue_once(space.id, request, &draft).await,
+            "forbidden",
+        );
+        assert_eq!(alice.create_issue(space.id, &draft).await?.key, "DEL-3");
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

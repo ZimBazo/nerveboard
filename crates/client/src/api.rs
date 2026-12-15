@@ -143,6 +143,17 @@ impl Client {
         self.post(&format!("/spaces/{space_id}/issues"), req).await
     }
 
+    /// Retry with the same request ID to recover the task after a lost response.
+    pub async fn create_issue_once(
+        &self,
+        space_id: Uuid,
+        request_id: Uuid,
+        req: &CreateIssue,
+    ) -> Result<Issue> {
+        let path = format!("/spaces/{space_id}/issue-requests/{request_id}");
+        self.json(self.request(Method::PUT, &path)?.json(req)).await
+    }
+
     pub async fn update_issue(&self, issue_id: Uuid, req: &UpdateIssue) -> Result<Issue> {
         self.patch(&format!("/issues/{issue_id}"), req).await
     }

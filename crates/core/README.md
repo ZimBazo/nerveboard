@@ -22,11 +22,14 @@
 | GET | `/pages/{id}` | — | `Snapshot` |
 | GET | `/pages/{id}/sync` | — | WebSocket |
 | GET / POST | `/spaces/{id}/issues` | POST `CreateIssue` | `Vec<Issue>` / `Issue` |
+| PUT | `/spaces/{id}/issue-requests/{request}` | `CreateIssue` | `Issue` |
 | GET | `/issues/{id}` | — | `Issue` |
 | PATCH | `/issues/{id}` | `UpdateIssue` | `Issue` |
 
 `GET /issues/{id}` возвращает текущую версию задачи всем участникам её команды, включая `viewer`.
 Если задачи нет или пользователь не входит в её команду, сервер возвращает `404 not_found`.
+
+Для создания с возможностью повтора клиент генерирует UUID запроса и сохраняет его до получения ответа. Первый успешный `PUT` возвращает `201`. Повтор с тем же UUID от того же пользователя в той же команде возвращает `200` и текущую карточку с прежним ID. Сервер проверяет право записи при каждом обращении.
 
 Статусы задач — `backlog`, `todo`, `in_progress`, `done`. Даты `start_date` и `due_date`
 передаются как `YYYY-MM-DD` или `null`. При изменении задачи клиент передаёт в `version`

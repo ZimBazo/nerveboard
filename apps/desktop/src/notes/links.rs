@@ -1,3 +1,5 @@
+mod creation;
+
 use gpui::{prelude::*, *};
 use gpui_kit::{
     TestSupportExt,
@@ -25,8 +27,10 @@ pub(super) struct Links {
     visible: Vec<Issue>,
     loading: bool,
     loaded: bool,
+    reload_after_fetch: bool,
     pub(super) picking: bool,
     error: Option<String>,
+    creation: creation::Creation,
 }
 
 impl Links {
@@ -37,8 +41,10 @@ impl Links {
             visible: vec![],
             loading: false,
             loaded: false,
+            reload_after_fetch: false,
             picking: false,
             error: None,
+            creation: creation::Creation::default(),
         }
     }
 }
@@ -91,8 +97,11 @@ impl Editor {
             let result = job.await.map_err(anyhow::Error::from).and_then(|v| v);
             let _ = this.update(cx, |editor, cx| {
                 let links = &mut editor.links;
-                links.loaded = true;
                 links.loading = false;
+                if std::mem::take(&mut links.reload_after_fetch) {
+                    return editor.fetch_issues(cx);
+                }
+                links.loaded = true;
                 match result {
                     Ok(mut issues) => {
                         issues.retain(|issue| issue.space_id == id);

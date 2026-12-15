@@ -6,6 +6,7 @@ use gpui_kit::component::{
     date_picker::{DatePicker, DatePickerState},
     input::{Input, InputEvent, InputState},
 };
+use nerveboard_core::MAX_ISSUE_TITLE_CHARS;
 
 pub(super) struct Editor {
     base: Option<Issue>,
@@ -167,10 +168,12 @@ impl Tasks {
         }
         let draft = editor.fields(cx);
         if draft.title.is_empty()
-            || draft.title.chars().count() > 250
+            || draft.title.chars().count() > MAX_ISSUE_TITLE_CHARS
             || draft.title.contains(char::is_control)
         {
-            self.error = Some("Введите название в одну строку, от 1 до 250 символов.".into());
+            self.error = Some(format!(
+                "Введите название в одну строку, от 1 до {MAX_ISSUE_TITLE_CHARS} символов."
+            ));
             cx.notify();
             return;
         }
