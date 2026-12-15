@@ -1,0 +1,487 @@
+use gpui::{prelude::*, *};
+use gpui_kit::component::{
+    Disableable, FocusTrapElement, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+};
+use nerveboard_core::{AddMember, ApiError, Member, Role};
+
+use crate::{Desktop, shell::list_item, ui::*};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    SwitchWorkspace,
+    Workspace,
+    Space,
+    Page,
+    WorkspaceMembers,
+    SpaceMembers,
+}
+
+impl Form {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::SwitchWorkspace => "Рабочие области",
+            Self::Workspace => "Создать рабочую область",
+            Self::Space => "Создать пространство",
+            Self::Page => "Создать заметку",
+            Self::WorkspaceMembers => "Участники области",
+            Self::SpaceMembers => "Участники пространства",
+        }
+    }
+
+    fn members(self) -> bool {
+        matches!(self, Self::WorkspaceMembers | Self::SpaceMembers)
+    }
+}
+
+pub struct Dialog {
+    form: Form,
+    input: Entity<InputState>,
+    members: Vec<Member>,
+    role: Role,
+    actor: Role,
+}
+
+impl Desktop {
+    pub fn show_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || (!form.members() && !self.can_leave(cx)) {
+            return;
+        }
+        let placeholder = match form {
+            Form::Page => "Заголовок заметки",
+            Form::Workspace => "Название компании или команды",
+            Form::Space => "Название проекта или команды",
+            _ => "Электронная почта",
+        };
+        let actor = if form == Form::SpaceMembers {
+            self.space.as_ref().map(|s| s.role)
+        } else {
+            self.workspace.as_ref().map(|w| w.role)
+        }
+        .unwrap_or(Role::Viewer);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                app.submit(window, cx);
+            }
+        })
+        .detach();
+        if form == Form::SwitchWorkspace || (form.members() && !actor.can_manage()) {
+            window.focus(&self.dialog_focus, cx);
+        } else {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        self.dialog = Some(Dialog {
+            form,
+            input,
+            members: vec![],
+            role: Role::Member,
+            actor,
+        });
+        self.error = None;
+        cx.notify();
+        if form.members()
+            && let Some(client) = self.client.clone()
+        {
+            let scope = if form == Form::SpaceMembers {
+                self.space.as_ref().map(|s| s.id)
+            } else {
+                self.workspace.as_ref().map(|w| w.id)
+            };
+            let Some(id) = scope else {
+                return;
+            };
+            self.request(
+                window,
+                cx,
+                async move {
+                    if form == Form::SpaceMembers {
+                        client.space_members(id).await
+                    } else {
+                        client.workspace_members(id).await
+                    }
+                },
+                |app, members, _, _| {
+                    if let Some(dialog) = &mut app.dialog {
+                        dialog.members = members;
+                    }
+                },
+            );
+        }
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.dialog = None;
+        self.error = None;
+        if self.section == crate::shell::Section::Notes
+            && let Some(editor) = &self.editor
+        {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (Some(dialog), Some(client)) = (&self.dialog, self.client.clone()) else {
+            return;
+        };
+        let value = dialog.input.read(cx).value().trim().to_owned();
+        let form = dialog.form;
+        if form.members() {
+            return self.add_member(form, dialog.role, value, window, cx);
+        }
+        if value.is_empty() {
+            return self.fail("Введите название.", cx);
+        }
+        let limit = if form == Form::Page { 250 } else { 100 };
+        if value.chars().count() > limit {
+            return self.fail(
+                format!("Максимальная длина названия — {limit} символов."),
+                cx,
+            );
+        }
+        if !self.can_leave(cx) {
+            return;
+        }
+        match form {
+            Form::Workspace => self.request(
+                window,
+                cx,
+                async move { client.create_workspace(&value).await },
+                |app, workspace, window, cx| {
+                    app.dialog = None;
+                    app.workspaces.push(workspace.clone());
+                    app.workspace = Some(workspace);
+                    app.spaces.clear();
+                    app.set_space(None, vec![], window, cx);
+                },
+            ),
+            Form::Space => {
+                let Some(id) = self.workspace.as_ref().map(|w| w.id) else {
+                    return;
+                };
+                self.request(
+                    window,
+                    cx,
+                    async move { client.create_space(id, &value).await },
+                    |app, space, window, cx| {
+                        app.dialog = None;
+                        app.spaces.push(space.clone());
+                        app.set_space(Some(space), vec![], window, cx);
+                    },
+                );
+            }
+            Form::Page => {
+                let Some(id) = self.space.as_ref().map(|s| s.id) else {
+                    return;
+                };
+                self.request(
+                    window,
+                    cx,
+                    async move { client.create_page(id, &value).await },
+                    |app, page, window, cx| {
+                        app.dialog = None;
+                        app.pages.push(page.clone());
+                        app.open_page(page, window, cx);
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn add_member(
+        &mut self,
+        form: Form,
+        role: Role,
+        email: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !email.contains('@') {
+            return self.fail("Введите почту зарегистрированного пользователя.", cx);
+        }
+        let (Some(workspace), Some(client)) = (&self.workspace, self.client.clone()) else {
+            return;
+        };
+        let workspace_id = workspace.id;
+        let manage = workspace.role.can_manage();
+        let space = if form == Form::SpaceMembers {
+            self.space.as_ref().map(|s| s.id)
+        } else {
+            None
+        };
+        let req = AddMember { email, role };
+        self.request(
+            window,
+            cx,
+            async move {
+                let Some(space_id) = space else {
+                    return client.add_workspace_member(workspace_id, &req).await;
+                };
+                // A space administrator must never be granted workspace administration implicitly.
+                let mut joined = false;
+                if manage {
+                    let parent_role = if req.role == Role::Viewer {
+                        Role::Viewer
+                    } else {
+                        Role::Member
+                    };
+                    let parent = AddMember {
+                        email: req.email.clone(),
+                        role: parent_role,
+                    };
+                    match client.add_workspace_member(workspace_id, &parent).await {
+                        Ok(_) => joined = true,
+                        Err(error)
+                            if error
+                                .downcast_ref::<ApiError>()
+                                .is_some_and(|e| e.code == "already_member") => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                match client.add_space_member(space_id, &req).await {
+                    Err(_) if joined => anyhow::bail!(
+                        "В рабочую область участник добавлен. Повторите добавление в пространство."
+                    ),
+                    Err(error)
+                        if !manage
+                            && error
+                                .downcast_ref::<ApiError>()
+                                .is_some_and(|e| e.code == "user_not_found") =>
+                    {
+                        anyhow::bail!("Сначала добавьте человека в рабочую область.")
+                    }
+                    result => result,
+                }
+            },
+            |app, member, window, cx| {
+                if let Some(dialog) = &mut app.dialog {
+                    dialog.members.insert(0, member);
+                    dialog
+                        .input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    window.focus(&dialog.input.focus_handle(cx), cx);
+                }
+            },
+        );
+    }
+
+    pub fn modal(&self, dialog: &Dialog, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let form = dialog.form;
+        let panel = column()
+            .w(px(466.))
+            .gap_4()
+            .p_5()
+            .bg(rgb(PAPER))
+            .rounded(px(13.))
+            .shadow_lg()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(form.title()),
+                    )
+                    .child(
+                        icon_button("close-dialog", Glyph::X, "Закрыть")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
+                    ),
+            )
+            .when_some(self.error.as_deref(), |this, error| {
+                this.child(warning(error))
+            })
+            .map(|this| match form {
+                Form::SwitchWorkspace => this.child(self.workspace_picker(cx)),
+                _ if form.members() => this.child(self.member_form(dialog, cx)),
+                _ => this
+                    .child(
+                        Input::new(&dialog.input)
+                            .id("create-name")
+                            .readonly(self.busy)
+                            .aria_label("Название"),
+                    )
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel")
+                                    .ghost()
+                                    .label("Отмена")
+                                    .disabled(self.busy)
+                                    .on_click(
+                                        cx.listener(|app, _, window, cx| app.dismiss(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("create-submit")
+                                    .primary()
+                                    .label("Создать")
+                                    .loading(self.busy)
+                                    .on_click(
+                                        cx.listener(|app, _, window, cx| app.submit(window, cx)),
+                                    ),
+                            ),
+                    ),
+            })
+            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    app.dismiss(window, cx);
+                }
+            }))
+            .focus_trap("dialog", &self.dialog_focus);
+        row()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .justify_center()
+            .bg(rgba(0x17193750))
+            .child(panel)
+    }
+
+    fn workspace_picker(&self, cx: &Context<Self>) -> Div {
+        let current = self.workspace.as_ref().map(|w| w.id);
+        column()
+            .gap_3()
+            .child(
+                column()
+                    .id("workspace-list")
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(self.workspaces.iter().enumerate().map(|(idx, workspace)| {
+                        let id = workspace.id;
+                        list_item(
+                            ("workspace", idx),
+                            Glyph::Building2,
+                            &workspace.name,
+                            current == Some(id),
+                        )
+                        .child(caption(role_label(workspace.role)))
+                        .on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                app.dismiss(window, cx);
+                                if current != Some(id) {
+                                    app.reload(Some(id), None, window, cx);
+                                }
+                            },
+                        ))
+                    })),
+            )
+            .child(
+                Button::new("new-workspace")
+                    .icon(icon(Glyph::Plus, 15.))
+                    .label(Form::Workspace.title())
+                    .on_click(
+                        cx.listener(|app, _, window, cx| {
+                            app.show_form(Form::Workspace, window, cx)
+                        }),
+                    ),
+            )
+    }
+
+    fn member_form(&self, dialog: &Dialog, cx: &Context<Self>) -> Div {
+        let in_space = dialog.form == Form::SpaceMembers;
+        let title = if in_space {
+            self.space.as_ref().map(|s| &s.name)
+        } else {
+            self.workspace.as_ref().map(|w| &w.name)
+        };
+        let hint = if !in_space {
+            "Доступ к каждому пространству выдаётся отдельно."
+        } else if self.workspace.as_ref().is_some_and(|w| w.role.can_manage()) {
+            "Если у пользователя ещё нет доступа к рабочей области, добавим его и туда."
+        } else {
+            "Добавить можно только участника рабочей области."
+        };
+        let roles = [Role::Member, Role::Viewer, Role::Admin];
+        column()
+            .gap_3()
+            .when_some(title, |this, name| {
+                this.child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone()),
+                )
+            })
+            .when(dialog.actor.can_manage(), |this| {
+                this.child(caption(hint))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&dialog.input)
+                                        .id("member-email")
+                                        .readonly(self.busy),
+                                ),
+                            )
+                            .child(
+                                Button::new("member-submit")
+                                    .primary()
+                                    .label("Добавить")
+                                    .loading(self.busy)
+                                    .on_click(
+                                        cx.listener(|app, _, window, cx| app.submit(window, cx)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        row().gap_1().children(
+                            roles
+                                .into_iter()
+                                .filter(|r| *r != Role::Admin || dialog.actor == Role::Owner)
+                                .map(|role| {
+                                    Button::new(role.as_str())
+                                        .small()
+                                        .label(role_label(role))
+                                        .selected(dialog.role == role)
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            if let Some(dialog) = &mut app.dialog {
+                                                dialog.role = role;
+                                                cx.notify();
+                                            }
+                                        }))
+                                }),
+                        ),
+                    )
+            })
+            .child(
+                column()
+                    .id("members")
+                    .max_h(px(214.))
+                    .overflow_y_scroll()
+                    .children(dialog.members.iter().map(|member| {
+                        row()
+                            .py_2()
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .flex_none()
+                            .child(avatar(&member.user.display_name, 32.))
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(member.user.display_name.clone()))
+                                    .child(caption(member.user.email.clone()).truncate()),
+                            )
+                            .child(caption(role_label(member.role)))
+                    })),
+            )
+    }
+}

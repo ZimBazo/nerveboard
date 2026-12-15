@@ -1,0 +1,24 @@
+[package]
+name = "nerveboard-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+native-tests = ["gpui-kit/driver"]
+
+[dependencies]
+anyhow.workspace = true
+chrono = { version = "0.4", features = ["clock"] }
+futures-util.workspace = true
+gpui.workspace = true
+gpui-kit.workspace = true
+nerveboard-client.workspace = true
+nerveboard-core.workspace = true
+nerveboard-live = { path = "../../crates/live" }
+nerveboard-mods = { path = "../../crates/mods" }
+nerveboard-nervbot = { path = "../../crates/nervbot" }
+nerveboard-whiteboard = { path = "../../crates/whiteboard" }
+tokio.workspace = true
+uuid.workspace = true

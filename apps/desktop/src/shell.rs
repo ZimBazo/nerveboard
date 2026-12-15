@@ -1,0 +1,560 @@
+use gpui::{prelude::*, *};
+use gpui_kit::TestSupportExt;
+use gpui_kit::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    spinner::Spinner,
+};
+use nerveboard_core::{Page, Space, User};
+use nerveboard_live::LiveNote;
+use uuid::Uuid;
+
+use crate::{Desktop, board, dialogs::Form, notes::Editor, tasks, tools, ui::*};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Section {
+    Notes,
+    Tasks,
+    Board,
+    Tools,
+}
+
+impl Desktop {
+    pub fn reload(
+        &mut self,
+        workspace_id: Option<Uuid>,
+        space_id: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || !self.can_leave(cx) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.request(
+            window,
+            cx,
+            async move {
+                let workspaces = client.workspaces().await?;
+                let workspace = workspaces
+                    .iter()
+                    .find(|w| Some(w.id) == workspace_id)
+                    .or(workspaces.first())
+                    .cloned();
+                let spaces = match &workspace {
+                    Some(workspace) => client.spaces(workspace.id).await?,
+                    None => vec![],
+                };
+                let space = spaces
+                    .iter()
+                    .find(|s| Some(s.id) == space_id)
+                    .or(spaces.first())
+                    .cloned();
+                let pages = match &space {
+                    Some(space) => client.pages(space.id).await?,
+                    None => vec![],
+                };
+                Ok((workspaces, workspace, spaces, space, pages))
+            },
+            |app, (workspaces, workspace, spaces, space, pages), window, cx| {
+                // A keystroke may have arrived while the HTTP request was in flight.
+                if !app.can_leave(cx) {
+                    return;
+                }
+                app.workspaces = workspaces;
+                app.workspace = workspace;
+                app.spaces = spaces;
+                app.set_space(space, pages, window, cx);
+            },
+        );
+    }
+
+    pub fn set_space(
+        &mut self,
+        space: Option<Space>,
+        pages: Vec<Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.space != space {
+            self.editor = None;
+            self.tasks = None;
+            self.board = None;
+            self.tools = None;
+            self.section = Section::Notes;
+        }
+        self.space = space;
+        self.pages = pages;
+        let still_open = self.editor.as_ref().is_some_and(|editor| {
+            self.pages
+                .iter()
+                .any(|page| page.id == editor.read(cx).page.id)
+        });
+        if !still_open {
+            self.editor = None;
+            if let Some(page) = self.pages.first().cloned() {
+                self.open_page(page, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some(editor) = &self.editor
+            && editor.read(cx).page.id == page.id
+        {
+            self.section = Section::Notes;
+            window.focus(&editor.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if !self.can_leave(cx) {
+            return;
+        }
+        let (Some(client), Some(space)) = (self.client.clone(), &self.space) else {
+            return;
+        };
+        if page.space_id != space.id {
+            return;
+        }
+        let live = LiveNote::open(client, page.id, &self.runtime);
+        let editor = cx.new(|cx| Editor::new(page, space.role.can_write(), live, window, cx));
+        self.error = None;
+        self.section = Section::Notes;
+        window.focus(&editor.focus_handle(cx), cx);
+        self.editor = Some(editor);
+        cx.notify();
+    }
+
+    fn switch(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || section == self.section || !self.can_leave(cx) {
+            return;
+        }
+        let (Some(client), Some(space)) = (&self.client, &self.space) else {
+            return;
+        };
+        let runtime = &self.runtime;
+        match section {
+            Section::Tasks if self.tasks.is_none() => {
+                self.tasks = Some(cx.new(|cx| {
+                    tasks::Tasks::new(client.clone(), space.clone(), runtime.clone(), window, cx)
+                }));
+            }
+            Section::Board if self.board.is_none() => {
+                self.board = Some(cx.new(|cx| {
+                    board::Board::new(client.clone(), space.clone(), runtime.clone(), window, cx)
+                }));
+            }
+            Section::Tools if self.tools.is_none() => {
+                self.tools = Some(cx.new(|cx| {
+                    tools::Tools::new(client.clone(), space.clone(), runtime.clone(), window, cx)
+                }));
+            }
+            Section::Notes => {
+                if let Some(editor) = &self.editor {
+                    window.focus(&editor.focus_handle(cx), cx);
+                }
+            }
+            _ => {}
+        }
+        self.section = section;
+        self.error = None;
+        cx.notify();
+    }
+
+    pub fn shell(&self, user: &User, cx: &Context<Self>) -> Div {
+        let main = column()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when_some(self.space.as_ref(), |this, space| {
+                this.child(self.header(space, cx))
+            })
+            .when(self.dialog.is_none(), |this| {
+                this.when_some(self.error.as_deref(), |this, error| {
+                    this.child(
+                        row()
+                            .mx_4()
+                            .mt_2()
+                            .gap_1()
+                            .child(div().flex_1().child(warning(error)))
+                            .child(icon_button("dismiss-error", Glyph::X, "Закрыть").on_click(
+                                cx.listener(|app, _, _, cx| {
+                                    app.error = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                })
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.content(cx)),
+            );
+        row().size_full().child(self.sidebar(user, cx)).child(main)
+    }
+
+    fn sidebar(&self, user: &User, cx: &Context<Self>) -> Div {
+        let workspace = self.workspace.as_ref();
+        let name = workspace
+            .map(|w| w.name.as_str())
+            .unwrap_or("Рабочие области");
+        let brand = row()
+            .px_2()
+            .justify_between()
+            .h(px(48.))
+            .flex_none()
+            .child(
+                row().gap_2().child(logo(24.)).child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Nervboard"),
+                ),
+            )
+            .child(
+                icon_button("refresh", Glyph::RefreshCw, "Обновить списки")
+                    .loading(self.busy && self.dialog.is_none())
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.reload(
+                            app.workspace.as_ref().map(|w| w.id),
+                            app.space.as_ref().map(|s| s.id),
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        let switcher = row()
+            .id("workspaces")
+            .test_support()
+            .mt_1()
+            .h(px(38.))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .cursor_pointer()
+            .rounded(px(7.))
+            .bg(rgb(PAPER))
+            .border_1()
+            .border_color(rgb(LINE))
+            .hover(|s| s.border_color(rgb(0xbfc3cc)))
+            .child(icon(Glyph::Building2, 16.).text_color(rgb(MUTED)))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name.to_owned()),
+            )
+            .child(icon(Glyph::ChevronsUpDown, 14.).text_color(rgb(MUTED)))
+            .on_click(
+                cx.listener(|app, _, window, cx| app.show_form(Form::SwitchWorkspace, window, cx)),
+            );
+        let current_space = self.space.as_ref().map(|s| s.id);
+        let spaces = column()
+            .flex_none()
+            .gap(px(2.))
+            .mt_4()
+            .child(
+                self.list_header(
+                    "Пространства",
+                    workspace
+                        .is_some_and(|w| w.role.can_manage())
+                        .then_some(Form::Space),
+                    cx,
+                ),
+            )
+            .children(self.spaces.iter().enumerate().map(|(idx, space)| {
+                let workspace_id = space.workspace_id;
+                let id = space.id;
+                list_item(
+                    ("space", idx),
+                    Glyph::Box,
+                    &space.name,
+                    current_space == Some(id),
+                )
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if app.space.as_ref().map(|s| s.id) != Some(id) {
+                        app.reload(Some(workspace_id), Some(id), window, cx);
+                    }
+                }))
+            }));
+        let current_page = self.editor.as_ref().map(|editor| editor.read(cx).page.id);
+        let lists = column()
+            .id("navigation")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(workspace.is_some(), |this| this.child(spaces))
+            .when_some(self.space.as_ref(), |this, space| {
+                this.child(
+                    column()
+                        .mt_5()
+                        .flex_none()
+                        .gap(px(2.))
+                        .child(self.list_header(
+                            "Заметки",
+                            space.role.can_write().then_some(Form::Page),
+                            cx,
+                        ))
+                        .children(self.pages.iter().enumerate().map(|(idx, page)| {
+                            let page = page.clone();
+                            list_item(
+                                ("page", idx),
+                                Glyph::FileText,
+                                &page.title,
+                                current_page == Some(page.id) && self.section == Section::Notes,
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| app.open_page(page.clone(), window, cx),
+                            ))
+                        })),
+                )
+            });
+        let account = row()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .flex_none()
+            .py_3()
+            .gap_2()
+            .px_1()
+            .child(avatar(&user.display_name, 31.))
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(user.display_name.clone()),
+                    )
+                    .child(caption(user.email.clone()).truncate()),
+            )
+            .child(
+                icon_button("logout", Glyph::LogOut, "Выйти из аккаунта")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|app, _, window, cx| app.logout(window, cx))),
+            );
+        column()
+            .flex_none()
+            .w(px(244.))
+            .h_full()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .px(px(12.))
+            .child(brand)
+            .child(switcher)
+            .child(lists)
+            .when(workspace.is_some(), |this| {
+                this.child(
+                    Button::new("workspace-team")
+                        .small()
+                        .ghost()
+                        .justify_start()
+                        .mb_2()
+                        .icon(icon(Glyph::Users, 16.))
+                        .label("Участники области")
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.show_form(Form::WorkspaceMembers, window, cx)
+                        })),
+                )
+            })
+            .child(account)
+    }
+
+    fn list_header(&self, label: &'static str, create: Option<Form>, cx: &Context<Self>) -> Div {
+        row()
+            .justify_between()
+            .pl_2()
+            .h(px(30.))
+            .flex_none()
+            .child(caption(label).font_weight(FontWeight::SEMIBOLD))
+            .when_some(create, |this, form| {
+                this.child(
+                    icon_button(label, Glyph::Plus, form.title())
+                        .disabled(self.busy)
+                        .on_click(
+                            cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)),
+                        ),
+                )
+            })
+    }
+
+    fn header(&self, space: &Space, cx: &Context<Self>) -> Div {
+        let tabs = [
+            (Section::Notes, "nav-notes", "Заметки", Glyph::NotebookText),
+            (Section::Tasks, "nav-tasks", "Задачи", Glyph::SquareCheck),
+            (Section::Board, "nav-board", "Доска", Glyph::PanelsTopLeft),
+            (Section::Tools, "nav-tools", "Инструменты", Glyph::Blocks),
+        ];
+        row()
+            .w_full()
+            .h(px(54.))
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .px_4()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(space.name.clone()),
+            )
+            .child(row().flex_none().gap_1().children(tabs.into_iter().map(
+                |(section, id, label, glyph)| {
+                    let active = section == self.section;
+                    row()
+                        .id(id)
+                        .test_support()
+                        .cursor_pointer()
+                        .rounded(px(7.))
+                        .h(px(32.))
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(MUTED))
+                        .hover(|s| s.bg(rgb(PANEL)).text_color(rgb(INK)))
+                        .when(active, |s| s.bg(rgb(TINT)).text_color(rgb(ACCENT)))
+                        .child(icon(glyph, 16.))
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |app, _, window, cx| app.switch(section, window, cx)),
+                        )
+                },
+            )))
+            .child(
+                Button::new("team")
+                    .small()
+                    .outline()
+                    .icon(icon(Glyph::Users, 15.))
+                    .label("Участники")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.show_form(Form::SpaceMembers, window, cx)
+                    })),
+            )
+    }
+
+    fn content(&self, cx: &Context<Self>) -> AnyElement {
+        let view = match self.section {
+            Section::Notes => self.editor.clone().map(IntoElement::into_any_element),
+            Section::Tasks => self.tasks.clone().map(IntoElement::into_any_element),
+            Section::Board => self.board.clone().map(IntoElement::into_any_element),
+            Section::Tools => self.tools.clone().map(IntoElement::into_any_element),
+        };
+        if let Some(view) = view {
+            return div().size_full().child(view).into_any_element();
+        }
+        if self.busy && self.dialog.is_none() {
+            return row()
+                .size_full()
+                .justify_center()
+                .gap_2()
+                .child(Spinner::new())
+                .child("Загрузка…")
+                .into_any_element();
+        }
+        let (glyph, title, text, action) = if let Some(space) = &self.space {
+            (
+                Glyph::NotebookText,
+                "Заметок пока нет",
+                if space.role.can_write() {
+                    "Запишите первое решение команды или план встречи."
+                } else {
+                    "Здесь появятся заметки участников пространства."
+                },
+                space.role.can_write().then_some(Form::Page),
+            )
+        } else if let Some(workspace) = &self.workspace {
+            (
+                Glyph::Box,
+                "Нет доступных пространств",
+                if workspace.role.can_manage() {
+                    "Создайте пространство для команды или проекта."
+                } else {
+                    "Попросите администратора добавить вас в пространство."
+                },
+                workspace.role.can_manage().then_some(Form::Space),
+            )
+        } else {
+            (
+                Glyph::Building2,
+                "Ваша рабочая область",
+                "Объедините команду и создайте отдельные пространства для её проектов.",
+                Some(Form::Workspace),
+            )
+        };
+        column()
+            .size_full()
+            .justify_center()
+            .items_center()
+            .gap_3()
+            .child(icon(glyph, 34.).text_color(rgb(ACCENT)))
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(390.))
+                    .text_center()
+                    .text_color(rgb(MUTED))
+                    .child(text),
+            )
+            .when_some(action, |this, form| {
+                this.child(
+                    Button::new("empty-create")
+                        .primary()
+                        .mt_2()
+                        .label(form.title())
+                        .icon(icon(Glyph::Plus, 15.))
+                        .on_click(
+                            cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+pub fn list_item(
+    id: impl Into<ElementId>,
+    glyph: Glyph,
+    text: &str,
+    active: bool,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .w_full()
+        .h(px(32.))
+        .flex_none()
+        .rounded(px(6.))
+        .px_2()
+        .gap_2()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(HOVER)))
+        .when(active, |s| {
+            s.bg(rgb(TINT))
+                .text_color(rgb(ACCENT))
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .child(icon(glyph, 16.).text_color(rgb(if active { ACCENT } else { MUTED })))
+        .child(div().flex_1().truncate().child(text.to_owned()))
+}
