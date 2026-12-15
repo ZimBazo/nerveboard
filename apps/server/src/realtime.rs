@@ -15,14 +15,13 @@ use axum::{
     response::Response,
     routing::get,
 };
-use nerveboard_core::{ApiError, ClientMessage, Page, ServerMessage, Snapshot};
+use nerveboard_core::{ApiError, ClientMessage, MAX_UPDATE_BYTES, Page, ServerMessage, Snapshot};
 use sha2::{Digest, Sha256};
 use tokio::{sync::broadcast::error::RecvError, time};
 use uuid::Uuid;
 
 use crate::{AppError, AppState, authenticate, space_role};
 
-const MAX_UPDATE_BYTES: usize = 256 * 1024;
 // The wire format is a JSON array, up to four bytes per u8 plus the envelope.
 const MAX_MESSAGE_BYTES: usize = 4 * MAX_UPDATE_BYTES + 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);

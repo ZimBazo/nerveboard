@@ -1,11 +1,9 @@
-use nerveboard_core::ServerMessage;
+use nerveboard_core::{MAX_SNAPSHOT_BYTES, MAX_UPDATE_BYTES, ServerMessage};
 use nerveboard_sync::merge_snapshot;
 use uuid::Uuid;
 
-use super::{MAX_UPDATE_BYTES, Subscription, error, unauthorized};
+use super::{Subscription, error, unauthorized};
 use crate::{AppError, members::Scope, space_role};
-
-const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
 impl Subscription {
     pub(super) async fn push(
