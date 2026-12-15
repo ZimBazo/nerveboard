@@ -4,9 +4,9 @@
 //! the resulting text before submitting the next edit. A local change is
 //! visible immediately, including while the socket is reconnecting.
 
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, fmt, path::PathBuf, sync::Arc};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use nerveboard_client::Client;
 use nerveboard_core::{ClientMessage, MAX_UPDATE_BYTES};
 use nerveboard_outbox::Scope;
@@ -24,6 +24,16 @@ use transport::Event;
 pub enum Draft {
     File(PathBuf),
     Text(Arc<str>),
+}
+
+/// Full text after an undo that could not be sent, including merged peer edits.
+#[derive(Debug)]
+pub struct UndoDraft(pub String);
+
+impl fmt::Display for UndoDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Undo exceeds the update limit")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,7 +118,9 @@ impl LiveNote {
         self.change(Some(text))
     }
 
-    /// Undo a local change and send its inverse as another change.
+    /// Undo a local change and send its inverse as another change. If it exceeds
+    /// the limit, recover the unsent text with `error.downcast::<UndoDraft>()`.
+    /// Only this failure reopens the replica and resets its undo history.
     pub fn undo(&self) -> Result<()> {
         self.change(None)
     }
@@ -131,11 +143,15 @@ impl LiveNote {
                     .as_ref()
                     .is_some_and(|update| update.len() > MAX_UPDATE_BYTES)
                 {
+                    // y-octo has no undo preview. Redo would leave clocks that
+                    // peers never saw. Return the merged text to this caller
+                    // separately from any draft recovered from the outbox.
+                    let draft = UndoDraft(editor.note.text());
                     editor.note = Note::from_snapshot(&before)?;
-                    return Err(nerveboard_sync::Error::UpdateTooLarge {
+                    return Err(EditError::UpdateTooLarge {
                         max_bytes: MAX_UPDATE_BYTES,
-                    }
-                    .into());
+                    })
+                    .context(draft);
                 }
                 undo
             }

@@ -1,10 +1,10 @@
-use std::time::Duration;
+use std::{env, fs, process::Command, time::Duration};
 
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use nerveboard_client::Client;
 use nerveboard_core::{ApiError, ClientMessage, MAX_UPDATE_BYTES, Page, ServerMessage, Snapshot};
-use nerveboard_live::{Draft, EditError, LiveNote, LiveState};
+use nerveboard_live::{Draft, EditError, LiveNote, LiveState, UndoDraft};
 use nerveboard_outbox::{Outbox, Scope};
 use nerveboard_sync::Note;
 use tokio::{
@@ -273,24 +273,19 @@ async fn oversized_paste_leaves_replica_pending_changes_and_undo_intact() -> Res
     Ok(())
 }
 
-#[tokio::test]
-async fn rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen() -> Result<()> {
-    use std::{env, fs, process::Command};
+async fn persistent_server() -> Result<Option<(Server, Scope, Outbox)>> {
     // Set the data directory only for the child process, never for parallel tests.
     if env::var_os("NERVEBOARD_DRAFT_TEST").is_none() {
         let dir = env::temp_dir().join(format!("nerveboard-live-{}", Uuid::now_v7()));
         fs::create_dir(&dir)?;
         let result = Command::new(env::current_exe()?)
-            .args([
-                "--exact",
-                "rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen",
-            ])
+            .args(["--exact", std::thread::current().name().unwrap()])
             .env("NERVEBOARD_DRAFT_TEST", "1")
             .env("NERVEBOARD_DATA_DIR", &dir)
             .output()?;
         fs::remove_dir_all(dir)?;
         assert!(result.status.success(), "{result:?}");
-        return Ok(());
+        return Ok(None);
     }
 
     let server = Server {
@@ -302,15 +297,90 @@ async fn rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen()
         page_id: server.page,
         user_id: Uuid::now_v7(),
     };
-    let db = Outbox::at_default_path()?;
-    let open = || {
-        LiveNote::open_persistent(
-            Client::new(&scope.server).unwrap(),
-            server.page,
-            &Handle::current(),
-            &scope.server,
-            scope.user_id,
-        )
+    Ok(Some((server, scope, Outbox::at_default_path()?)))
+}
+
+fn open_persistent(scope: &Scope) -> Result<LiveNote> {
+    Ok(LiveNote::open_persistent(
+        Client::new(&scope.server)?,
+        scope.page_id,
+        &Handle::current(),
+        &scope.server,
+        scope.user_id,
+    ))
+}
+
+#[tokio::test]
+async fn oversized_undo_recovers_concurrent_text_and_keeps_syncing() -> Result<()> {
+    let Some((server, scope, db)) = persistent_server().await? else {
+        return Ok(());
+    };
+    let rejected = Uuid::now_v7();
+    db.enqueue(&scope, rejected, &Note::new().edit("older")?.unwrap())?;
+    let prior = db.archive(&scope, &[rejected], "older")?;
+    let live = open_persistent(&scope)?;
+    let mut socket = server.snapshot(0, vec![]).await?;
+    wait(&live, |s| s.ready).await;
+    let mut peer = Note::new();
+    let first = "я".repeat(MAX_UPDATE_BYTES / 4);
+    let last = "🚲".repeat(MAX_UPDATE_BYTES / 8 + 1);
+    let original = format!("{first}{last}");
+    for (revision, text) in [(1, &first), (2, &original)] {
+        live.edit(text.clone())?;
+        let edit = push(&mut socket).await?;
+        peer.apply(&edit.1)?;
+        applied(&mut socket, revision, edit).await?;
+    }
+    wait(&live, |s| s.pending == 0).await;
+
+    // The other author inserted text in the middle while we cleared the note.
+    live.edit(String::new())?;
+    let clear = push(&mut socket).await?;
+    let merged = format!("{first}чужое{last}");
+    let insert = peer.edit(&merged)?.unwrap();
+    applied(&mut socket, 3, (Uuid::now_v7(), insert)).await?;
+    let before = wait(&live, |s| s.revision == 3).await;
+    assert_eq!(before.text, "чужое");
+    assert_eq!(before.pending, 1);
+    assert_eq!(before.draft, Some(Draft::File(prior.clone())));
+
+    let error = live.undo().unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<EditError>(),
+        Some(EditError::UpdateTooLarge { .. })
+    ));
+    let UndoDraft(text) = error.downcast::<UndoDraft>()?;
+    let copy = prior.with_file_name("copy.txt");
+    fs::write(&copy, text)?;
+    assert!(fs::read_to_string(copy)? == merged);
+    assert_eq!(fs::read_to_string(prior)?, "older");
+    assert_eq!(live.state(), before);
+    assert_eq!(db.pending(&scope)?, std::slice::from_ref(&clear));
+
+    live.edit("чужое!".into())?;
+    let next = push(&mut socket).await?;
+    assert!(next.1.len() <= MAX_UPDATE_BYTES);
+    assert_eq!(db.pending(&scope)?, [clear.clone(), next.clone()]);
+    peer.apply(&clear.1)?;
+    peer.apply(&next.1)?;
+    assert_eq!(peer.text(), "чужое!");
+    applied(&mut socket, 4, clear).await?;
+    applied(&mut socket, 5, next).await?;
+    assert_eq!(wait(&live, |s| s.pending == 0).await.text, peer.text());
+    live.undo()?;
+    let undo = push(&mut socket).await?;
+    peer.apply(&undo.1)?;
+    assert_eq!(peer.text(), "чужое");
+    applied(&mut socket, 6, undo).await?;
+    assert_eq!(wait(&live, |s| s.pending == 0).await.text, peer.text());
+    assert!(db.pending(&scope)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen() -> Result<()> {
+    let Some((server, scope, db)) = persistent_server().await? else {
+        return Ok(());
     };
     // Older builds allowed a large edit and subsequent edits that depend on it.
     // An unrelated valid change on either side must retain its original ID.
@@ -324,7 +394,7 @@ async fn rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen()
     let last = (Uuid::now_v7(), Note::new().edit("other")?.unwrap());
     db.enqueue(&scope, last.0, &last.1)?;
 
-    let live = open();
+    let live = open_persistent(&scope)?;
     let mut socket = server.snapshot(0, vec![]).await?;
     let restored = wait(&live, |s| s.ready).await;
     assert_eq!(restored.pending, 2);
@@ -370,7 +440,7 @@ async fn rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen()
     }
     drop(live);
     drop(socket);
-    let live = open();
+    let live = open_persistent(&scope)?;
     let mut socket = server.snapshot(2, peer.snapshot()?).await?;
     let state = wait(&live, |s| s.ready).await;
     assert_eq!(state.pending, 0);

@@ -13,7 +13,7 @@ use links::Links;
 pub use links::OpenIssue;
 use nerveboard_client::Client;
 use nerveboard_core::{MAX_UPDATE_BYTES, Page};
-use nerveboard_live::{Draft, EditError, LiveNote, LiveState};
+use nerveboard_live::{Draft, EditError, LiveNote, LiveState, UndoDraft};
 use tokio::runtime::Handle;
 
 use crate::ui::*;
@@ -51,7 +51,9 @@ impl Editor {
             &input,
             window,
             |editor, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                if matches!(event, InputEvent::Change)
+                    || (matches!(event, InputEvent::Blur) && editor.edit_error.is_none())
+                {
                     editor.sync(window, cx);
                 }
             },
@@ -230,7 +232,11 @@ impl Editor {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable || !self.state.ready || self.input.read(cx).is_composing() {
+        if !self.editable
+            || !self.state.ready
+            || self.input.read(cx).is_composing()
+            || self.edit_error.is_some()
+        {
             return;
         }
         self.sync(window, cx);
@@ -240,7 +246,19 @@ impl Editor {
         match self.live.undo() {
             Ok(()) => self.sync(window, cx),
             Err(error) => {
-                self.edit_error = Some(format!("Не удалось отменить правку. {error}"));
+                self.edit_error = Some(match error.downcast::<UndoDraft>() {
+                    Ok(UndoDraft(text)) => {
+                        // set_value is silent. Only a new user edit may submit this text.
+                        self.input
+                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                        self.preview_links(cx);
+                        format!(
+                            "Отмена больше {} КиБ. Текст восстановлен только в редакторе. Скопируйте его перед возвратом к заметке.",
+                            MAX_UPDATE_BYTES / 1024
+                        )
+                    }
+                    Err(error) => format!("Не удалось отменить правку. {error}"),
+                });
                 cx.notify();
             }
         }
