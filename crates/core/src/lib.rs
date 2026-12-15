@@ -103,6 +103,11 @@ pub struct CreatePage {
     pub title: String,
 }
 
+/// Maximum size of one binary Yjs V1 page update before JSON encoding.
+pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
+/// Maximum size of the complete binary Yjs V1 page snapshot after merging.
+pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
     pub page: Page,

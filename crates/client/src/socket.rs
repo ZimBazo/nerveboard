@@ -2,7 +2,9 @@ use std::{fmt, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
-use nerveboard_core::{ClientMessage, ServerMessage};
+use nerveboard_core::{
+    ApiError, ClientMessage, MAX_SNAPSHOT_BYTES, MAX_UPDATE_BYTES, ServerMessage,
+};
 use reqwest::{Method, StatusCode, Upgraded, header};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::{
@@ -10,12 +12,16 @@ use tokio_tungstenite::{
     tungstenite::{
         Message,
         handshake::{client::generate_key, derive_accept_key},
-        protocol::Role,
+        protocol::{Role, WebSocketConfig},
     },
 };
 use uuid::Uuid;
 
 use crate::{CONNECT_TIMEOUT, Client, REQUEST_TIMEOUT, redact};
+
+// Each JSON array entry takes up to four bytes including the comma. Leave
+// room for the page metadata even when the snapshot fills a single frame.
+const MAX_MESSAGE_BYTES: usize = 4 * MAX_SNAPSHOT_BYTES + 16 * 1024;
 
 /// One page subscription. The first `recv` delivers the initial snapshot.
 pub struct PageSocket {
@@ -73,8 +79,11 @@ impl Client {
         let upgraded = timeout(CONNECT_TIMEOUT, response.upgrade())
             .await
             .context("WebSocket upgrade timed out")??;
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(MAX_MESSAGE_BYTES))
+            .max_message_size(Some(MAX_MESSAGE_BYTES));
         Ok(PageSocket {
-            stream: WebSocketStream::from_raw_socket(upgraded, Role::Client, None).await,
+            stream: WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(config)).await,
             token: self.token.clone(),
             initial_deadline: Some(Instant::now() + REQUEST_TIMEOUT),
         })
@@ -84,6 +93,16 @@ impl Client {
 impl PageSocket {
     /// The server acknowledges accepted changes with `ServerMessage::Applied` on `recv`.
     pub async fn send(&mut self, message: &ClientMessage) -> Result<()> {
+        let ClientMessage::Push { update, .. } = message;
+        if update.len() > MAX_UPDATE_BYTES {
+            // An oversized JSON frame can close the connection before the server
+            // can return its permanent error (including on outbox replay).
+            return Err(ApiError {
+                code: "invalid_update".into(),
+                message: "Invalid update size".into(),
+            }
+            .into());
+        }
         let text = serde_json::to_string(message)?;
         timeout(REQUEST_TIMEOUT, self.stream.send(Message::text(text)))
             .await
@@ -126,4 +145,60 @@ impl PageSocket {
         }
         bail!("Page sync connection closed")
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn full_snapshot_and_update_fit_and_an_oversized_push_stays_local() -> Result<()> {
+    use nerveboard_core::{Page, Snapshot};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async_with_config;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = Client::new(&format!("http://{}", listener.local_addr()?))?;
+    let id = Uuid::now_v7();
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let limit = 4 * MAX_UPDATE_BYTES + 1024;
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(limit))
+            .max_message_size(Some(limit));
+        let mut ws = accept_async_with_config(stream, Some(config))
+            .await
+            .unwrap();
+        let snapshot = Snapshot {
+            page: Page {
+                id,
+                space_id: Uuid::nil(),
+                title: "🚲".repeat(250),
+                revision: i64::MAX,
+            },
+            update: vec![255; MAX_SNAPSHOT_BYTES],
+        };
+        let json = serde_json::to_string(&ServerMessage::Snapshot { snapshot }).unwrap();
+        ws.send(Message::text(json)).await.unwrap();
+        let frame = ws.next().await.unwrap().unwrap();
+        let ClientMessage::Push { update, .. } =
+            serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(update.len(), MAX_UPDATE_BYTES);
+    });
+
+    let mut socket = client.connect_page(id).await?;
+    let ServerMessage::Snapshot { snapshot } = socket.recv().await? else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(snapshot.update.len(), MAX_SNAPSHOT_BYTES);
+    assert!(snapshot.update.iter().all(|&byte| byte == 255));
+    let push = |size| ClientMessage::Push {
+        change_id: Uuid::now_v7(),
+        update: vec![255; size],
+    };
+    let err = socket.send(&push(MAX_UPDATE_BYTES + 1)).await.unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<ApiError>().unwrap().code,
+        "invalid_update"
+    );
+    socket.send(&push(MAX_UPDATE_BYTES)).await?;
+    timeout(REQUEST_TIMEOUT, peer).await??;
+    Ok(())
 }
