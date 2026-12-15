@@ -4,18 +4,26 @@ use gpui::relative;
 
 const DETAILS: f32 = 272.;
 
-#[derive(Clone, Copy)]
-struct Span {
-    start: NaiveDate,
-    end: NaiveDate,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Schedule {
+    Marker(NaiveDate),
+    Period(NaiveDate, NaiveDate),
 }
 
-impl Span {
+impl Schedule {
     fn from_dates(start: Option<NaiveDate>, due: Option<NaiveDate>) -> Option<Self> {
-        Some(Self {
-            start: start.or(due)?,
-            end: due.or(start)?,
-        })
+        match (start, due) {
+            (Some(start), Some(due)) => Some(Self::Period(start, due)),
+            (Some(day), None) | (None, Some(day)) => Some(Self::Marker(day)),
+            (None, None) => None,
+        }
+    }
+
+    fn bounds(self) -> (NaiveDate, NaiveDate) {
+        match self {
+            Self::Marker(day) => (day, day),
+            Self::Period(start, due) => (start, due),
+        }
     }
 }
 
@@ -27,10 +35,9 @@ struct Scale {
 }
 
 impl Scale {
-    fn new(range: Span) -> Self {
-        let monday =
-            range.start - Duration::days(range.start.weekday().num_days_from_monday().into());
-        let days = (range.end - monday).num_days() + 1;
+    fn new((start, end): (NaiveDate, NaiveDate)) -> Self {
+        let monday = start - Duration::days(start.weekday().num_days_from_monday().into());
+        let days = (end - monday).num_days() + 1;
         let mut step = 7;
         while days > 11 * step {
             step *= 2;
@@ -47,10 +54,41 @@ impl Scale {
         (day - self.origin).num_days() as f32 / (self.ticks * self.step) as f32
     }
 
-    fn bar(&self, span: Span) -> (f32, f32) {
-        let left = self.position(span.start);
-        let right = self.position(span.end + Duration::days(1));
+    fn day_center(&self, day: NaiveDate) -> f32 {
+        self.position(day) + 0.5 / (self.ticks * self.step) as f32
+    }
+
+    fn bar(&self, start: NaiveDate, due: NaiveDate) -> (f32, f32) {
+        let left = self.position(start);
+        let right = self.position(due + Duration::days(1));
         (left, right - left)
+    }
+
+    fn mark(&self, schedule: Schedule, color: Hsla) -> Div {
+        match schedule {
+            Schedule::Marker(day) => div()
+                .absolute()
+                .left(relative(self.day_center(day)))
+                .ml(px(-5.))
+                .top(px(24.))
+                .size(px(10.))
+                .rounded_full()
+                .bg(color),
+            Schedule::Period(start, due) => {
+                let (left, width) = self.bar(start, due);
+                div()
+                    .absolute()
+                    .top(px(19.))
+                    .h(px(20.))
+                    .left(relative(left))
+                    .w(relative(width))
+                    .min_w(px(6.))
+                    .rounded(px(4.))
+                    .bg(color.opacity(0.3))
+                    .border_l_2()
+                    .border_color(color)
+            }
+        }
     }
 
     fn grid(&self, today: NaiveDate, header: bool, cx: &App) -> Div {
@@ -100,20 +138,17 @@ impl Tasks {
         for issue in &self.issues {
             let start = date(issue.start_date.as_deref());
             let due = date(issue.due_date.as_deref());
-            if let Some(span) = Span::from_dates(start, due) {
-                scheduled.push((issue, span));
+            if let Some(schedule) = Schedule::from_dates(start, due) {
+                scheduled.push((issue, schedule));
             } else {
                 pending.push(issue);
             }
         }
-        scheduled.sort_by_key(|(_, span)| (span.start, span.end));
+        scheduled.sort_by_key(|(_, schedule)| schedule.bounds());
         let scale = scheduled
             .iter()
-            .map(|(_, span)| *span)
-            .reduce(|a, b| Span {
-                start: a.start.min(b.start),
-                end: a.end.max(b.end),
-            })
+            .map(|(_, schedule)| schedule.bounds())
+            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
             .map(Scale::new);
         let section = |label: &'static str, count: usize| {
             h_flex()
@@ -143,24 +178,10 @@ impl Tasks {
                     .child(section("По датам", scheduled.len()))
                     .child(scale.grid(today, true, cx)),
             );
-            rows = rows.children(scheduled.into_iter().map(|(issue, span)| {
-                let (left, width) = scale.bar(span);
-                let color = status_color(&issue.status, cx);
-                self.roadmap_row(issue, today, cx).child(
-                    scale.grid(today, false, cx).child(
-                        div()
-                            .absolute()
-                            .top(px(19.))
-                            .h(px(20.))
-                            .left(relative(left))
-                            .w(relative(width))
-                            .min_w(px(6.))
-                            .rounded(px(4.))
-                            .bg(color.opacity(0.3))
-                            .border_l_2()
-                            .border_color(color),
-                    ),
-                )
+            rows = rows.children(scheduled.into_iter().map(|(issue, schedule)| {
+                let mark = scale.mark(schedule, status_color(&issue.status, cx));
+                self.roadmap_row(issue, today, cx)
+                    .child(scale.grid(today, false, cx).child(mark))
             }));
         }
         if !pending.is_empty() {
@@ -245,28 +266,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_single_date_fills_one_day_and_ranges_include_the_due_date() {
+    fn lone_dates_mark_the_center_of_their_day_and_periods_include_the_due_date() {
         let start = "2028-02-28".parse().unwrap();
         let end = "2028-03-01".parse().unwrap();
-        let full = Span::from_dates(Some(start), Some(end)).unwrap();
-        let scale = Scale::new(full);
-        let (_, width) = scale.bar(full);
-        let (first, one_day) = scale.bar(Span::from_dates(Some(start), None).unwrap());
-        let (last, last_day) = scale.bar(Span::from_dates(None, Some(end)).unwrap());
-        assert!(Span::from_dates(None, None).is_none());
-        assert!(one_day > 0. && (one_day - last_day).abs() < f32::EPSILON);
-        assert!((width - 3. * one_day).abs() < f32::EPSILON);
-        assert!((first + width - last - last_day).abs() < f32::EPSILON);
+        assert_eq!(Schedule::from_dates(None, None), None);
+        assert_eq!(
+            Schedule::from_dates(Some(start), None),
+            Some(Schedule::Marker(start))
+        );
+        assert_eq!(
+            Schedule::from_dates(None, Some(end)),
+            Some(Schedule::Marker(end))
+        );
+        assert_eq!(
+            Schedule::from_dates(Some(start), Some(start)),
+            Some(Schedule::Period(start, start))
+        );
+        let scale = Scale::new((start, end));
+        let (left, width) = scale.bar(start, end);
+        // Monday to Wednesday across leap day, on the eight-week grid.
+        assert_eq!(left, 0.);
+        assert!((width - 3. / 56.).abs() < f32::EPSILON);
+        assert!((scale.day_center(start) - 0.5 / 56.).abs() < f32::EPSILON);
+        assert!((scale.day_center(end) - 2.5 / 56.).abs() < f32::EPSILON);
     }
 
     #[test]
     fn the_full_server_date_range_fits_on_a_bounded_grid() {
-        let full = Span {
-            start: "0001-01-01".parse().unwrap(),
-            end: "9999-12-31".parse().unwrap(),
-        };
-        let scale = Scale::new(full);
-        let (left, width) = scale.bar(full);
+        let start = "0001-01-01".parse().unwrap();
+        let end = "9999-12-31".parse().unwrap();
+        let scale = Scale::new((start, end));
+        let (left, width) = scale.bar(start, end);
         assert!(scale.ticks <= 12);
         assert!(left >= 0. && width > 0. && left + width <= 1.);
     }
