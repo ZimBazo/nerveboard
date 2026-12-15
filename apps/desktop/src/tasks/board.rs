@@ -1,3 +1,6 @@
+use gpui::{InteractiveText, SharedString, StyledText};
+use gpui_kit::component::tooltip::Tooltip;
+
 use super::*;
 
 #[derive(Clone)]
@@ -25,7 +28,13 @@ impl Render for DraggedIssue {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.key.clone()),
             )
-            .child(div().text_sm().line_clamp(2).child(self.title.clone()))
+            .child(
+                div()
+                    .text_sm()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(self.title.clone()),
+            )
     }
 }
 
@@ -136,8 +145,23 @@ impl Tasks {
     fn card(&self, issue: &Issue, today: NaiveDate, cx: &Context<Self>) -> impl IntoElement {
         let id = issue.id;
         let hover = cx.theme().muted_foreground.opacity(0.55);
+        let title = SharedString::from(issue.title.clone());
+        let text = StyledText::new(title.clone());
+        let layout = text.layout().clone();
+        let label = InteractiveText::new("card-title", text).tooltip(move |_, window, cx| {
+            (layout.text() != title.as_ref()).then(|| {
+                Tooltip::new(title.clone())
+                    .max_w(px(360.))
+                    .build(window, cx)
+            })
+        });
         v_flex()
             .id(id)
+            .role(gpui::Role::Button)
+            .aria_label(format!("{} · {}", issue.key, issue.title))
+            .focusable()
+            .tab_stop(!self.busy && self.editor.is_none())
+            .focus_visible(|card| card.border_color(cx.theme().ring))
             .flex_none()
             .min_w_0()
             .gap_1p5()
@@ -171,8 +195,9 @@ impl Tasks {
             .child(
                 div()
                     .line_clamp(3)
+                    .text_ellipsis()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(issue.title.clone()),
+                    .child(label),
             )
             .children(date_label(issue, today, cx))
     }
