@@ -88,17 +88,17 @@ def isolated_server():
         sql(f"SET client_min_messages=warning; DROP SCHEMA {schema} CASCADE")
 
 
-def seed(address):
+def seed_page(address):
     token = None
 
-    def api(path, **fields):
+    def api(path, *, method=None, **fields):
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         conn = http.client.HTTPConnection(address, timeout=5)
         try:
             body = json.dumps(fields).encode() if fields else None
-            conn.request("POST" if fields else "GET", "/api/v1/" + path, body, headers)
+            conn.request(method or ("POST" if fields else "GET"), "/api/v1/" + path, body, headers)
             response = conn.getresponse()
             data = response.read()
             if not 200 <= response.status < 300:
@@ -110,8 +110,13 @@ def seed(address):
     token = api("auth/register", display_name="Алина Орлова", email=EMAIL, password=PASSWORD)["token"]
     workspace = api("workspaces", name="Студия")
     space = api(f"workspaces/{workspace['id']}/spaces", name="Запуск")
+    page = api(f"spaces/{space['id']}/pages", title="План встречи")
+    return api, space, page
+
+
+def seed(address):
+    api, space, page = seed_page(address)
     base = f"spaces/{space['id']}"
-    page = api(f"{base}/pages", title="План встречи")
     issue = api(f"{base}/issues", title="Согласовать макет", status="in_progress")
     card = api(f"{base}/board", id=str(uuid.uuid4()), color=0x5145CD, width=2.5,
                kind={"type": "issue", "at": {"x": 180, "y": 140}, "issue_id": issue["id"]})

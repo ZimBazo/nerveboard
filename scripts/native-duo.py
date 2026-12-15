@@ -57,16 +57,19 @@ class Window:
             if image.read(8) != b"\x89PNG\r\n\x1a\n":
                 raise RuntimeError(f"Invalid screenshot {path}")
 
-    def ready(self, selector, *values):
+    def element(self, selector, *values):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             found = self.command(f"find {selector}")["elements"]
             if len(found) == 1 and found[0]["visible"] and not found[0]["disabled"]:
                 if not values or found[0]["value"] in values:
-                    return found[0].get("value")
+                    return found[0]
             self.command("wait 100")
         self.capture("failure")
         raise RuntimeError(f"{self.name} expected {selector} {values}, got {found}")
+
+    def ready(self, selector, *values):
+        return self.element(selector, *values).get("value")
 
     def click(self, field):
         self.ready(f"id:{field}")
@@ -194,26 +197,33 @@ def abort(signum, frame):
     raise RuntimeError("90 second timeout" if signum == signal.SIGALRM else "Terminated")
 
 
-def main():
-    run = uuid.uuid4().hex[:8]
-    screens = Path("target/screens/duo") / run
-    signal.signal(signal.SIGALRM, abort)
-    signal.signal(signal.SIGTERM, abort)
-    signal.alarm(90)
-    with tempfile.TemporaryDirectory(prefix="nerveboard-duo-") as tmp:
+@contextmanager
+def pinned_client():
+    with tempfile.TemporaryDirectory(prefix="nerveboard-kit-") as tmp:
         # Pin the checked binary even if another build replaces target/debug mid-run.
         binary = Path(tmp) / smoke.CLIENT.name
         shutil.copy2(smoke.CLIENT, binary)
         with binary.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as image:
             if sys.platform != "darwin" or image.find(b"GPUI_KIT_DRIVER_FOREGROUND") < 0:
                 sys.exit("Use a macOS debug build with the native-tests feature")
-        with smoke.isolated_server() as address:
-            print(f"Server {address}, screenshots in {screens}")
-            snapshot = smoke.seed(address)
-            with window(binary, address, screens, "alina", smoke.EMAIL, smoke.PASSWORD) as owner, \
-                 window(binary, address, screens, "boris", f"boris-{run}@example.test", uuid.uuid4().hex) as peer:
-                exercise(owner, peer, snapshot)
-    signal.alarm(0)
+        signal.signal(signal.SIGALRM, abort)
+        signal.signal(signal.SIGTERM, abort)
+        signal.alarm(90)
+        try:
+            yield binary
+        finally:
+            signal.alarm(0)
+
+
+def main():
+    run = uuid.uuid4().hex[:8]
+    screens = Path("target/screens/duo") / run
+    with pinned_client() as binary, smoke.isolated_server() as address:
+        print(f"Server {address}, screenshots in {screens}")
+        snapshot = smoke.seed(address)
+        with window(binary, address, screens, "alina", smoke.EMAIL, smoke.PASSWORD) as owner, \
+             window(binary, address, screens, "boris", f"boris-{run}@example.test", uuid.uuid4().hex) as peer:
+            exercise(owner, peer, snapshot)
     print(f"Native duo passed, screenshots in {screens}")
 
 

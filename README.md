@@ -128,12 +128,14 @@ cargo test --locked -p nerveboard-e2e -- --ignored
 - [Первый запуск](scripts/native-first-run.py) проверяет регистрацию и текст заметки после повторного входа.
 - [Проверка основных разделов](scripts/native-smoke.py) открывает редактор, задачи, доску и инструменты.
 - [Сценарий с двумя клиентами](scripts/native-duo.py) проверяет приглашение в команду, одновременные правки одной заметки, отмену правок каждым автором и сохранение текста после повторного входа.
+- [Переход из заметки к задаче](scripts/native-issue-link.py) проверяет, что по ссылке открывается нужная карточка. После переименования задачи на сервере автор снова открывает её по ссылке и видит новое название. При сохранении меняется только задача с UUID из ссылки. Читателю доступен только просмотр.
 
 ```zsh
 cargo build --locked -p nerveboard-server -p nerveboard-desktop --features nerveboard-desktop/native-tests
 python3 scripts/native-first-run.py
 python3 scripts/native-smoke.py
 python3 scripts/native-duo.py
+python3 scripts/native-issue-link.py
 ```
 
 ## Документация
