@@ -50,8 +50,13 @@ impl Links {
 }
 
 fn issue_token(issue: &Issue) -> InlineToken {
+    let archive = if issue.archived {
+        " · В архиве"
+    } else {
+        ""
+    };
     InlineToken::new(issue.id.to_string(), token(issue.id))
-        .with_label(format!("{}  {}", issue.key, issue.title))
+        .with_label(format!("{}  {}{archive}", issue.key, issue.title))
 }
 
 impl Editor {
@@ -92,7 +97,7 @@ impl Editor {
         let job = self
             .links
             .runtime
-            .spawn(async move { client.issues(id).await });
+            .spawn(async move { client.all_issues(id).await });
         cx.spawn(async move |this, cx| {
             let result = job.await.map_err(anyhow::Error::from).and_then(|v| v);
             let _ = this.update(cx, |editor, cx| {
@@ -159,7 +164,7 @@ impl Editor {
     }
 
     fn insert_issue(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable || !self.state.ready || !self.links.picking {
+        if !self.can_edit() || !self.state.ready || !self.links.picking {
             return;
         }
         let Some(issue) = self.links.visible.iter().find(|issue| issue.id == id) else {
@@ -201,24 +206,30 @@ impl Editor {
             .id("issue-options")
             .max_h(px(142.))
             .overflow_y_scroll();
-        let list =
-            if links.loading {
-                list.child(caption("Загрузка задач…"))
-            } else if let Some(error) = &links.error {
-                list.child(warning(error))
-            } else if links.visible.is_empty() {
-                list.child(caption("Сначала создайте задачу в разделе «Задачи»."))
-            } else {
-                list.children(links.visible.iter().enumerate().map(|(idx, issue)| {
-                    let id = issue.id;
-                    let label = format!("{}    {}", issue.key, issue.title);
-                    list_item(("link-choice", idx), Glyph::SquareCheck, &label, false)
-                        .test_support()
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            editor.insert_issue(id, window, cx)
-                        }))
-                }))
-            };
+        let list = if links.loading {
+            list.child(caption("Загрузка задач…"))
+        } else if let Some(error) = &links.error {
+            list.child(warning(error))
+        } else if links.visible.iter().all(|issue| issue.archived) {
+            list.child(caption("Сначала создайте задачу в разделе «Задачи»."))
+        } else {
+            list.children(
+                links
+                    .visible
+                    .iter()
+                    .filter(|issue| !issue.archived)
+                    .enumerate()
+                    .map(|(idx, issue)| {
+                        let id = issue.id;
+                        let label = format!("{}    {}", issue.key, issue.title);
+                        list_item(("link-choice", idx), Glyph::SquareCheck, &label, false)
+                            .test_support()
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                editor.insert_issue(id, window, cx)
+                            }))
+                    }),
+            )
+        };
         column()
             .bg(rgb(PANEL))
             .border_1()

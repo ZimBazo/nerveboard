@@ -48,7 +48,10 @@ impl Tasks {
             .gap_3()
             .p_4()
             .children(STATUSES.into_iter().enumerate().map(|(i, status)| {
-                let issues = self.issues.iter().filter(|row| row.status == status);
+                let issues = self
+                    .issues
+                    .iter()
+                    .filter(|row| !row.archived && row.status == status);
                 let count = issues.clone().count();
                 let color = status_color(&status, cx);
                 let label = status_name(&status);
@@ -210,7 +213,7 @@ impl Tasks {
         let Some(issue) = self.issues.iter().find(|issue| issue.id == id) else {
             return;
         };
-        if issue.status == status || self.editor.is_some() {
+        if issue.archived || issue.status == status || self.editor.is_some() {
             return;
         }
         let update = UpdateIssue {

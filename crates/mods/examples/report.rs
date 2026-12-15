@@ -15,6 +15,7 @@ fn main() -> Result<()> {
         due_date: None,
         assignee: None,
         version: 1,
+        archived: false,
     };
     let completed = Issue {
         id: Uuid::now_v7(),

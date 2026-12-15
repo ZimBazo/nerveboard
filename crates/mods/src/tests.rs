@@ -29,6 +29,7 @@ fn issue(key: &str, status: IssueStatus) -> Issue {
         due_date: None,
         assignee: None,
         version: 1,
+        archived: false,
     }
 }
 

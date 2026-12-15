@@ -6,6 +6,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
 };
 use nerveboard_core::{AddMember, ApiError, Member, Role};
+use uuid::Uuid;
 
 use crate::{Desktop, shell::list_item, ui::*};
 
@@ -15,6 +16,8 @@ pub enum Form {
     Workspace,
     Space,
     Page,
+    RenamePage(Uuid),
+    ArchivePage(Uuid),
     WorkspaceMembers,
     SpaceMembers,
 }
@@ -26,6 +29,8 @@ impl Form {
             Self::Workspace => "Создать рабочую область",
             Self::Space => "Создать пространство",
             Self::Page => "Создать заметку",
+            Self::RenamePage(_) => "Переименовать заметку",
+            Self::ArchivePage(_) => "Переместить заметку в архив",
             Self::WorkspaceMembers => "Пригласить в компанию",
             Self::SpaceMembers => "Пригласить в команду",
         }
@@ -61,7 +66,7 @@ impl Desktop {
             return;
         }
         let placeholder = match form {
-            Form::Page => "Заголовок заметки",
+            Form::Page | Form::RenamePage(_) => "Заголовок заметки",
             Form::Workspace => "Название компании или команды",
             Form::Space => "Название проекта или команды",
             _ => "Электронная почта",
@@ -72,14 +77,33 @@ impl Desktop {
             self.workspace.as_ref().map(|w| w.role)
         }
         .unwrap_or(Role::Viewer);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let title = match form {
+            Form::RenamePage(id) | Form::ArchivePage(id) => {
+                let Some(editor) = self.editor.as_ref().map(|editor| editor.read(cx)) else {
+                    return;
+                };
+                if editor.page.id != id || !editor.can_edit() {
+                    return;
+                }
+                editor.page.title.clone()
+            }
+            _ => String::new(),
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(title)
+        });
         cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 app.submit(window, cx);
             }
         })
         .detach();
-        if form == Form::SwitchWorkspace || (form.members() && !actor.can_manage()) {
+        if form == Form::SwitchWorkspace
+            || matches!(form, Form::ArchivePage(_))
+            || (form.members() && !actor.can_manage())
+        {
             window.focus(&self.dialog_focus, cx);
         } else {
             window.focus(&input.focus_handle(cx), cx);
@@ -146,6 +170,9 @@ impl Desktop {
         };
         let value = dialog.input.read(cx).value().trim().to_owned();
         let form = dialog.form;
+        if let Form::ArchivePage(id) = form {
+            return self.update_note(id, None, window, cx);
+        }
         if form.members() {
             if !dialog.actor.can_manage_role(dialog.role) {
                 return self.fail("У вас нет прав на назначение этой роли.", cx);
@@ -155,7 +182,11 @@ impl Desktop {
         if value.is_empty() {
             return self.fail("Введите название.", cx);
         }
-        let limit = if form == Form::Page { 250 } else { 100 };
+        let limit = if matches!(form, Form::Page | Form::RenamePage(_)) {
+            250
+        } else {
+            100
+        };
         if value.chars().count() > limit {
             return self.fail(
                 format!("Максимальная длина названия — {limit} символов."),
@@ -166,6 +197,7 @@ impl Desktop {
             return;
         }
         match form {
+            Form::RenamePage(id) => self.update_note(id, Some(value), window, cx),
             Form::Workspace => self.request(
                 window,
                 cx,
@@ -210,6 +242,40 @@ impl Desktop {
             }
             _ => {}
         }
+    }
+
+    fn update_note(
+        &mut self,
+        id: Uuid,
+        title: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_leave(cx) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.request(
+            window,
+            cx,
+            async move {
+                match title {
+                    Some(title) => client.rename_page(id, &title).await,
+                    None => client.archive_page(id).await,
+                }
+            },
+            |app, page, window, cx| {
+                app.remember_page(&page);
+                if let Some(editor) = &app.editor
+                    && editor.read(cx).page.id == page.id
+                {
+                    editor.update(cx, |editor, cx| editor.set_metadata(&page, cx));
+                }
+                app.dismiss(window, cx);
+            },
+        );
     }
 
     fn add_member(
@@ -323,12 +389,17 @@ impl Desktop {
                 Form::SwitchWorkspace => this.child(self.workspace_picker(cx)),
                 _ if form.members() => this.child(self.member_form(dialog, cx)),
                 _ => this
-                    .child(
-                        Input::new(&dialog.input)
-                            .id("create-name")
-                            .readonly(self.busy)
-                            .aria_label("Название"),
-                    )
+                    .when(matches!(form, Form::ArchivePage(_)), |this| {
+                        this.child(caption("Заметка будет доступна в архиве для чтения."))
+                    })
+                    .when(!matches!(form, Form::ArchivePage(_)), |this| {
+                        this.child(
+                            Input::new(&dialog.input)
+                                .id("create-name")
+                                .readonly(self.busy)
+                                .aria_label("Название"),
+                        )
+                    })
                     .child(
                         row()
                             .justify_end()
@@ -345,7 +416,11 @@ impl Desktop {
                             .child(
                                 Button::new("create-submit")
                                     .primary()
-                                    .label("Создать")
+                                    .label(match form {
+                                        Form::RenamePage(_) => "Сохранить",
+                                        Form::ArchivePage(_) => "В архив",
+                                        _ => "Создать",
+                                    })
                                     .loading(self.busy)
                                     .on_click(
                                         cx.listener(|app, _, window, cx| app.submit(window, cx)),

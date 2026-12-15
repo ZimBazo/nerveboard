@@ -52,6 +52,7 @@ mod tests {
             due_date: None,
             assignee: None,
             version: 1,
+            archived: false,
         }
     }
 

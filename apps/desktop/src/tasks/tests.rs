@@ -15,6 +15,7 @@ fn issue(space_id: Uuid, title: &str) -> Issue {
         due_date: None,
         assignee: None,
         version: 1,
+        archived: false,
     }
 }
 
@@ -50,6 +51,7 @@ fn with_note(
                 space_id: space.id,
                 title: "Заметка".into(),
                 revision: 1,
+                archived: false,
             };
             app.set_space(Some(space), vec![page], window, cx);
             app

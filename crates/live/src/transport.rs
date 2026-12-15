@@ -133,7 +133,7 @@ impl Connection<'_> {
         }
     }
 
-    async fn restore(&mut self, snapshot: &mut Vec<u8>) -> Result<Option<Draft>> {
+    async fn restore(&mut self, snapshot: &mut Snapshot) -> Result<Option<Draft>> {
         // The editor is paused. The FIFO database read includes every edit made
         // before the pause, including writes still waiting to reach the socket.
         let (mut changes, mut draft) = match self.storage {
@@ -154,7 +154,13 @@ impl Connection<'_> {
         }
         self.unconfirmed.clear();
         if !changes.is_empty() {
-            let initial = std::mem::take(snapshot);
+            if snapshot.page.archived && changes.iter().any(|change| change.rejected) {
+                // After an archive rejection, every remaining update can only be recovered locally.
+                for change in &mut changes {
+                    change.rejected = true;
+                }
+            }
+            let initial = std::mem::take(&mut snapshot.update);
             let recovery = tokio::task::spawn_blocking(move || recover(initial, changes)).await??;
             if let Some((ids, text)) = recovery.draft {
                 let text = self.local_text.take().unwrap_or_else(|| text.into());
@@ -163,7 +169,7 @@ impl Connection<'_> {
                     None => Draft::Text(text),
                 });
             }
-            *snapshot = recovery.merged;
+            snapshot.update = recovery.merged;
             self.unconfirmed = recovery.pending.into();
         }
         self.rejected = None;
@@ -186,7 +192,7 @@ impl Connection<'_> {
                 );
                 let mut draft = None;
                 if self.initial {
-                    match self.restore(&mut snapshot.update).await {
+                    match self.restore(&mut snapshot).await {
                         Ok(saved) => draft = saved,
                         Err(error) => {
                             self.events
@@ -251,7 +257,7 @@ impl Connection<'_> {
                     ServerMessage::Error { error } => {
                         // Only write responses are ordered. A handshake error must
                         // never retire a change that was not sent on this socket.
-                        if sent > 0 && matches!(error.code.as_str(), "invalid_update" | "page_full") {
+                        if sent > 0 && matches!(error.code.as_str(), "invalid_update" | "page_full" | "page_archived") {
                             let ClientMessage::Push { change_id, .. } = &unconfirmed[0];
                             self.rejected = Some(*change_id);
                         }

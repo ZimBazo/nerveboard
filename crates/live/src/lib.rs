@@ -8,7 +8,7 @@ use std::{cell::RefCell, fmt, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use nerveboard_client::Client;
-use nerveboard_core::{ClientMessage, MAX_UPDATE_BYTES};
+use nerveboard_core::{ClientMessage, MAX_UPDATE_BYTES, Page};
 use nerveboard_outbox::Scope;
 pub use nerveboard_sync::Error as EditError;
 use nerveboard_sync::Note;
@@ -39,6 +39,7 @@ impl fmt::Display for UndoDraft {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveState {
     pub text: String,
+    pub page: Option<Page>,
     /// Highest server revision observed, excluding unconfirmed local changes.
     pub revision: i64,
     /// Local changes still awaiting acknowledgement.
@@ -128,7 +129,9 @@ impl LiveNote {
     fn change(&self, text: Option<String>) -> Result<()> {
         let mut editor = self.editor.borrow_mut();
         ensure!(
-            editor.state.ready && !self.outgoing.is_closed(),
+            editor.state.ready
+                && !self.outgoing.is_closed()
+                && !editor.state.page.as_ref().is_some_and(|page| page.archived),
             "Note is not ready for editing"
         );
         // Never consume unseen network edits here. A full-text edit must be
@@ -229,6 +232,7 @@ impl Editor {
                     self.note.apply(&snapshot.update)?;
                 }
                 self.state.revision = self.state.revision.max(snapshot.page.revision);
+                self.state.page = Some(snapshot.page);
                 self.state.connected = true;
                 self.state.ready = true;
                 self.state.error = None;

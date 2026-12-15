@@ -1,19 +1,21 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use chrono::{Datelike, NaiveDate};
 use nerveboard_core::{
-    CreateIssue, Issue, IssueAssignee, IssueAssignment, IssueStatus, MAX_ISSUE_TITLE_CHARS,
-    UpdateIssue,
+    ArchiveIssue, CreateIssue, Issue, IssueAssignee, IssueAssignment, IssueStatus,
+    MAX_ISSUE_TITLE_CHARS, UpdateIssue,
 };
 use serde::{Deserialize, de::value::StrDeserializer};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;
 
-use crate::{AppError, AppState, auth::CurrentUser, label, members::Scope};
+use crate::{
+    AppError, AppState, auth::CurrentUser, label, members::Scope, resources::ArchiveFilter,
+};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -23,6 +25,7 @@ pub fn routes() -> Router<AppState> {
             put(retryable_create),
         )
         .route("/issues/{id}", get(get_issue).patch(update_issue))
+        .route("/issues/{id}/archive", post(archive_issue))
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
 
@@ -30,15 +33,17 @@ async fn list_issues(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path(space_id): Path<Uuid>,
+    Query(filter): Query<ArchiveFilter>,
 ) -> Result<Json<Vec<Issue>>, AppError> {
     let mut tx = state.pool.begin().await?;
     Scope::Space.role(&mut tx, user.id, space_id).await?;
     let issues = sqlx::query(
         "SELECT i.*, u.display_name AS assignee_name FROM issues i
          LEFT JOIN users u ON u.id = i.assignee_id
-         WHERE i.space_id = $1 ORDER BY i.id",
+         WHERE i.space_id = $1 AND ($2 OR NOT i.archived) ORDER BY i.id",
     )
     .bind(space_id)
+    .bind(filter.include_archived)
     .try_map(read_issue)
     .fetch_all(&mut *tx)
     .await?;
@@ -168,19 +173,7 @@ async fn update_issue(
     Json(input): Json<UpdateIssue>,
 ) -> Result<Json<Issue>, AppError> {
     let mut tx = state.pool.begin().await?;
-    // As on GET, an issue outside the actor's spaces is indistinguishable from a missing one.
-    let space_id = sqlx::query_scalar(
-        "SELECT i.space_id FROM issues i JOIN space_members m USING (workspace_id, space_id)
-         WHERE i.id = $1 AND m.user_id = $2",
-    )
-    .bind(id)
-    .bind(user.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let role = Scope::Space.role(&mut tx, user.id, space_id).await?;
-    if !role.can_write() {
-        return Err(AppError::forbidden());
-    }
+    let space_id = issue_write_space(&mut tx, id, user.id).await?;
     let title = label(&input.title, MAX_ISSUE_TITLE_CHARS)?;
     let (start, due) = validate_dates(input.start_date.as_deref(), input.due_date.as_deref())?;
     let assignee_id = match input.assignee_id {
@@ -193,7 +186,7 @@ async fn update_issue(
              UPDATE issues SET title = $4, status = $5, start_date = $6, due_date = $7,
                                assignee_id = CASE WHEN $8 THEN assignee_id ELSE $9 END,
                                version = version + 1
-             WHERE id = $1 AND space_id = $2 AND version = $3
+             WHERE id = $1 AND space_id = $2 AND version = $3 AND NOT archived
              RETURNING *
          )
          SELECT i.*, u.display_name AS assignee_name FROM updated i
@@ -211,13 +204,63 @@ async fn update_issue(
     .try_map(read_issue)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| {
-        AppError::new(
-            StatusCode::CONFLICT,
-            "version_conflict",
-            "Issue has changed. Reload it before editing again.",
-        )
-    })?;
+    .ok_or_else(version_conflict)?;
+    tx.commit().await?;
+    Ok(Json(issue))
+}
+
+async fn issue_write_space(
+    conn: &mut PgConnection,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<Uuid, AppError> {
+    // As on GET, an issue outside the actor's spaces is indistinguishable from a missing one.
+    let space_id = sqlx::query_scalar(
+        "SELECT i.space_id FROM issues i JOIN space_members m USING (workspace_id, space_id)
+         WHERE i.id = $1 AND m.user_id = $2",
+    )
+    .bind(id)
+    .bind(actor)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !Scope::Space.role(conn, actor, space_id).await?.can_write() {
+        return Err(AppError::forbidden());
+    }
+    Ok(space_id)
+}
+
+fn version_conflict() -> AppError {
+    AppError::new(
+        StatusCode::CONFLICT,
+        "version_conflict",
+        "Issue has changed. Reload it before editing again.",
+    )
+}
+
+async fn archive_issue(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ArchiveIssue>,
+) -> Result<Json<Issue>, AppError> {
+    let mut tx = state.pool.begin().await?;
+    let space_id = issue_write_space(&mut tx, id, user.id).await?;
+    let issue = sqlx::query(
+        "WITH updated AS (
+             UPDATE issues SET archived = true, version = version + CASE WHEN archived THEN 0 ELSE 1 END
+             WHERE id = $1 AND space_id = $2 AND (archived OR version = $3)
+             RETURNING *
+         )
+         SELECT i.*, u.display_name AS assignee_name FROM updated i
+         LEFT JOIN users u ON u.id = i.assignee_id",
+    )
+    .bind(id)
+    .bind(space_id)
+    .bind(input.version)
+    .try_map(read_issue)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(version_conflict)?;
     tx.commit().await?;
     Ok(Json(issue))
 }
@@ -267,6 +310,7 @@ fn read_issue(row: PgRow) -> Result<Issue, sqlx::Error> {
         due_date: due.map(|date| date.to_string()),
         assignee,
         version: row.try_get("version")?,
+        archived: row.try_get("archived")?,
     })
 }
 

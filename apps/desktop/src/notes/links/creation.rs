@@ -56,7 +56,7 @@ impl Editor {
     }
 
     fn create_issue_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable
+        if !self.can_edit()
             || !self.state.ready
             || self.links.creation.sending
             || self.input.read(cx).is_composing()
@@ -166,7 +166,7 @@ impl Editor {
         if text.contains(&reference) {
             return self.sync(window, cx);
         }
-        if !text.is_char_boundary(offset) || input.is_composing() {
+        if !self.can_edit() || !text.is_char_boundary(offset) || input.is_composing() {
             return;
         }
         let leading = if text[..offset].ends_with(|c: char| !c.is_whitespace()) {

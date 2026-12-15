@@ -11,7 +11,7 @@ impl Subscription {
         change_id: Uuid,
         update: Vec<u8>,
     ) -> Result<ServerMessage, AppError> {
-        self.authorized_head().await?;
+        self.authorized_page().await?;
         let user_id = self.user_id;
         let role = space_role(&self.state, user_id, self.space_id).await?;
         if !role.can_write() {
@@ -24,8 +24,8 @@ impl Subscription {
         let mut tx = self.state.pool.begin().await?;
         // Serialize writers per page. The subsequent deduplication query then
         // sees even a competing insert committed while we waited for the lock.
-        let current: Vec<u8> = sqlx::query_scalar(
-            "SELECT snapshot FROM pages WHERE id = $1 AND space_id = $2 FOR NO KEY UPDATE",
+        let (current, archived): (Vec<u8>, bool) = sqlx::query_as(
+            "SELECT snapshot, archived FROM pages WHERE id = $1 AND space_id = $2 FOR NO KEY UPDATE",
         )
         .bind(self.page_id)
         .bind(self.space_id)
@@ -50,6 +50,9 @@ impl Subscription {
                 revision,
                 update,
             });
+        }
+        if archived {
+            return Ok(error("page_archived", "Page is archived"));
         }
 
         let (merged, update) =

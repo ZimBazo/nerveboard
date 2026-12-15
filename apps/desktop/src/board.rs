@@ -116,7 +116,7 @@ impl Board {
         board
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, SyncState::Loading) || !self.pending.is_empty() {
             return;
         }
@@ -126,7 +126,7 @@ impl Board {
         let space = self.space.id;
         let task = self
             .runtime
-            .spawn(async move { tokio::try_join!(client.board(space), client.issues(space)) });
+            .spawn(async move { tokio::try_join!(client.board(space), client.all_issues(space)) });
         cx.spawn(async move |board, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|v| v);
             let _ = board.update(cx, |board, cx| {
@@ -135,7 +135,10 @@ impl Board {
                         board.shapes = shapes;
                         board.issues = issues;
                         if let Tool::Issue(id) = board.tool
-                            && !board.issues.iter().any(|issue| issue.id == id)
+                            && !board
+                                .issues
+                                .iter()
+                                .any(|issue| issue.id == id && !issue.archived)
                         {
                             board.tool = Tool::Pan;
                         }
@@ -253,11 +256,11 @@ impl Board {
                     return menu;
                 };
                 let data = board.read(cx);
-                if data.issues.is_empty() {
+                if data.issues.iter().all(|issue| issue.archived) {
                     return menu.label("В этом пространстве пока нет задач");
                 }
                 menu = menu.max_w(px(360.)).max_h(px(320.)).scrollable(true);
-                for issue in &data.issues {
+                for issue in data.issues.iter().filter(|issue| !issue.archived) {
                     let id = issue.id;
                     let board = board.downgrade();
                     menu = menu.item(

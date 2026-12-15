@@ -8,7 +8,12 @@ pub(super) enum AssigneePicker {
 }
 
 pub(super) fn issue_label(issue: &Issue) -> String {
-    let label = format!("{} · {}", issue.key, issue.title);
+    let archive = if issue.archived {
+        " · В архиве"
+    } else {
+        ""
+    };
+    let label = format!("{} · {}{archive}", issue.key, issue.title);
     match &issue.assignee {
         Some(assignee) => format!("{label} · Ответственный — {}", assignee.display_name),
         None => label,

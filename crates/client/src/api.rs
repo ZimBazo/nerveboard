@@ -1,7 +1,7 @@
 use anyhow::Result;
 use nerveboard_core::{
-    AddMember, ChangeRole, CreateIssue, CreateNamed, CreatePage, Issue, LoginRequest, Member, Page,
-    RegisterRequest, Role, Session, Snapshot, Space, UpdateIssue, User, Workspace,
+    AddMember, ArchiveIssue, ChangeRole, CreateIssue, CreateNamed, CreatePage, Issue, LoginRequest,
+    Member, Page, RegisterRequest, Role, Session, Snapshot, Space, UpdateIssue, User, Workspace,
 };
 use reqwest::Method;
 use uuid::Uuid;
@@ -121,6 +121,11 @@ impl Client {
         self.get(&format!("/spaces/{space_id}/pages")).await
     }
 
+    pub async fn all_pages(&self, space_id: Uuid) -> Result<Vec<Page>> {
+        self.get(&format!("/spaces/{space_id}/pages?include_archived=true"))
+            .await
+    }
+
     pub async fn create_page(&self, space_id: Uuid, title: &str) -> Result<Page> {
         self.post(
             &format!("/spaces/{space_id}/pages"),
@@ -135,8 +140,28 @@ impl Client {
         self.get(&format!("/pages/{page_id}")).await
     }
 
+    pub async fn rename_page(&self, page_id: Uuid, title: &str) -> Result<Page> {
+        self.patch(
+            &format!("/pages/{page_id}"),
+            &CreatePage {
+                title: title.into(),
+            },
+        )
+        .await
+    }
+
+    pub async fn archive_page(&self, page_id: Uuid) -> Result<Page> {
+        self.json(self.request(Method::POST, &format!("/pages/{page_id}/archive"))?)
+            .await
+    }
+
     pub async fn issues(&self, space_id: Uuid) -> Result<Vec<Issue>> {
         self.get(&format!("/spaces/{space_id}/issues")).await
+    }
+
+    pub async fn all_issues(&self, space_id: Uuid) -> Result<Vec<Issue>> {
+        self.get(&format!("/spaces/{space_id}/issues?include_archived=true"))
+            .await
     }
 
     pub async fn create_issue(&self, space_id: Uuid, req: &CreateIssue) -> Result<Issue> {
@@ -160,5 +185,13 @@ impl Client {
 
     pub async fn issue(&self, issue_id: Uuid) -> Result<Issue> {
         self.get(&format!("/issues/{issue_id}")).await
+    }
+
+    pub async fn archive_issue(&self, issue_id: Uuid, version: i64) -> Result<Issue> {
+        self.post(
+            &format!("/issues/{issue_id}/archive"),
+            &ArchiveIssue { version },
+        )
+        .await
     }
 }

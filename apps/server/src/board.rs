@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     routing::{delete, get},
 };
-use nerveboard_whiteboard::{MAX_BOARD_BYTES, MAX_BOARD_SHAPES, MAX_SHAPE_BYTES, Shape};
+use nerveboard_whiteboard::{MAX_BOARD_BYTES, MAX_BOARD_SHAPES, MAX_SHAPE_BYTES, Shape, ShapeKind};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;
 
@@ -90,6 +90,23 @@ async fn add(
             "shape_conflict",
             "Shape ID has already been used",
         ));
+    }
+
+    if let ShapeKind::Issue { issue_id, .. } = &shape.kind {
+        let archived: bool = sqlx::query_scalar(
+            "SELECT archived FROM issues WHERE id = $1 AND space_id = $2 FOR SHARE",
+        )
+        .bind(issue_id)
+        .bind(space_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if archived {
+            return Err(AppError::new(
+                StatusCode::CONFLICT,
+                "issue_archived",
+                "Issue is archived",
+            ));
+        }
     }
 
     let (count, bytes): (i64, i64) = sqlx::query_as(

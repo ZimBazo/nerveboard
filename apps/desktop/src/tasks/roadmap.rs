@@ -137,7 +137,7 @@ impl Tasks {
     pub(super) fn roadmap(&self, today: NaiveDate, cx: &Context<Self>) -> impl IntoElement {
         let mut scheduled = Vec::new();
         let mut pending = Vec::new();
-        for issue in &self.issues {
+        for issue in self.issues.iter().filter(|issue| !issue.archived) {
             let start = date(issue.start_date.as_deref());
             let due = date(issue.due_date.as_deref());
             if let Some(schedule) = Schedule::from_dates(start, due) {
@@ -202,7 +202,7 @@ impl Tasks {
                         .map(|issue| self.roadmap_row(issue, today, cx)),
                 );
         }
-        if self.issues.is_empty() {
+        if self.issues.iter().all(|issue| issue.archived) {
             rows = rows.child(
                 v_flex()
                     .p_5()
@@ -221,6 +221,28 @@ impl Tasks {
             .min_h_0()
             .child(table.child(rows.overflow_y_scrollbar()))
             .overflow_x_scrollbar()
+    }
+
+    pub(super) fn archive_view(&self, today: NaiveDate, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("tasks-archive-list")
+            .flex_1()
+            .min_h_0()
+            .when(self.issues.iter().all(|issue| !issue.archived), |empty| {
+                empty.child(
+                    div()
+                        .p_5()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Архив задач пуст"),
+                )
+            })
+            .children(
+                self.issues
+                    .iter()
+                    .filter(|issue| issue.archived)
+                    .map(|issue| self.roadmap_row(issue, today, cx)),
+            )
+            .overflow_y_scrollbar()
     }
 
     fn roadmap_row(

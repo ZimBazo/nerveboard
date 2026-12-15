@@ -1,10 +1,11 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
 use nerveboard_core::{CreateNamed, CreatePage, Page, Role, Snapshot, Space, Workspace};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
@@ -19,7 +20,14 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/workspaces", get(workspaces).post(create_workspace))
         .route("/workspaces/{id}/spaces", get(spaces).post(create_space))
         .route("/spaces/{id}/pages", get(pages).post(create_page))
-        .route("/pages/{id}", get(snapshot))
+        .route("/pages/{id}", get(snapshot).patch(rename_page))
+        .route("/pages/{id}/archive", post(archive_page))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ArchiveFilter {
+    #[serde(default)]
+    pub include_archived: bool,
 }
 
 async fn workspaces(
@@ -144,22 +152,27 @@ async fn pages(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path(space_id): Path<Uuid>,
+    Query(filter): Query<ArchiveFilter>,
 ) -> Result<Json<Vec<Page>>, AppError> {
     let mut tx = state.pool.begin().await?;
     Scope::Space.role(&mut tx, user.id, space_id).await?;
-    let rows =
-        sqlx::query_as("SELECT id, title, revision FROM pages WHERE space_id = $1 ORDER BY id")
-            .bind(space_id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let rows = sqlx::query_as(
+        "SELECT id, title, revision, archived FROM pages
+                        WHERE space_id = $1 AND ($2 OR NOT archived) ORDER BY id",
+    )
+    .bind(space_id)
+    .bind(filter.include_archived)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, title, revision)| Page {
+            .map(|(id, title, revision, archived)| Page {
                 id,
                 space_id,
                 title,
                 revision,
+                archived,
             })
             .collect(),
     ))
@@ -197,6 +210,7 @@ async fn create_page(
             space_id,
             title,
             revision,
+            archived: false,
         }),
     ))
 }
@@ -206,8 +220,8 @@ async fn snapshot(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Snapshot>, AppError> {
-    let (space_id, title, revision, update) = sqlx::query_as(
-        "SELECT p.space_id, p.title, p.revision, p.snapshot FROM pages p
+    let (space_id, title, revision, archived, update) = sqlx::query_as(
+        "SELECT p.space_id, p.title, p.revision, p.archived, p.snapshot FROM pages p
          JOIN space_members m ON m.space_id = p.space_id
          WHERE p.id = $1 AND m.user_id = $2",
     )
@@ -221,7 +235,73 @@ async fn snapshot(
             space_id,
             title,
             revision,
+            archived,
         },
         update,
+    }))
+}
+
+async fn rename_page(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<CreatePage>,
+) -> Result<Json<Page>, AppError> {
+    change_page(&state, user.id, id, Some(label(&input.title, 250)?)).await
+}
+
+async fn archive_page(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Page>, AppError> {
+    change_page(&state, user.id, id, None).await
+}
+
+async fn change_page(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    title: Option<String>,
+) -> Result<Json<Page>, AppError> {
+    let mut tx = state.pool.begin().await?;
+    let (space_id, archived): (Uuid, bool) = sqlx::query_as(
+        "SELECT p.space_id, p.archived FROM pages p
+         JOIN space_members m ON m.space_id = p.space_id
+         WHERE p.id = $1 AND m.user_id = $2 FOR NO KEY UPDATE OF p",
+    )
+    .bind(id)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !Scope::Space
+        .role(&mut tx, actor, space_id)
+        .await?
+        .can_write()
+    {
+        return Err(AppError::forbidden());
+    }
+    if archived && title.is_some() {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "page_archived",
+            "Page is archived",
+        ));
+    }
+    let (title, revision, archived) = sqlx::query_as(
+        "UPDATE pages SET title = coalesce($2, title), archived = $2 IS NULL
+         WHERE id = $1 RETURNING title, revision, archived",
+    )
+    .bind(id)
+    .bind(title)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(Page {
+        id,
+        space_id,
+        title,
+        revision,
+        archived,
     }))
 }

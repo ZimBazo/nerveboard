@@ -96,6 +96,8 @@ pub struct Page {
     pub space_id: Uuid,
     pub title: String,
     pub revision: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,6 +166,17 @@ pub struct Issue {
     pub due_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<IssueAssignee>,
+    pub version: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArchiveIssue {
     pub version: i64,
 }
 

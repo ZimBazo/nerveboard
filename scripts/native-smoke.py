@@ -103,7 +103,7 @@ def seed_page(address):
             data = response.read()
             if not 200 <= response.status < 300:
                 raise RuntimeError(f"{path} returned HTTP {response.status} {data.decode()}")
-            return json.loads(data)
+            return json.loads(data) if data else None
         finally:
             conn.close()
 

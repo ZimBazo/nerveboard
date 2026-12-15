@@ -18,6 +18,17 @@ use tokio::runtime::Handle;
 
 use crate::ui::*;
 
+#[derive(Clone)]
+pub struct PageChanged(pub Page);
+impl EventEmitter<PageChanged> for Editor {}
+
+#[derive(Clone, Copy)]
+pub enum PageAction {
+    Rename,
+    Archive,
+}
+impl EventEmitter<PageAction> for Editor {}
+
 pub struct Editor {
     pub page: Page,
     editable: bool,
@@ -31,6 +42,19 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub(super) fn can_edit(&self) -> bool {
+        self.editable && !self.page.archived
+    }
+
+    pub fn set_metadata(&mut self, page: &Page, cx: &mut Context<Self>) {
+        if self.page.title != page.title || self.page.archived != page.archived {
+            self.page.title.clone_from(&page.title);
+            self.page.archived = page.archived;
+            cx.emit(PageChanged(self.page.clone()));
+            cx.notify();
+        }
+    }
+
     pub fn new(
         page: Page,
         editable: bool,
@@ -118,7 +142,7 @@ impl Editor {
         let value = input.value();
         // state() drains the network queue. Submit what the user typed against the
         // last *displayed* replica before reading it, even if a tick beats Change.
-        if self.editable
+        if self.can_edit()
             && self.state.ready
             && value.as_ref() != self.state.text
             && let Err(error) = self.live.edit(value.to_string())
@@ -143,6 +167,9 @@ impl Editor {
         }
         self.edit_error = None;
         let next = self.live.state();
+        if let Some(page) = &next.page {
+            self.set_metadata(page, cx);
+        }
         let text_changed = next.text != self.state.text;
         self.state = next;
         let text = &self.state.text;
@@ -233,7 +260,7 @@ impl Editor {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable
+        if !self.can_edit()
             || !self.state.ready
             || self.input.read(cx).is_composing()
             || self.edit_error.is_some()
@@ -298,19 +325,19 @@ impl Editor {
             return Some("Перед выходом дождитесь синхронизации правок.");
         }
         let error = self.state.error.as_deref()?;
-        Some(
-            if error.starts_with("invalid_update") || error.starts_with("page_full") {
-                "Сервер отклонил правку. Восстанавливаем заметку и сохраняем локальный черновик."
-            } else if error.starts_with("forbidden") || error.contains("403") {
-                "Доступ к заметке закрыт. Уточните права у администратора."
-            } else if error.starts_with("unauthorized") || error.contains("401") {
-                "Срок действия сеанса истёк. Войдите в аккаунт заново."
-            } else if self.state.ready {
-                "Можно продолжать писать. Правки отправятся после восстановления связи."
-            } else {
-                "Не удалось открыть заметку. Проверьте подключение к серверу."
-            },
-        )
+        Some(if error.starts_with("page_archived") {
+            "Заметка в архиве. Неотправленные правки сохраняются в черновик."
+        } else if error.starts_with("invalid_update") || error.starts_with("page_full") {
+            "Сервер отклонил правку. Восстанавливаем заметку и сохраняем локальный черновик."
+        } else if error.starts_with("forbidden") || error.contains("403") {
+            "Доступ к заметке закрыт. Уточните права у администратора."
+        } else if error.starts_with("unauthorized") || error.contains("401") {
+            "Срок действия сеанса истёк. Войдите в аккаунт заново."
+        } else if self.state.ready {
+            "Можно продолжать писать. Правки отправятся после восстановления связи."
+        } else {
+            "Не удалось открыть заметку. Проверьте подключение к серверу."
+        })
     }
 }
 
@@ -323,17 +350,18 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.state.ready;
+        let editable = self.can_edit();
         let toolbar = row()
             .w_full()
             .pl(px(10.))
             .gap_3()
             .child(self.status())
             .child(div().flex_1())
-            .when(self.editable, |this| {
+            .when(editable, |this| {
                 this.child(self.create_issue_button(cx))
                     .child(self.link_button(cx))
             })
-            .when(self.editable, |this| {
+            .when(editable, |this| {
                 this.child(
                     Button::new("undo")
                         .small()
@@ -345,7 +373,7 @@ impl Render for Editor {
                         .on_click(cx.listener(|editor, _, window, cx| editor.undo(window, cx))),
                 )
             })
-            .when(!self.editable, |this| this.child(caption("Только чтение")));
+            .when(!editable, |this| this.child(caption("Только чтение")));
         let body = column()
             .size_full()
             .max_w(px(810.))
@@ -353,7 +381,9 @@ impl Render for Editor {
             .pt(px(34.))
             .pb(px(14.))
             .child(toolbar)
-            .when(self.links.picking, |this| this.child(self.picker(cx)))
+            .when(editable && self.links.picking, |this| {
+                this.child(self.picker(cx))
+            })
             .when_some(self.issue_creation_message(), |this, msg| {
                 this.child(warning(msg))
             })
@@ -365,12 +395,45 @@ impl Render for Editor {
                 this.child(self.saved_draft(draft))
             })
             .child(
-                div()
+                row()
                     .mt_3()
                     .pl(px(10.))
-                    .text_size(px(31.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.page.title.clone()),
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("note-title")
+                            .test_support()
+                            .aria_label(self.page.title.clone())
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(31.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.page.title.clone()),
+                    )
+                    .when(self.page.archived, |heading| {
+                        heading.child(caption("В архиве").id("note-archived").test_support())
+                    })
+                    .when(editable, |heading| {
+                        heading
+                            .child(
+                                Button::new("note-rename")
+                                    .small()
+                                    .ghost()
+                                    .label("Переименовать")
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(PageAction::Rename)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("note-archive")
+                                    .small()
+                                    .ghost()
+                                    .label("В архив")
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(PageAction::Archive)),
+                                    ),
+                            )
+                    }),
             )
             .child(
                 div()
@@ -404,7 +467,7 @@ impl Render for Editor {
                             .h(relative(1.))
                             .text_size(px(17.))
                             .line_height(px(27.))
-                            .readonly(!ready || !self.editable),
+                            .readonly(!ready || !editable),
                     ),
             )
             .when(ready, |this| {

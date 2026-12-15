@@ -120,6 +120,16 @@ impl Board {
             IssueStatus::InProgress => ("В работе", theme.warning),
             IssueStatus::Done => ("Готово", theme.success),
         };
+        let status = if issue.archived {
+            "В архиве"
+        } else {
+            status
+        };
+        let dot = if issue.archived {
+            theme.muted_foreground
+        } else {
+            dot
+        };
         card.child(
             row()
                 .flex_none()

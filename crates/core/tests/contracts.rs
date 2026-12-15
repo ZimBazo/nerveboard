@@ -103,6 +103,7 @@ fn socket_wraps_http_snapshots_and_errors() {
         space_id: Uuid::now_v7(),
         title: "Notes".into(),
         revision: 0,
+        archived: false,
     };
     let wire = json!({"type": "snapshot", "snapshot": {"page": page, "update": []}});
     assert_wire(

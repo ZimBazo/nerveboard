@@ -9,7 +9,13 @@ use nerveboard_core::{Page, Space, User};
 use nerveboard_live::LiveNote;
 use uuid::Uuid;
 
-use crate::{Desktop, board, dialogs::Form, notes::Editor, people, tasks, tools, ui::*};
+use crate::{
+    Desktop, board,
+    dialogs::Form,
+    notes::{Editor, PageAction, PageChanged},
+    people, tasks, tools,
+    ui::*,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
@@ -72,7 +78,7 @@ impl Desktop {
                     .or(spaces.first())
                     .cloned();
                 let pages = match &space {
-                    Some(space) => client.pages(space.id).await?,
+                    Some(space) => client.all_pages(space.id).await?,
                     None => vec![],
                 };
                 Ok((workspaces, workspace, spaces, space, pages))
@@ -117,7 +123,7 @@ impl Desktop {
         });
         if !still_open {
             self.editor = None;
-            if let Some(page) = self.pages.first().cloned() {
+            if let Some(page) = self.pages.iter().find(|page| !page.archived).cloned() {
                 self.open_page(page, window, cx);
             }
         }
@@ -179,11 +185,45 @@ impl Desktop {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &editor,
+            window,
+            |app, editor, change: &PageChanged, _, cx| {
+                if app.editor.as_ref() == Some(editor) {
+                    app.remember_page(&change.0);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &editor,
+            window,
+            |app, editor, action: &PageAction, window, cx| {
+                if app.editor.as_ref() == Some(editor) && app.section == Section::Notes {
+                    let id = editor.read(cx).page.id;
+                    let form = match action {
+                        PageAction::Rename => Form::RenamePage(id),
+                        PageAction::Archive => Form::ArchivePage(id),
+                    };
+                    app.show_form(form, window, cx);
+                }
+            },
+        )
+        .detach();
         self.error = None;
         self.set_section(Section::Notes, cx);
         window.focus(&editor.focus_handle(cx), cx);
         self.editor = Some(editor);
         cx.notify();
+    }
+
+    pub(super) fn remember_page(&mut self, page: &Page) {
+        if let Some(previous) = self.pages.iter_mut().find(|item| item.id == page.id) {
+            previous.title.clone_from(&page.title);
+            previous.archived = page.archived;
+            previous.revision = previous.revision.max(page.revision);
+        }
     }
 
     pub fn show_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,6 +315,11 @@ impl Desktop {
                 self.board = Some(cx.new(|cx| {
                     board::Board::new(client.clone(), space.clone(), runtime.clone(), window, cx)
                 }));
+            }
+            Section::Board => {
+                if let Some(board) = &self.board {
+                    board.update(cx, board::Board::refresh);
+                }
             }
             Section::Tools if self.tools.is_none() => {
                 self.tools = Some(cx.new(|cx| {
@@ -434,19 +479,12 @@ impl Desktop {
                             space.role.can_write().then_some(Form::Page),
                             cx,
                         ))
-                        .children(self.pages.iter().enumerate().map(|(idx, page)| {
-                            let page = page.clone();
-                            list_item(
-                                ("page", idx),
-                                Glyph::FileText,
-                                &page.title,
-                                current_page == Some(page.id) && self.section == Section::Notes,
-                            )
-                            .test_support()
-                            .on_click(cx.listener(
-                                move |app, _, window, cx| app.open_page(page.clone(), window, cx),
-                            ))
-                        })),
+                        .children(self.page_items(false, current_page, cx))
+                        .when(self.pages.iter().any(|page| page.archived), |notes| {
+                            notes
+                                .child(self.list_header("Архив заметок", None, cx))
+                                .children(self.page_items(true, current_page, cx))
+                        }),
                 )
             });
         let account = row()
@@ -521,6 +559,34 @@ impl Desktop {
                 )
             })
             .child(account)
+    }
+
+    fn page_items(
+        &self,
+        archived: bool,
+        current_page: Option<Uuid>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let key = if archived { "archived-page" } else { "page" };
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.archived == archived)
+            .map(|(idx, page)| {
+                let page = page.clone();
+                list_item(
+                    (key, idx),
+                    Glyph::FileText,
+                    &page.title,
+                    current_page == Some(page.id) && self.section == Section::Notes,
+                )
+                .test_support()
+                .on_click(
+                    cx.listener(move |app, _, window, cx| app.open_page(page.clone(), window, cx)),
+                )
+                .into_any_element()
+            })
+            .collect()
     }
 
     fn list_header(&self, label: &'static str, create: Option<Form>, cx: &Context<Self>) -> Div {

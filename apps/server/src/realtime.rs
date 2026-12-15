@@ -83,23 +83,38 @@ async fn upgrade(
 impl Subscription {
     // The composite FK on space_members also requires workspace membership.
     // Read grants, session and head in one statement, including on idle sockets.
-    async fn authorized_head(&self) -> Result<i64, AppError> {
-        let (valid, head): (bool, Option<i64>) = sqlx::query_as(
-            "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1
+    async fn authorized_page(&self) -> Result<Page, AppError> {
+        let (valid, title, revision, archived): (bool, Option<String>, Option<i64>, Option<bool>) =
+            sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1
                             AND user_id = $2 AND expires_at > now()),
-                    (SELECT p.revision FROM pages p JOIN space_members m ON m.space_id = p.space_id
-                     WHERE p.id = $3 AND p.space_id = $4 AND m.user_id = $2)",
-        )
-        .bind(self.session_hash.as_slice())
-        .bind(self.user_id)
-        .bind(self.page_id)
-        .bind(self.space_id)
-        .fetch_one(&self.state.pool)
-        .await?;
+                    page.title, page.revision, page.archived
+             FROM (VALUES (1)) AS anchor(n)
+             LEFT JOIN (
+                 SELECT p.title, p.revision, p.archived
+                 FROM pages p JOIN space_members m ON m.space_id = p.space_id
+                 WHERE p.id = $3 AND p.space_id = $4 AND m.user_id = $2
+             ) AS page ON true",
+            )
+            .bind(self.session_hash.as_slice())
+            .bind(self.user_id)
+            .bind(self.page_id)
+            .bind(self.space_id)
+            .fetch_one(&self.state.pool)
+            .await?;
         if !valid {
             return Err(unauthorized());
         }
-        head.ok_or_else(AppError::forbidden)
+        let (Some(title), Some(revision), Some(archived)) = (title, revision, archived) else {
+            return Err(AppError::forbidden());
+        };
+        Ok(Page {
+            id: self.page_id,
+            space_id: self.space_id,
+            title,
+            revision,
+            archived,
+        })
     }
 
     async fn deliver(
@@ -110,13 +125,13 @@ impl Subscription {
         let json = serde_json::to_string(&message).map_err(|_| AppError::internal())?;
         // Validate after serialization and immediately before each write, even
         // for a buffered event, a replayed revision, or a duplicate ACK.
-        self.authorized_head().await?;
+        self.authorized_page().await?;
         send(socket, json).await
     }
 
     async fn snapshot(&self) -> Result<Snapshot, AppError> {
-        let (title, revision, update) = sqlx::query_as(
-            "SELECT title, revision, snapshot FROM pages WHERE id = $1 AND space_id = $2",
+        let (title, revision, archived, update) = sqlx::query_as(
+            "SELECT title, revision, archived, snapshot FROM pages WHERE id = $1 AND space_id = $2",
         )
         .bind(self.page_id)
         .bind(self.space_id)
@@ -128,6 +143,7 @@ impl Subscription {
                 space_id: self.space_id,
                 title,
                 revision,
+                archived,
             },
             update,
         })
@@ -139,6 +155,7 @@ impl Subscription {
         let mut events = self.state.events.subscribe();
         let snapshot = self.snapshot().await?;
         let mut cursor = snapshot.page.revision;
+        let mut metadata = snapshot.page.clone();
         self.deliver(socket, ServerMessage::Snapshot { snapshot })
             .await?;
 
@@ -166,14 +183,20 @@ impl Subscription {
                     Err(RecvError::Lagged(_)) => {
                         // The channel is shared. Lost events may all concern other pages.
                         events = events.resubscribe();
-                        let head = self.authorized_head().await?;
+                        let head = self.authorized_page().await?.revision;
                         self.replay(socket, &mut cursor, head).await?;
                         continue;
                     }
                 },
                 _ = check.tick() => {
-                    let head = self.authorized_head().await?;
-                    self.replay(socket, &mut cursor, head).await?;
+                    let page = self.authorized_page().await?;
+                    self.replay(socket, &mut cursor, page.revision).await?;
+                    if page.title != metadata.title || page.archived != metadata.archived {
+                        metadata = page.clone();
+                        self.deliver(socket, ServerMessage::Snapshot {
+                            snapshot: Snapshot { page, update: vec![] },
+                        }).await?;
+                    }
                     continue;
                 }
             };

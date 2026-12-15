@@ -112,6 +112,7 @@ fn issue(number: u128) -> Issue {
         due_date: Some("2026-05-06".into()),
         assignee: None,
         version: 17,
+        archived: false,
     }
 }
 

@@ -37,6 +37,7 @@ const STATUSES: [IssueStatus; 4] = [
 enum View {
     Board,
     Roadmap,
+    Archive,
 }
 
 pub(crate) struct Tasks {
@@ -65,6 +66,7 @@ enum State {
 enum Request {
     Create(CreateIssue),
     Update(Uuid, UpdateIssue),
+    Archive(Uuid, i64),
 }
 
 enum Response {
@@ -87,7 +89,8 @@ impl Request {
                         .is_some_and(|e| e.code == "version_conflict") =>
                 {
                     let current = client.issue(id).await?;
-                    if current.title == data.title
+                    if !current.archived
+                        && current.title == data.title
                         && current.status == data.status
                         && current.start_date == data.start_date
                         && current.due_date == data.due_date
@@ -98,6 +101,17 @@ impl Request {
                     } else {
                         Ok(Response::Conflict(current))
                     }
+                }
+                Err(error) => Err(error),
+            },
+            Self::Archive(id, version) => match client.archive_issue(id, version).await {
+                Ok(issue) => Ok(Response::Saved(issue)),
+                Err(error)
+                    if error
+                        .downcast_ref::<ApiError>()
+                        .is_some_and(|error| error.code == "version_conflict") =>
+                {
+                    client.issue(id).await.map(Response::Conflict)
                 }
                 Err(error) => Err(error),
             },
@@ -149,7 +163,7 @@ impl Tasks {
             self.issues.clear();
         }
         self.focus_editor(window, cx);
-        if linked_issue.is_some() || matches!(self.state, State::Unloaded) {
+        if linked_issue.is_some() || (!self.busy() && self.editor.is_none()) {
             self.load(linked_issue, window, cx);
         }
         Ok(())
@@ -171,7 +185,7 @@ impl Tasks {
         let space_id = self.space_id;
         let job = self
             .runtime
-            .spawn(async move { client.issues(space_id).await });
+            .spawn(async move { client.all_issues(space_id).await });
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = view.update_in(cx, |this, window, cx| this.loaded(result, window, cx));
@@ -202,7 +216,17 @@ impl Tasks {
                     self.open_issue(id, window, cx);
                 }
             }
-            Err(error) => self.fail("загрузить задачи", error),
+            Err(error) => {
+                if error.downcast_ref::<ApiError>().is_some_and(|error| {
+                    matches!(
+                        error.code.as_str(),
+                        "forbidden" | "not_found" | "unauthorized"
+                    )
+                }) {
+                    self.issues.clear();
+                }
+                self.fail("загрузить задачи", error);
+            }
         }
         cx.notify();
     }
@@ -282,6 +306,7 @@ impl Tasks {
                     [
                         (View::Board, "Канбан", IconName::Kanban),
                         (View::Roadmap, "Дорожная карта", IconName::ChartNoAxesGantt),
+                        (View::Archive, "Архив задач", IconName::Archive),
                     ]
                     .into_iter()
                     .map(|(view, name, icon)| {
@@ -313,7 +338,7 @@ impl Tasks {
                                 cx.listener(|this, _, window, cx| this.load(None, window, cx)),
                             ),
                     )
-                    .when(self.can_write, |row| {
+                    .when(self.can_write && self.view != View::Archive, |row| {
                         row.child(
                             Button::new("tasks-create")
                                 .primary()
@@ -391,6 +416,7 @@ impl Render for Tasks {
             .when(!waiting || self.editor.is_some(), |area| match self.view {
                 View::Board => area.child(self.board(today, cx)),
                 View::Roadmap => area.child(self.roadmap(today, cx)),
+                View::Archive => area.child(self.archive_view(today, cx)),
             })
             .when_some(self.editor.as_ref(), |area, editor| {
                 area.child(self.editor_panel(editor, cx))

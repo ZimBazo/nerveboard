@@ -24,6 +24,9 @@ pub(super) struct Editor {
 impl Editor {
     pub(super) fn has_draft(&self, cx: &App) -> bool {
         let Some(base) = &self.base else { return true };
+        if base.archived {
+            return false;
+        }
         let title = self.title.read(cx);
         let fields = self.fields(cx);
         title.is_composing()
@@ -167,7 +170,13 @@ impl Tasks {
 
     pub(super) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.editor {
-            Some(editor) if self.can_write && !self.busy() => cx.focus_view(&editor.title, window),
+            Some(editor)
+                if self.can_write
+                    && !self.busy()
+                    && !editor.base.as_ref().is_some_and(|issue| issue.archived) =>
+            {
+                cx.focus_view(&editor.title, window)
+            }
             Some(editor) => window.focus(&editor.focus, cx),
             None => window.blur(cx),
         }
@@ -183,7 +192,11 @@ impl Tasks {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        if self.busy() || !self.can_write || editor.newer_version(&self.issues).is_some() {
+        if self.busy()
+            || !self.can_write
+            || editor.newer_version(&self.issues).is_some()
+            || editor.base.as_ref().is_some_and(|issue| issue.archived)
+        {
             return;
         }
         let draft = editor.fields(cx);
@@ -226,6 +239,15 @@ impl Tasks {
             None => Request::Create(draft),
         };
         self.request(request, cx);
+    }
+
+    fn archive_current_issue(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let Some(issue) = &editor.base else { return };
+        if !issue.archived && !editor.has_draft(cx) && editor.newer_version(&self.issues).is_none()
+        {
+            self.request(Request::Archive(issue.id, issue.version), cx);
+        }
     }
 
     fn apply_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,139 +333,173 @@ impl Tasks {
 
     pub(super) fn editor_panel(&self, editor: &Editor, cx: &Context<Self>) -> impl IntoElement {
         let latest = editor.newer_version(&self.issues);
-        let heading = editor
-            .base
-            .as_ref()
-            .map_or_else(|| "Новая задача".to_owned(), |i| i.key.clone());
-        let content = v_flex()
-            .h_auto()
-            .gap_4()
-            .p_5()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(heading),
-                    )
-                    .when_some(editor.base.as_ref(), |row, issue| {
-                        row.child(
+        let displayed = latest
+            .filter(|issue| issue.archived)
+            .or(editor.base.as_ref());
+        let archived = displayed.is_some_and(|issue| issue.archived);
+        let editable = self.can_write && !archived;
+        let heading = displayed.map_or_else(|| "Новая задача".to_owned(), |i| i.key.clone());
+        let content =
+            v_flex()
+                .h_auto()
+                .gap_4()
+                .p_5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
                             div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("Версия {}", issue.version)),
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(heading),
                         )
-                    }),
-            )
-            .when(self.can_write, |panel| {
-                panel.child(self.edit_fields(editor, cx))
-            })
-            .when(!self.can_write, |panel| {
-                panel.when_some(editor.base.as_ref(), |panel, issue| {
-                    panel
-                        .child(div().text_lg().child(issue.title.clone()))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(status_mark(&issue.status, cx))
-                                .child(status_name(&issue.status)),
-                        )
-                        .child(
-                            date_label(issue, Local::now().date_naive(), cx)
-                                .unwrap_or_else(|| div().child("Без сроков")),
-                        )
-                        .when_some(issue.assignee.as_ref(), |panel, assignee| {
-                            panel.child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(div().text_xs().child("Ответственный"))
-                                    .child(assignee_line("task-view-assignee", assignee, cx)),
+                        .when_some(displayed, |row, issue| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("Версия {}", issue.version)),
                             )
                         })
-                })
-            })
-            .when_some(latest, |panel, issue| {
-                panel.child(
-                    v_flex()
-                        .gap_1()
-                        .p_3()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("На сервере уже версия {}", issue.version)),
-                        )
-                        .child(issue.title.clone())
-                        .when_some(issue.assignee.as_ref(), |panel, assignee| {
-                            panel.child(assignee_line("task-latest-assignee", assignee, cx))
-                        })
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .text_xs()
-                                .child(status_name(&issue.status))
-                                .child(
-                                    date_label(issue, Local::now().date_naive(), cx)
-                                        .unwrap_or_else(|| div().child("Без сроков")),
-                                ),
-                        )
-                        .child(div().text_xs().child(
-                            "Перенесите свои правки и проверьте результат перед сохранением.",
-                        )),
+                        .when(archived, |row| {
+                            row.child(
+                                div()
+                                    .id("task-archived")
+                                    .test_support()
+                                    .aria_label("В архиве")
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("В архиве"),
+                            )
+                        }),
                 )
-            })
-            .when_some(self.error.as_ref(), |panel, error| {
-                panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error.clone()),
-                )
-            })
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        Button::new("task-dismiss")
-                            .ghost()
-                            .disabled(self.busy())
-                            .label(if self.can_write {
-                                "Отмена"
-                            } else {
-                                "Закрыть"
+                .when(editable, |panel| panel.child(self.edit_fields(editor, cx)))
+                .when(!editable, |panel| {
+                    panel.when_some(displayed, |panel, issue| {
+                        panel
+                            .child(
+                                div()
+                                    .id("task-view-title")
+                                    .test_support()
+                                    .aria_label(issue.title.clone())
+                                    .text_lg()
+                                    .child(issue.title.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(status_mark(&issue.status, cx))
+                                    .child(status_name(&issue.status)),
+                            )
+                            .child(
+                                date_label(issue, Local::now().date_naive(), cx)
+                                    .unwrap_or_else(|| div().child("Без сроков")),
+                            )
+                            .when_some(issue.assignee.as_ref(), |panel, assignee| {
+                                panel.child(
+                                    v_flex()
+                                        .gap_1()
+                                        .child(div().text_xs().child("Ответственный"))
+                                        .child(assignee_line("task-view-assignee", assignee, cx)),
+                                )
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))),
-                    )
-                    .when(self.can_write && latest.is_none(), |row| {
-                        row.child(
-                            Button::new("task-save")
-                                .primary()
-                                .loading(self.busy())
-                                .disabled(self.busy())
-                                .label(if editor.base.is_some() {
-                                    "Сохранить"
-                                } else {
-                                    "Создать"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                        )
                     })
-                    .when(latest.is_some(), |row| {
-                        row.child(
-                            Button::new("task-rebase")
-                                .primary()
-                                .label("Перенести правки")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.apply_draft(window, cx)),
-                                ),
+                })
+                .when_some(latest.filter(|_| !archived), |panel, issue| {
+                    panel.child(
+                        v_flex()
+                            .gap_1()
+                            .p_3()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().warning.opacity(0.12))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("На сервере уже версия {}", issue.version)),
+                            )
+                            .child(issue.title.clone())
+                            .when_some(issue.assignee.as_ref(), |panel, assignee| {
+                                panel.child(assignee_line("task-latest-assignee", assignee, cx))
+                            })
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .child(status_name(&issue.status))
+                                    .child(
+                                        date_label(issue, Local::now().date_naive(), cx)
+                                            .unwrap_or_else(|| div().child("Без сроков")),
+                                    ),
+                            )
+                            .child(div().text_xs().child(
+                                "Перенесите свои правки и проверьте результат перед сохранением.",
+                            )),
+                    )
+                })
+                .when_some(self.error.as_ref(), |panel, error| {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(error.clone()),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .pt_1()
+                        .when(
+                            editable && editor.base.is_some() && latest.is_none(),
+                            |row| {
+                                row.child(
+                                    Button::new("task-archive")
+                                        .ghost()
+                                        .label("В архив")
+                                        .disabled(self.busy() || editor.has_draft(cx))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.archive_current_issue(cx)
+                                        })),
+                                )
+                                .child(div().flex_1())
+                            },
                         )
-                    }),
-            );
+                        .child(
+                            Button::new("task-dismiss")
+                                .ghost()
+                                .disabled(self.busy())
+                                .label(if editable {
+                                    "Отмена"
+                                } else {
+                                    "Закрыть"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))),
+                        )
+                        .when(editable && latest.is_none(), |row| {
+                            row.child(
+                                Button::new("task-save")
+                                    .primary()
+                                    .loading(self.busy())
+                                    .disabled(self.busy())
+                                    .label(if editor.base.is_some() {
+                                        "Сохранить"
+                                    } else {
+                                        "Создать"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            )
+                        })
+                        .when(editable && latest.is_some(), |row| {
+                            row.child(
+                                Button::new("task-rebase")
+                                    .primary()
+                                    .label("Перенести правки")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.apply_draft(window, cx)
+                                    })),
+                            )
+                        }),
+                );
 
         div()
             .absolute()
@@ -497,6 +553,7 @@ mod tests {
                 display_name: "Алина".into(),
             }),
             version: 1,
+            archived: false,
         };
         let latest = Issue {
             title: "Уточнённое название".into(),

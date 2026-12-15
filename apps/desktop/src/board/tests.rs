@@ -48,6 +48,7 @@ fn draws_in_board_coordinates_and_erases_the_top_layer(cx: &mut TestAppContext) 
                 due_date: None,
                 assignee: None,
                 version: 1,
+                archived: false,
             });
             board
         });

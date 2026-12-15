@@ -44,6 +44,7 @@ impl Server {
             space_id: Uuid::nil(),
             title: String::new(),
             revision,
+            archived: false,
         };
         send(
             &mut socket,
@@ -374,6 +375,68 @@ async fn oversized_undo_recovers_concurrent_text_and_keeps_syncing() -> Result<(
     applied(&mut socket, 6, undo).await?;
     assert_eq!(wait(&live, |s| s.pending == 0).await.text, peer.text());
     assert!(db.pending(&scope)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn archiving_a_note_preserves_unconfirmed_edits_in_one_local_draft() -> Result<()> {
+    let Some((server, scope, db)) = persistent_server().await? else {
+        return Ok(());
+    };
+    let live = open_persistent(&scope)?;
+    let mut writer = server.snapshot(0, vec![]).await?;
+    wait(&live, |state| state.ready).await;
+    live.edit("Локальный текст".into())?;
+    let first = push(&mut writer).await?;
+    let local = "Локальный текст и ещё одна правка";
+    live.edit(local.into())?;
+    let second = push(&mut writer).await?;
+    assert_eq!(db.pending(&scope)?, [first, second]);
+    send(
+        &mut writer,
+        ServerMessage::Error {
+            error: ApiError {
+                code: "page_archived".into(),
+                message: "Page is archived".into(),
+            },
+        },
+    )
+    .await?;
+    drop(writer);
+    wait(&live, |state| !state.ready).await;
+
+    let mut reader = server.accept().await?;
+    send(
+        &mut reader,
+        ServerMessage::Snapshot {
+            snapshot: Snapshot {
+                page: Page {
+                    id: server.page,
+                    space_id: Uuid::nil(),
+                    title: "Plan".into(),
+                    revision: 0,
+                    archived: true,
+                },
+                update: vec![],
+            },
+        },
+    )
+    .await?;
+    let archived = wait(&live, |state| state.ready && state.draft.is_some()).await;
+    assert!(archived.page.unwrap().archived);
+    assert!(archived.text.is_empty());
+    assert_eq!(archived.pending, 0);
+    let Some(Draft::File(path)) = archived.draft else {
+        panic!("expected saved draft")
+    };
+    assert_eq!(fs::read_to_string(path)?, local);
+    assert!(db.pending(&scope)?.is_empty());
+    assert!(live.edit("Another edit".into()).is_err());
+    assert!(
+        timeout(Duration::from_millis(100), reader.next())
+            .await
+            .is_err()
+    );
     Ok(())
 }
 

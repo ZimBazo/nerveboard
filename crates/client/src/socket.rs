@@ -172,6 +172,7 @@ async fn full_snapshot_and_update_fit_and_an_oversized_push_stays_local() -> Res
                 space_id: Uuid::nil(),
                 title: "🚲".repeat(250),
                 revision: i64::MAX,
+                archived: false,
             },
             update: vec![255; MAX_SNAPSHOT_BYTES],
         };
