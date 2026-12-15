@@ -206,3 +206,69 @@ async fn access_requires_space_membership_and_a_live_session() -> Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL via TEST_DATABASE_URL"]
+async fn open_editor_loses_write_then_read_access() -> Result<()> {
+    with_server(async |server| {
+        let (alice, bob, space) = shared_space(&server.start().await?).await?;
+        let user = bob.me().await?;
+        let page = alice.create_page(space.id, "Release").await?;
+        let (mut owner, initial) = open(&alice, page.id).await?;
+        let (mut editor, snapshot) = open(&bob, page.id).await?;
+        let mut left = Note::from_snapshot(&initial.update)?;
+        let mut right = Note::from_snapshot(&snapshot.update)?;
+
+        let first = push(right.edit("Draft")?);
+        editor.send(&first).await?;
+        assert_eq!(applied(&mut editor, 1).await?, first);
+        let received = applied(&mut owner, 1).await?;
+        assert_eq!(received, first);
+        let ClientMessage::Push { update, .. } = received;
+        left.apply(&update)?;
+        let saved = alice.page(page.id).await?;
+        assert_eq!(saved.page.revision, 1);
+        assert_eq!(Note::from_snapshot(&saved.update)?.text(), "Draft");
+
+        let viewer = alice
+            .change_space_role(space.id, user.id, Role::Viewer)
+            .await?;
+        assert_eq!(viewer.user, user);
+        assert_eq!(viewer.role, Role::Viewer);
+        let members = alice.space_members(space.id).await?;
+        assert!(members.contains(&viewer));
+        expect_error(
+            bob.change_space_role(space.id, user.id, Role::Member).await,
+            "forbidden",
+        );
+        assert_eq!(alice.space_members(space.id).await?, members);
+
+        // The same socket is now read-only, including edits based on the last valid revision.
+        editor.send(&push(right.edit("Draft by Bob")?)).await?;
+        expect_socket_error(&mut editor, "forbidden").await?;
+        assert_eq!(alice.page(page.id).await?, saved);
+        let visible = push(left.edit("Reviewed")?);
+        owner.send(&visible).await?;
+        assert_eq!(applied(&mut owner, 2).await?, visible);
+        assert_eq!(applied(&mut editor, 2).await?, visible);
+        assert_eq!(bob.page(page.id).await?.page.revision, 2);
+
+        alice.remove_space_member(space.id, user.id).await?;
+        let private = push(left.edit("Published")?);
+        owner.send(&private).await?;
+        assert_eq!(applied(&mut owner, 3).await?, private);
+        expect_socket_error(&mut editor, "forbidden").await?;
+        let next = timeout(Duration::from_secs(5), editor.recv())
+            .await
+            .context("subscription stayed open after access was revoked")?;
+        assert!(
+            next.is_err(),
+            "unexpected message after revocation: {next:?}"
+        );
+        expect_error(bob.page(page.id).await, "not_found");
+        expect_error(bob.connect_page(page.id).await, "forbidden");
+        assert!(bob.spaces(space.workspace_id).await?.is_empty());
+        Ok(())
+    })
+    .await
+}

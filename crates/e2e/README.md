@@ -20,3 +20,14 @@ TEST_DATABASE_URL=postgres://nerveboard:nerveboard@127.0.0.1:55432/nerveboard_te
 Сценарий с двумя `LiveNote` проверяет слой синхронизации, который использует GPUI.
 Чтобы запустить только его с уже заданной переменной `TEST_DATABASE_URL`,
 выполните `cargo test -p nerveboard-e2e live:: -- --ignored`.
+
+Сценарий `open_editor_loses_write_then_read_access` проверяет смену прав в открытой
+заметке. После понижения до `viewer` участник продолжает получать правки владельца.
+Попытка вернуть себе право записи не меняет состав и роли участников, а отклонённая
+правка сохраняет прежний текст и ревизию. После удаления из `Space` сервер закрывает
+подписку до доставки следующей правки и запрещает повторное открытие заметки по HTTP
+и WebSocket. Таймаут считается ошибкой теста.
+
+```sh
+cargo test -p nerveboard-e2e open_editor_loses_write_then_read_access -- --ignored
+```
