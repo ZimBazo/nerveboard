@@ -45,7 +45,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Prepare Metal compiler
-        run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      # GPUI Kit enables runtime_shaders, so the build only needs the macOS SDK.
       - run: cargo build --locked -p nerveboard-desktop
-      - run: cargo test --locked -p nerveboard-desktop
+      - name: Run desktop tests including the headless GPUI board test
+        run: cargo test --locked -p nerveboard-desktop --features native-tests
