@@ -19,6 +19,7 @@ pub struct Editor {
     state: LiveState,
     input: Entity<TextareaState>,
     edit_error: Option<String>,
+    waiting_to_leave: bool,
     _updates: Task<()>,
 }
 
@@ -71,6 +72,7 @@ impl Editor {
             state: LiveState::default(),
             input,
             edit_error: None,
+            waiting_to_leave: false,
             _updates: updates,
         }
     }
@@ -79,10 +81,18 @@ impl Editor {
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
-    pub fn unsaved(&self, cx: &App) -> bool {
+    fn unsaved(&self, cx: &App) -> bool {
         self.state.pending > 0
             || self.input.read(cx).is_composing()
             || self.input.read(cx).value().as_ref() != self.state.text
+    }
+
+    pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        self.waiting_to_leave = self.unsaved(cx);
+        if self.waiting_to_leave {
+            cx.notify();
+        }
+        !self.waiting_to_leave
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -120,6 +130,9 @@ impl Editor {
                 );
                 input.set_scroll_offset(scroll, cx);
             });
+        }
+        if self.state.pending == 0 {
+            self.waiting_to_leave = false;
         }
         cx.notify();
     }
@@ -163,6 +176,25 @@ impl Editor {
             .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
             .child(label)
     }
+
+    fn warning_message(&self) -> Option<&str> {
+        if let Some(error) = &self.edit_error {
+            return Some(error);
+        }
+        if self.waiting_to_leave {
+            return Some("Перед выходом дождитесь синхронизации правок.");
+        }
+        let error = self.state.error.as_deref()?;
+        Some(if error.starts_with("forbidden") || error.contains("403") {
+            "Доступ к заметке закрыт. Уточните права у администратора."
+        } else if error.starts_with("unauthorized") || error.contains("401") {
+            "Срок действия сеанса истёк. Войдите в аккаунт заново."
+        } else if self.state.ready {
+            "Можно продолжать писать. Правки отправятся после восстановления связи."
+        } else {
+            "Не удалось открыть заметку. Проверьте подключение к серверу."
+        })
+    }
 }
 
 impl Focusable for Editor {
@@ -176,6 +208,7 @@ impl Render for Editor {
         let ready = self.state.ready;
         let toolbar = row()
             .w_full()
+            .pl(px(10.))
             .gap_3()
             .justify_between()
             .child(self.status())
@@ -199,13 +232,11 @@ impl Render for Editor {
             .pt(px(34.))
             .pb(px(14.))
             .child(toolbar)
-            .when_some(
-                self.edit_error.as_deref().or(self.state.error.as_deref()),
-                |this, msg| this.child(warning(msg)),
-            )
+            .when_some(self.warning_message(), |this, msg| this.child(warning(msg)))
             .child(
                 div()
                     .mt_3()
+                    .pl(px(10.))
                     .text_size(px(31.))
                     .font_weight(FontWeight::BOLD)
                     .child(self.page.title.clone()),
@@ -234,7 +265,7 @@ impl Render for Editor {
                     ),
             )
             .when(ready, |this| {
-                this.child(caption(format!("Версия {}", self.state.revision)))
+                this.child(caption(format!("Версия {}", self.state.revision)).pl(px(10.)))
             });
         row().size_full().px(px(50.)).justify_center().child(body)
     }

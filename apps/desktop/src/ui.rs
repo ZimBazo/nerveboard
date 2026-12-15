@@ -21,18 +21,23 @@ pub const OK: u32 = 0x117452;
 pub fn init(cx: &mut App) {
     gpui_kit::component::set_locale("ru");
     Theme::change(ThemeMode::Light, None, cx);
-    let theme = Theme::global_mut(cx);
-    theme.radius = px(7.);
-    theme.colors.background = rgb(PAPER).into();
-    theme.colors.foreground = rgb(INK).into();
-    theme.colors.muted_foreground = rgb(MUTED).into();
-    theme.colors.input = rgb(0xcdd1dc).into();
-    theme.colors.ring = rgb(0x7064dc).into();
-    theme.colors.primary = rgb(ACCENT).into();
-    theme.colors.primary_foreground = rgb(PAPER).into();
-    theme.colors.primary_hover = rgb(0x4236b2).into();
-    theme.colors.primary_active = rgb(0x362895).into();
-    Theme::sync_base(cx);
+    Theme::update(cx, |theme| {
+        theme.radius = px(7.);
+        let colors = &mut theme.colors;
+        colors.background = rgb(PAPER).into();
+        colors.foreground = rgb(INK).into();
+        colors.muted_foreground = rgb(MUTED).into();
+        colors.input = rgb(0xcdd1dc).into();
+        colors.ring = rgb(0x7064dc).into();
+        colors.primary = rgb(ACCENT).into();
+        colors.primary_foreground = rgb(PAPER).into();
+        colors.primary_hover = rgb(0x4236b2).into();
+        colors.primary_active = rgb(0x362895).into();
+        colors.button_primary = colors.primary;
+        colors.button_primary_foreground = colors.primary_foreground;
+        colors.button_primary_hover = colors.primary_hover;
+        colors.button_primary_active = colors.primary_active;
+    });
 }
 
 pub fn row() -> Div {

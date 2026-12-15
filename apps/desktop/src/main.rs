@@ -77,19 +77,10 @@ impl Desktop {
         cx.notify();
     }
 
-    fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .editor
+    fn can_leave(&self, cx: &mut Context<Self>) -> bool {
+        self.editor
             .as_ref()
-            .is_some_and(|editor| editor.read(cx).unsaved(cx))
-        {
-            self.fail(
-                "В заметке остались несохранённые правки. Дождитесь синхронизации.",
-                cx,
-            );
-            return false;
-        }
-        true
+            .is_none_or(|editor| editor.update(cx, Editor::can_leave))
     }
 
     // Serialize navigation and form submissions. Live editing has its own independent stream.

@@ -282,6 +282,7 @@ impl Desktop {
                     &space.name,
                     current_space == Some(id),
                 )
+                .test_support()
                 .on_click(cx.listener(move |app, _, window, cx| {
                     if app.space.as_ref().map(|s| s.id) != Some(id) {
                         app.reload(Some(workspace_id), Some(id), window, cx);
@@ -314,6 +315,7 @@ impl Desktop {
                                 &page.title,
                                 current_page == Some(page.id) && self.section == Section::Notes,
                             )
+                            .test_support()
                             .on_click(cx.listener(
                                 move |app, _, window, cx| app.open_page(page.clone(), window, cx),
                             ))
@@ -382,11 +384,19 @@ impl Desktop {
             .child(caption(label).font_weight(FontWeight::SEMIBOLD))
             .when_some(create, |this, form| {
                 this.child(
-                    icon_button(label, Glyph::Plus, form.title())
-                        .disabled(self.busy)
-                        .on_click(
-                            cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)),
-                        ),
+                    icon_button(
+                        if form == Form::Space {
+                            "new-space"
+                        } else {
+                            "new-page"
+                        },
+                        Glyph::Plus,
+                        form.title(),
+                    )
+                    .disabled(self.busy)
+                    .on_click(
+                        cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)),
+                    ),
                 )
             })
     }
@@ -428,7 +438,9 @@ impl Desktop {
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(MUTED))
-                        .hover(|s| s.bg(rgb(PANEL)).text_color(rgb(INK)))
+                        .when(!active, |this| {
+                            this.hover(|s| s.bg(rgb(PANEL)).text_color(rgb(INK)))
+                        })
                         .when(active, |s| s.bg(rgb(TINT)).text_color(rgb(ACCENT)))
                         .child(icon(glyph, 16.))
                         .child(label)
@@ -549,7 +561,7 @@ pub fn list_item(
         .px_2()
         .gap_2()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
+        .when(!active, |this| this.hover(|s| s.bg(rgb(HOVER))))
         .when(active, |s| {
             s.bg(rgb(TINT))
                 .text_color(rgb(ACCENT))

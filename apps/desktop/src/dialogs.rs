@@ -1,4 +1,5 @@
 use gpui::{prelude::*, *};
+use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
     Disableable, FocusTrapElement, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -369,6 +370,7 @@ impl Desktop {
                             &workspace.name,
                             current == Some(id),
                         )
+                        .test_support()
                         .child(caption(role_label(workspace.role)))
                         .on_click(cx.listener(
                             move |app, _, window, cx| {
@@ -443,7 +445,7 @@ impl Desktop {
                         row().gap_1().children(
                             roles
                                 .into_iter()
-                                .filter(|r| *r != Role::Admin || dialog.actor == Role::Owner)
+                                .filter(|r| dialog.actor.can_manage_role(*r))
                                 .map(|role| {
                                     Button::new(role.as_str())
                                         .small()
