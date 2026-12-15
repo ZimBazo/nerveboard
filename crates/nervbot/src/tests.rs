@@ -243,17 +243,9 @@ async fn creation_is_bound_to_the_space_and_waits_for_apply() {
     );
 }
 
-#[tokio::test]
-async fn move_uses_the_named_snapshot_and_propagates_version_conflicts() {
+async fn confirm_move(patch_response: (u16, Value)) -> Result<Issue> {
     let issues: Vec<_> = (1..=60).map(issue).collect();
-    let mut api = Fixture::serve(vec![
-        (200, json!(issues)),
-        (
-            409,
-            json!({"code": "version_conflict", "message": "Changed"}),
-        ),
-    ])
-    .await;
+    let mut api = Fixture::serve(vec![(200, json!(issues)), patch_response]).await;
     let mut provider = Fixture::serve(vec![(
         200,
         tool_reply(vec![call(
@@ -269,6 +261,8 @@ async fn move_uses_the_named_snapshot_and_propagates_version_conflicts() {
         .await
         .unwrap();
     let request = provider.next();
+    assert_eq!(request.authorization, "Bearer fixture-key");
+    assert!(!request.body.to_string().contains("fixture-session"));
     let context: Value =
         serde_json::from_str(request.body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(context["issues"].as_array().unwrap().len(), 50);
@@ -278,11 +272,7 @@ async fn move_uses_the_named_snapshot_and_propagates_version_conflicts() {
     assert!(proposal.summary().contains("К выполнению → Готово"));
     assert!(api.next().line.starts_with("GET "));
     assert!(api.requests.is_empty());
-    let err = proposal.apply(&client).await.unwrap_err();
-    assert_eq!(
-        err.downcast_ref::<ApiError>().unwrap().code,
-        "version_conflict"
-    );
+    let result = proposal.apply(&client).await;
     let write = api.next();
     assert_eq!(
         write.line,
@@ -296,6 +286,32 @@ async fn move_uses_the_named_snapshot_and_propagates_version_conflicts() {
             "start_date": "2026-05-01", "due_date": "2026-05-06"
         })
     );
+    result
+}
+
+#[tokio::test]
+async fn move_returns_the_saved_issue_after_confirmation() {
+    let mut saved = issue(1);
+    saved.status = IssueStatus::Done;
+    saved.version += 1;
+    assert_eq!(confirm_move((200, json!(saved))).await.unwrap(), saved);
+}
+
+#[tokio::test]
+async fn move_uses_the_named_snapshot_and_propagates_version_conflicts() {
+    let conflict = json!({"code": "version_conflict", "message": "Changed"});
+    let err = confirm_move((409, conflict)).await.unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<ApiError>().unwrap().code,
+        "version_conflict"
+    );
+}
+
+#[tokio::test]
+async fn move_propagates_forbidden_when_write_access_is_revoked_before_apply() {
+    let denied = json!({"code": "forbidden", "message": "Access denied"});
+    let err = confirm_move((403, denied)).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<ApiError>().unwrap().code, "forbidden");
 }
 
 #[tokio::test]
