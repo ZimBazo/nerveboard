@@ -26,8 +26,8 @@ impl Form {
             Self::Workspace => "Создать рабочую область",
             Self::Space => "Создать пространство",
             Self::Page => "Создать заметку",
-            Self::WorkspaceMembers => "Участники области",
-            Self::SpaceMembers => "Участники пространства",
+            Self::WorkspaceMembers => "Пригласить в компанию",
+            Self::SpaceMembers => "Пригласить в команду",
         }
     }
 
@@ -250,7 +250,7 @@ impl Desktop {
                 }
                 match client.add_space_member(space_id, &req).await {
                     Err(_) if joined => anyhow::bail!(
-                        "В рабочую область участник добавлен. Повторите добавление в пространство."
+                        "Участник добавлен в компанию. Повторите добавление в команду."
                     ),
                     Err(error)
                         if !manage
@@ -258,7 +258,7 @@ impl Desktop {
                                 .downcast_ref::<ApiError>()
                                 .is_some_and(|e| e.code == "user_not_found") =>
                     {
-                        anyhow::bail!("Сначала добавьте человека в рабочую область.")
+                        anyhow::bail!("Сначала добавьте человека в компанию.")
                     }
                     result => result,
                 }
@@ -405,11 +405,11 @@ impl Desktop {
             self.workspace.as_ref().map(|w| &w.name)
         };
         let hint = if !in_space {
-            "Доступ к каждому пространству выдаётся отдельно."
+            "Доступ к каждой команде выдаётся отдельно."
         } else if self.workspace.as_ref().is_some_and(|w| w.role.can_manage()) {
-            "Если у пользователя ещё нет доступа к рабочей области, добавим его и туда."
+            "Если пользователя ещё нет в компании, добавим его и туда."
         } else {
-            "Добавить можно только участника рабочей области."
+            "Добавить можно только участника компании."
         };
         let roles = [Role::Member, Role::Viewer, Role::Admin];
         column()

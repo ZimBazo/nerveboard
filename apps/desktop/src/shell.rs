@@ -421,31 +421,30 @@ impl Desktop {
             .child(lists)
             .when_some(workspace, |this, workspace| {
                 this.child(
-                    row()
+                    column()
                         .gap_1()
                         .mb_2()
                         .child(
-                            div().flex_1().child(
-                                list_item(
-                                    "nav-people",
-                                    Glyph::Users,
-                                    "Участники",
-                                    self.section == Section::People,
-                                )
-                                .test_support()
-                                .on_click(
-                                    cx.listener(|app, _, window, cx| app.show_people(window, cx)),
-                                ),
+                            list_item(
+                                "nav-people",
+                                Glyph::Users,
+                                "Участники и роли",
+                                self.section == Section::People,
+                            )
+                            .test_support()
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.show_people(window, cx)),
                             ),
                         )
                         .when(workspace.role.can_manage(), |this| {
                             this.child(
-                                icon_button(
+                                list_item(
                                     "workspace-team",
                                     Glyph::UserPlus,
-                                    "Добавить в рабочую область",
+                                    Form::WorkspaceMembers.title(),
+                                    false,
                                 )
-                                .disabled(self.busy)
+                                .test_support()
                                 .on_click(cx.listener(
                                     |app, _, window, cx| {
                                         app.show_form(Form::WorkspaceMembers, window, cx)
@@ -538,8 +537,7 @@ impl Desktop {
                         .small()
                         .outline()
                         .icon(icon(Glyph::UserPlus, 15.))
-                        .label("Пригласить")
-                        .tooltip("Добавить в пространство")
+                        .label(Form::SpaceMembers.title())
                         .disabled(self.busy)
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.show_form(Form::SpaceMembers, window, cx)
