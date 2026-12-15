@@ -1,0 +1,16 @@
+[package]
+name = "nerveboard-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+similar = "2.7"
+thiserror.workspace = true
+y-octo.workspace = true
+
+[dev-dependencies]
+gpdoc-plugin = "=0.4.0"
+gpdoc-plugin-collaboration = { version = "=0.4.0", default-features = false }
+gpdoc-plugin-paragraph = { version = "=0.3.0", default-features = false }
