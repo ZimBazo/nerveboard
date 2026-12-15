@@ -44,6 +44,17 @@ pub struct Dialog {
     actor: Role,
 }
 
+impl Dialog {
+    pub(crate) fn update_team_role(&mut self, role: Role) {
+        if self.form == Form::SpaceMembers {
+            self.actor = role;
+            if !role.can_manage_role(self.role) {
+                self.role = Role::Member;
+            }
+        }
+    }
+}
+
 impl Desktop {
     pub fn show_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || (!form.members() && !self.can_leave(cx)) {
@@ -136,6 +147,9 @@ impl Desktop {
         let value = dialog.input.read(cx).value().trim().to_owned();
         let form = dialog.form;
         if form.members() {
+            if !dialog.actor.can_manage_role(dialog.role) {
+                return self.fail("У вас нет прав на назначение этой роли.", cx);
+            }
             return self.add_member(form, dialog.role, value, window, cx);
         }
         if value.is_empty() {

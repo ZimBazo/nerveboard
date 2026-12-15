@@ -214,17 +214,17 @@ impl People {
             ),
             cx,
             move |this, outcome, cx| {
-                let query = this.search.read(cx).value();
                 let (member, message) = match outcome {
                     Outcome::Transferred { owner, roster } => {
                         let message = format!("Владение командой передано {}.", owner.user.email);
                         this.status = match roster {
-                            Ok(mut roster) => {
-                                roster.filter(&query);
-                                this.roster = Some(roster);
+                            Ok(roster) => {
+                                this.set_roster(roster, cx);
                                 Status::Success(message)
                             }
                             Err(_) => {
+                                // The transfer already committed, including our demotion.
+                                this.update_team_role(Role::Admin, cx);
                                 this.roster = None;
                                 Status::Error(format!(
                                     "{message} Не удалось обновить список участников."
@@ -248,7 +248,7 @@ impl People {
                     }
                 };
                 if let Some(roster) = &mut this.roster {
-                    roster.update(edit.user, member, &query);
+                    roster.update(edit.user, member, &this.search.read(cx).value());
                 }
                 this.status = Status::Success(message);
             },

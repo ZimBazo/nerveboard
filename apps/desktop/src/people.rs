@@ -22,12 +22,19 @@ use gpui_kit::{
     },
 };
 use nerveboard_client::Client;
-use nerveboard_core::{ApiError, Space, User, Workspace};
+use nerveboard_core::{ApiError, Role, Space, User, Workspace};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use self::roster::{Change, Person, Roster, Scope};
 use crate::ui::role_label;
+
+pub(crate) struct TeamRoleChanged {
+    pub id: Uuid,
+    pub role: Role,
+}
+
+impl gpui::EventEmitter<TeamRoleChanged> for People {}
 
 pub(crate) struct People {
     client: Client,
@@ -153,6 +160,27 @@ impl People {
         self.status = Status::Error(format!("Не удалось {action}. {reason}"));
     }
 
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load(self.scope, cx);
+    }
+
+    fn update_team_role(&mut self, role: Role, cx: &mut Context<Self>) {
+        if let Scope::Team(id) = self.scope
+            && let Some(space) = &mut self.space
+            && space.id == id
+            && space.role != role
+        {
+            space.role = role;
+            cx.emit(TeamRoleChanged { id, role });
+        }
+    }
+
+    fn set_roster(&mut self, mut roster: Roster, cx: &mut Context<Self>) {
+        self.update_team_role(roster.actor, cx);
+        roster.filter(&self.search.read(cx).value());
+        self.roster = Some(roster);
+    }
+
     fn load(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if self.busy() {
             return;
@@ -166,9 +194,8 @@ impl People {
             Status::Loading,
             scope.load(self.client.clone(), self.workspace.id, self.me),
             cx,
-            |this, mut roster, cx| {
-                roster.filter(&this.search.read(cx).value());
-                this.roster = Some(roster);
+            |this, roster, cx| {
+                this.set_roster(roster, cx);
                 this.status = Status::Ready;
             },
         );

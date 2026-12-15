@@ -110,7 +110,7 @@ impl Person {
 pub(super) struct Roster {
     pub people: Vec<Person>,
     pub visible: Vec<usize>,
-    actor: Role,
+    pub(super) actor: Role,
     me: Uuid,
 }
 

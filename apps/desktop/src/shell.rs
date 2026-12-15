@@ -175,19 +175,55 @@ impl Desktop {
         else {
             return;
         };
-        self.people = Some(cx.new(|cx| {
-            people::People::new(
-                client.clone(),
-                workspace.clone(),
-                self.space.clone(),
-                me.clone(),
-                self.runtime.clone(),
-                window,
-                cx,
-            )
-        }));
+        if let Some(people) = &self.people {
+            people.update(cx, people::People::refresh);
+        } else {
+            let people = cx.new(|cx| {
+                people::People::new(
+                    client.clone(),
+                    workspace.clone(),
+                    self.space.clone(),
+                    me.clone(),
+                    self.runtime.clone(),
+                    window,
+                    cx,
+                )
+            });
+            cx.subscribe_in(&people, window, Self::team_role_changed)
+                .detach();
+            self.people = Some(people);
+        }
         self.section = Section::People;
         self.error = None;
+        cx.notify();
+    }
+
+    fn team_role_changed(
+        &mut self,
+        source: &Entity<people::People>,
+        change: &people::TeamRoleChanged,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = &mut self.space else {
+            return;
+        };
+        if self.people.as_ref() != Some(source) || space.id != change.id {
+            return;
+        }
+        if space.role.can_write() != change.role.can_write() {
+            // A change to read-only access requires rebuilding the open editors.
+            let workspace = space.workspace_id;
+            self.reload(Some(workspace), Some(change.id), window, cx);
+            return;
+        }
+        space.role = change.role;
+        if let Some(entry) = self.spaces.iter_mut().find(|s| s.id == change.id) {
+            entry.role = change.role;
+        }
+        if let Some(dialog) = &mut self.dialog {
+            dialog.update_team_role(change.role);
+        }
         cx.notify();
     }
 
