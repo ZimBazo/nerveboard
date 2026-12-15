@@ -114,3 +114,43 @@ fn same_change_id_is_isolated_by_server_user_and_page() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rejected_change_survives_interrupted_recovery_without_blocking_other_changes() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("outbox.db");
+    let scope = scope();
+    let rejected = Uuid::now_v7();
+    let valid = Uuid::now_v7();
+    let queue = Outbox::open(&path)?;
+    queue.enqueue(&scope, rejected, &[1])?;
+    queue.enqueue(&scope, valid, &[2])?;
+    queue.reject(&scope, rejected)?;
+    drop(queue);
+
+    let queue = Outbox::open(&path)?;
+    queue.ack(&scope, rejected)?;
+    let blocked = dir.path().join("drafts");
+    std::fs::write(&blocked, "")?;
+    assert!(queue.archive(&scope, &[rejected], "локально").is_err());
+    assert_eq!(queue.pending(&scope)?, [(valid, vec![2])]);
+    let items = queue.restore(&scope)?;
+    assert_eq!(items.len(), 2);
+    assert!(items[0].rejected);
+    assert_eq!(items[0].update, [1]);
+    std::fs::remove_file(blocked)?;
+    let draft = queue.archive(&scope, &[rejected], "локально")?;
+    queue.ack(&scope, valid)?;
+    drop(queue);
+
+    let queue = Outbox::open(&path)?;
+    assert!(queue.restore(&scope)?.is_empty());
+    assert_eq!(queue.latest_draft(&scope)?.as_ref(), Some(&draft));
+    assert_eq!(std::fs::read_to_string(draft)?, "локально");
+    let other = Scope {
+        server: "https://another.example".into(),
+        ..scope
+    };
+    assert!(queue.latest_draft(&other)?.is_none());
+    Ok(())
+}

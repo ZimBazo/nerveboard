@@ -3,8 +3,9 @@ use std::time::Duration;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use nerveboard_client::Client;
-use nerveboard_core::{ApiError, ClientMessage, Page, ServerMessage, Snapshot};
-use nerveboard_live::{LiveNote, LiveState};
+use nerveboard_core::{ApiError, ClientMessage, MAX_UPDATE_BYTES, Page, ServerMessage, Snapshot};
+use nerveboard_live::{Draft, EditError, LiveNote, LiveState};
+use nerveboard_outbox::{Outbox, Scope};
 use nerveboard_sync::Note;
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -239,5 +240,149 @@ async fn dropping_the_editor_cancels_an_incomplete_handshake() -> Result<()> {
         closed,
         None | Some(Err(_) | Ok(Message::Close(_)))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_paste_leaves_replica_pending_changes_and_undo_intact() -> Result<()> {
+    let (server, live) = Server::open().await?;
+    let mut socket = server.snapshot(0, vec![]).await?;
+    wait(&live, |s| s.ready).await;
+    live.edit("первая".into())?;
+    let first = push(&mut socket).await?;
+    let before = live.state();
+    let error = live.edit("я".repeat(MAX_UPDATE_BYTES)).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<EditError>(),
+        Some(EditError::UpdateTooLarge { .. })
+    ));
+    assert_eq!(live.state(), before);
+    live.undo()?;
+    assert_eq!(live.state().text, "");
+    let inverse = push(&mut socket).await?;
+    let mut peer = Note::new();
+    peer.apply(&first.1)?;
+    peer.apply(&inverse.1)?;
+    assert_eq!(peer.text(), "");
+    applied(&mut socket, 1, first).await?;
+    applied(&mut socket, 2, inverse).await?;
+    wait(&live, |s| s.pending == 0).await;
+    live.edit("исправлено".into())?;
+    peer.apply(&push(&mut socket).await?.1)?;
+    assert_eq!(peer.text(), "исправлено");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen() -> Result<()> {
+    use std::{env, fs, process::Command};
+    // Set the data directory only for the child process, never for parallel tests.
+    if env::var_os("NERVEBOARD_DRAFT_TEST").is_none() {
+        let dir = env::temp_dir().join(format!("nerveboard-live-{}", Uuid::now_v7()));
+        fs::create_dir(&dir)?;
+        let result = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "rejected_edits_leave_recoverable_drafts_and_never_replay_after_reopen",
+            ])
+            .env("NERVEBOARD_DRAFT_TEST", "1")
+            .env("NERVEBOARD_DATA_DIR", &dir)
+            .output()?;
+        fs::remove_dir_all(dir)?;
+        assert!(result.status.success(), "{result:?}");
+        return Ok(());
+    }
+
+    let server = Server {
+        listener: TcpListener::bind("127.0.0.1:0").await?,
+        page: Uuid::now_v7(),
+    };
+    let scope = Scope {
+        server: format!("http://{}", server.listener.local_addr()?),
+        page_id: server.page,
+        user_id: Uuid::now_v7(),
+    };
+    let db = Outbox::at_default_path()?;
+    let open = || {
+        LiveNote::open_persistent(
+            Client::new(&scope.server).unwrap(),
+            server.page,
+            &Handle::current(),
+            &scope.server,
+            scope.user_id,
+        )
+    };
+    // Older builds allowed a large edit and subsequent edits that depend on it.
+    // An unrelated valid change on either side must retain its original ID.
+    let mut source = Note::new();
+    let first = (Uuid::now_v7(), source.edit("start")?.unwrap());
+    db.enqueue(&scope, first.0, &first.1)?;
+    let big = format!("start{}", "x".repeat(MAX_UPDATE_BYTES + 1));
+    db.enqueue(&scope, Uuid::now_v7(), &source.edit(&big)?.unwrap())?;
+    let local = format!("{big}end");
+    db.enqueue(&scope, Uuid::now_v7(), &source.edit(&local)?.unwrap())?;
+    let last = (Uuid::now_v7(), Note::new().edit("other")?.unwrap());
+    db.enqueue(&scope, last.0, &last.1)?;
+
+    let live = open();
+    let mut socket = server.snapshot(0, vec![]).await?;
+    let restored = wait(&live, |s| s.ready).await;
+    assert_eq!(restored.pending, 2);
+    assert_eq!(push(&mut socket).await?, first);
+    assert_eq!(push(&mut socket).await?, last);
+    let Some(Draft::File(path)) = restored.draft else {
+        panic!("expected draft")
+    };
+    assert!(fs::read_to_string(&path)?.contains(&local));
+    let mut peer = Note::new();
+    peer.apply(&first.1)?;
+    peer.apply(&last.1)?;
+    applied(&mut socket, 1, first).await?;
+    applied(&mut socket, 2, last).await?;
+    assert_eq!(wait(&live, |s| s.pending == 0).await.text, peer.text());
+
+    for code in ["page_full", "invalid_update"] {
+        let local = format!("{}-{code}", peer.text());
+        live.edit(local.clone())?;
+        push(&mut socket).await?;
+        live.edit(format!("{local}!"))?;
+        send(
+            &mut socket,
+            ServerMessage::Error {
+                error: ApiError {
+                    code: code.into(),
+                    message: "refused".into(),
+                },
+            },
+        )
+        .await?;
+        let paused = wait(&live, |s| !s.ready).await;
+        assert_eq!(paused.draft, Some(Draft::Text(format!("{local}!").into())));
+        socket = server.snapshot(2, peer.snapshot()?).await?;
+        let synced = wait(&live, |s| s.ready).await;
+        assert_eq!(synced.text, peer.text());
+        assert_eq!(synced.pending, 0);
+        assert!(db.pending(&scope)?.is_empty());
+        let Some(Draft::File(path)) = synced.draft else {
+            panic!("expected draft")
+        };
+        assert_eq!(fs::read_to_string(path)?, format!("{local}!"));
+    }
+    drop(live);
+    drop(socket);
+    let live = open();
+    let mut socket = server.snapshot(2, peer.snapshot()?).await?;
+    let state = wait(&live, |s| s.ready).await;
+    assert_eq!(state.pending, 0);
+    assert!(state.draft.is_some());
+    assert!(live.edit(big).is_err());
+    live.edit("new edit".into())?;
+    let edit = push(&mut socket).await?;
+    assert_eq!(db.pending(&scope)?, std::slice::from_ref(&edit));
+    peer.apply(&edit.1)?;
+    assert_eq!(peer.text(), "new edit");
+    applied(&mut socket, 3, edit).await?;
+    wait(&live, |s| s.pending == 0).await;
+    assert!(fs::read_to_string(path)?.contains(&local));
     Ok(())
 }

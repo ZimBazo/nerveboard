@@ -12,8 +12,8 @@ use gpui_kit::component::{
 use links::Links;
 pub use links::OpenIssue;
 use nerveboard_client::Client;
-use nerveboard_core::Page;
-use nerveboard_live::{LiveNote, LiveState};
+use nerveboard_core::{MAX_UPDATE_BYTES, Page};
+use nerveboard_live::{Draft, EditError, LiveNote, LiveState};
 use tokio::runtime::Handle;
 
 use crate::ui::*;
@@ -64,7 +64,10 @@ impl Editor {
                     .await;
                 if this
                     .update_in(cx, |editor, window, cx| {
-                        if editor.live.version() != editor.state.version {
+                        if editor.live.version() != editor.state.version
+                            && (editor.edit_error.is_none()
+                                || editor.input.read(cx).value().as_ref() == editor.state.text)
+                        {
                             editor.sync(window, cx);
                         }
                     })
@@ -118,7 +121,21 @@ impl Editor {
             && value.as_ref() != self.state.text
             && let Err(error) = self.live.edit(value.to_string())
         {
-            self.edit_error = Some(format!("Правка не отправлена. {error}"));
+            self.edit_error = Some(
+                if matches!(
+                    error.downcast_ref::<EditError>(),
+                    Some(EditError::UpdateTooLarge { .. })
+                ) {
+                    format!(
+                        "Изменение больше {} КиБ. Текст остался в редакторе. Сократите его или скопируйте и вставьте по частям.",
+                        MAX_UPDATE_BYTES / 1024
+                    )
+                } else {
+                    format!(
+                        "Правка не отправлена. Скопируйте текст перед возвратом к заметке. {error}"
+                    )
+                },
+            );
             cx.notify();
             return;
         }
@@ -152,6 +169,66 @@ impl Editor {
         cx.notify();
     }
 
+    fn recover_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).is_composing() {
+            return;
+        }
+        // Only revert the unsubmitted input. Earlier pending edits stay in LiveNote.
+        self.input.update(cx, |input, cx| {
+            input.set_value(self.state.text.clone(), window, cx)
+        });
+        self.sync(window, cx);
+        self.preview_links(cx);
+        self.focus(window, cx);
+    }
+
+    fn recovery_actions(&self, cx: &Context<Self>) -> Div {
+        row()
+            .gap_2()
+            .child(
+                Button::new("copy-local-note")
+                    .small()
+                    .label("Скопировать текст")
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            editor.input.read(cx).value().to_string(),
+                        ));
+                    })),
+            )
+            .child(
+                Button::new("revert-local-note")
+                    .small()
+                    .label("Отменить неотправленную правку")
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        editor.recover_input(window, cx);
+                    })),
+            )
+    }
+
+    fn saved_draft(&self, draft: &Draft) -> Div {
+        let draft = draft.clone();
+        let (message, action) = match draft {
+            Draft::File(_) => (
+                "Часть правок сохранена в локальном черновике. Можно вставить текст по частям в новую заметку.",
+                "Показать черновик в папке",
+            ),
+            Draft::Text(_) => (
+                "Скопируйте локальный текст, чтобы сохранить его отдельно.",
+                "Скопировать черновик",
+            ),
+        };
+        row().gap_2().child(div().flex_1().child(message)).child(
+            Button::new("local-draft").small().label(action).on_click(
+                move |_, _, cx| match &draft {
+                    Draft::File(path) => cx.reveal_path(path),
+                    Draft::Text(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+                    }
+                },
+            ),
+        )
+    }
+
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editable || !self.state.ready || self.input.read(cx).is_composing() {
             return;
@@ -172,7 +249,9 @@ impl Editor {
 
     fn status(&self) -> Div {
         let state = &self.state;
-        let (color, label) = if !state.ready && state.error.is_none() {
+        let (color, label) = if self.edit_error.is_some() {
+            (ERROR, "Правка не отправлена".to_owned())
+        } else if !state.ready && state.error.is_none() {
             (MUTED, "Подключение…".to_string())
         } else if !state.connected {
             (
@@ -200,15 +279,19 @@ impl Editor {
             return Some("Перед выходом дождитесь синхронизации правок.");
         }
         let error = self.state.error.as_deref()?;
-        Some(if error.starts_with("forbidden") || error.contains("403") {
-            "Доступ к заметке закрыт. Уточните права у администратора."
-        } else if error.starts_with("unauthorized") || error.contains("401") {
-            "Срок действия сеанса истёк. Войдите в аккаунт заново."
-        } else if self.state.ready {
-            "Можно продолжать писать. Правки отправятся после восстановления связи."
-        } else {
-            "Не удалось открыть заметку. Проверьте подключение к серверу."
-        })
+        Some(
+            if error.starts_with("invalid_update") || error.starts_with("page_full") {
+                "Сервер отклонил правку. Восстанавливаем заметку и сохраняем локальный черновик."
+            } else if error.starts_with("forbidden") || error.contains("403") {
+                "Доступ к заметке закрыт. Уточните права у администратора."
+            } else if error.starts_with("unauthorized") || error.contains("401") {
+                "Срок действия сеанса истёк. Войдите в аккаунт заново."
+            } else if self.state.ready {
+                "Можно продолжать писать. Правки отправятся после восстановления связи."
+            } else {
+                "Не удалось открыть заметку. Проверьте подключение к серверу."
+            },
+        )
     }
 }
 
@@ -250,6 +333,12 @@ impl Render for Editor {
             .child(toolbar)
             .when(self.links.picking, |this| this.child(self.picker(cx)))
             .when_some(self.warning_message(), |this, msg| this.child(warning(msg)))
+            .when(self.edit_error.is_some(), |this| {
+                this.child(self.recovery_actions(cx))
+            })
+            .when_some(self.state.draft.as_ref(), |this, draft| {
+                this.child(self.saved_draft(draft))
+            })
             .child(
                 div()
                     .mt_3()

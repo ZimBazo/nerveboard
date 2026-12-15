@@ -4,12 +4,13 @@
 //! the resulting text before submitting the next edit. A local change is
 //! visible immediately, including while the socket is reconnecting.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
 use anyhow::{Result, ensure};
 use nerveboard_client::Client;
-use nerveboard_core::ClientMessage;
+use nerveboard_core::{ClientMessage, MAX_UPDATE_BYTES};
 use nerveboard_outbox::Scope;
+pub use nerveboard_sync::Error as EditError;
 use nerveboard_sync::Note;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
@@ -18,6 +19,12 @@ mod storage;
 mod transport;
 use storage::Storage;
 use transport::Event;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Draft {
+    File(PathBuf),
+    Text(Arc<str>),
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveState {
@@ -30,6 +37,8 @@ pub struct LiveState {
     /// Editing is possible once the initial snapshot has arrived, even offline.
     pub ready: bool,
     pub error: Option<String>,
+    /// Local copy of changes that cannot be submitted to the server.
+    pub draft: Option<Draft>,
     /// Local change counter, independent of the server revision.
     pub version: u64,
 }
@@ -113,8 +122,23 @@ impl LiveNote {
         // Never consume unseen network edits here. A full-text edit must be
         // diffed against the replica the user saw, then merged with peers.
         let update = match &text {
-            Some(text) => editor.note.edit(text)?,
-            None => editor.note.undo()?,
+            Some(text) => editor.note.edit_limited(text, MAX_UPDATE_BYTES)?,
+            None => {
+                // Undoing a small deletion can reinsert a very large string.
+                let before = editor.note.snapshot()?;
+                let undo = editor.note.undo()?;
+                if undo
+                    .as_ref()
+                    .is_some_and(|update| update.len() > MAX_UPDATE_BYTES)
+                {
+                    editor.note = Note::from_snapshot(&before)?;
+                    return Err(nerveboard_sync::Error::UpdateTooLarge {
+                        max_bytes: MAX_UPDATE_BYTES,
+                    }
+                    .into());
+                }
+                undo
+            }
         };
         if let Some(update) = update {
             editor.state.text = text.unwrap_or_else(|| editor.note.text());
@@ -175,15 +199,19 @@ impl Editor {
             Event::Snapshot {
                 snapshot,
                 recovered,
+                draft,
             } => {
                 // Replacing an existing replica would discard offline edits
                 // and local undo history. Yjs state updates are idempotent.
                 if !self.state.ready {
                     self.note = Note::from_snapshot(&snapshot.update)?;
+                    self.state.pending = recovered;
+                    if draft.is_some() {
+                        self.state.draft = draft;
+                    }
                 } else if !snapshot.update.is_empty() {
                     self.note.apply(&snapshot.update)?;
                 }
-                self.state.pending += recovered;
                 self.state.revision = self.state.revision.max(snapshot.page.revision);
                 self.state.connected = true;
                 self.state.ready = true;
@@ -202,6 +230,13 @@ impl Editor {
             Event::Offline(error) => {
                 self.state.connected = false;
                 self.state.error = Some(error);
+            }
+            Event::Rebase { reason, paused } => {
+                self.stop(reason);
+                let text: Arc<str> = self.note.text().into();
+                self.state.draft = Some(Draft::Text(text.clone()));
+                // Every edit made against the rejected replica precedes this signal.
+                let _ = paused.send(text);
             }
             Event::Stopped(error) => self.stop(error),
         }
