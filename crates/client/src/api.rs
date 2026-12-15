@@ -111,6 +111,12 @@ impl Client {
         .await
     }
 
+    /// Transfer ownership to another member and return the new owner.
+    pub async fn transfer_space(&self, space_id: Uuid, user_id: Uuid) -> Result<Member> {
+        let path = format!("/spaces/{space_id}/members/{user_id}/transfer");
+        self.json(self.request(Method::POST, &path)?).await
+    }
+
     pub async fn pages(&self, space_id: Uuid) -> Result<Vec<Page>> {
         self.get(&format!("/spaces/{space_id}/pages")).await
     }

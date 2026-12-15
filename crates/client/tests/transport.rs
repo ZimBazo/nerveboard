@@ -125,6 +125,30 @@ async fn manage_workspace_and_space_members() -> Result<()> {
 }
 
 #[tokio::test]
+async fn transfer_space_posts_no_body_and_returns_the_new_owner() -> Result<()> {
+    let space = Uuid::now_v7();
+    let user = Uuid::now_v7();
+    let app = Router::new()
+        .route(
+            &format!("/spaces/{space}/members/{user}/transfer"),
+            post(move |body: String| async move {
+                if !body.is_empty() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                Ok(Json(json!({
+                    "user": {"id": user, "email": "lee@example.org", "display_name": "Lee"},
+                    "role": "owner"
+                })))
+            }),
+        )
+        .layer(middleware::from_fn(authorized));
+    let client = serve(app).await?.with_token(TOKEN);
+    let owner = client.transfer_space(space, user).await?;
+    assert_eq!((owner.user.id, owner.role), (user, Role::Owner));
+    Ok(())
+}
+
+#[tokio::test]
 async fn membership_errors_keep_the_server_reason() -> Result<()> {
     let app = Router::new()
         .route(
