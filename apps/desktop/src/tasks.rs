@@ -1,0 +1,396 @@
+mod board;
+mod editor;
+mod roadmap;
+
+use chrono::{Datelike, Local, NaiveDate};
+use gpui::{App, Div, FontWeight, Hsla, ScrollHandle, Window, div, prelude::*, px};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    scroll::ScrollableElement,
+    spinner::Spinner,
+    v_flex,
+};
+use nerveboard_client::Client;
+use nerveboard_core::{ApiError, CreateIssue, Issue, IssueStatus, Space, UpdateIssue};
+use tokio::runtime::Handle;
+use uuid::Uuid;
+
+use editor::Editor;
+
+const STATUSES: [IssueStatus; 4] = [
+    IssueStatus::Backlog,
+    IssueStatus::Todo,
+    IssueStatus::InProgress,
+    IssueStatus::Done,
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Board,
+    Roadmap,
+}
+
+pub(crate) struct Tasks {
+    client: Client,
+    space_id: Uuid,
+    can_write: bool,
+    runtime: Handle,
+    view: View,
+    board_scroll: ScrollHandle,
+    issues: Vec<Issue>,
+    editor: Option<Editor>,
+    busy: bool,
+    error: Option<String>,
+}
+
+enum Request {
+    Load,
+    Create(CreateIssue),
+    Update(Uuid, UpdateIssue),
+}
+
+enum Response {
+    Loaded(Vec<Issue>),
+    Saved(Issue),
+    Conflict(Issue),
+}
+
+impl Request {
+    async fn execute(self, client: Client, space_id: Uuid) -> anyhow::Result<Response> {
+        match self {
+            Self::Load => client.issues(space_id).await.map(Response::Loaded),
+            Self::Create(data) => client
+                .create_issue(space_id, &data)
+                .await
+                .map(Response::Saved),
+            Self::Update(id, data) => match client.update_issue(id, &data).await {
+                Ok(issue) => Ok(Response::Saved(issue)),
+                Err(error)
+                    if error
+                        .downcast_ref::<ApiError>()
+                        .is_some_and(|e| e.code == "version_conflict") =>
+                {
+                    let current = client.issue(id).await?;
+                    if current.title == data.title
+                        && current.status == data.status
+                        && current.start_date == data.start_date
+                        && current.due_date == data.due_date
+                    {
+                        Ok(Response::Saved(current))
+                    } else {
+                        Ok(Response::Conflict(current))
+                    }
+                }
+                Err(error) => Err(error),
+            },
+        }
+    }
+}
+
+impl Tasks {
+    pub(crate) fn new(
+        client: Client,
+        space: Space,
+        runtime: Handle,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            client,
+            space_id: space.id,
+            can_write: space.role.can_write(),
+            runtime,
+            view: View::Board,
+            board_scroll: ScrollHandle::default(),
+            issues: Vec::new(),
+            editor: None,
+            busy: false,
+            error: None,
+        };
+        this.request(Request::Load, cx);
+        this
+    }
+
+    fn request(&mut self, request: Request, cx: &mut Context<Self>) {
+        let loading = matches!(request, Request::Load);
+        // Serialize reads and writes so an old list cannot undo an acknowledged edit.
+        if self.busy || (loading && self.editor.is_some()) || (!loading && !self.can_write) {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let job = self
+            .runtime
+            .spawn(request.execute(self.client.clone(), self.space_id));
+        cx.spawn(async move |view, cx| {
+            let result = job
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
+            let _ = view.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(Response::Loaded(issues)) => this.issues = issues,
+                    Ok(Response::Saved(issue)) => {
+                        this.upsert(issue);
+                        this.editor = None;
+                    }
+                    Ok(Response::Conflict(issue)) => {
+                        if this.editor.is_none() {
+                            this.error = Some(format!(
+                                "{} уже изменена. Загружена версия {}. Повторите перенос.",
+                                issue.key, issue.version
+                            ));
+                        }
+                        this.upsert(issue);
+                    }
+                    Err(error) => {
+                        let action = if loading {
+                            "загрузить задачи"
+                        } else {
+                            "сохранить задачу"
+                        };
+                        let reason = match error.downcast_ref::<ApiError>().map(|e| e.code.as_str())
+                        {
+                            Some("forbidden") => "Недостаточно прав.",
+                            Some("unauthorized") => "Войдите в аккаунт заново.",
+                            Some("not_found") => "Задача или пространство недоступны.",
+                            Some(_) => "Сервер отклонил запрос.",
+                            None => "Проверьте подключение к серверу.",
+                        };
+                        this.error = Some(format!("Не удалось {action}. {reason}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn upsert(&mut self, issue: Issue) {
+        if let Some(row) = self.issues.iter_mut().find(|row| row.id == issue.id) {
+            *row = issue;
+        } else {
+            self.issues.insert(0, issue);
+        }
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let disabled = self.busy || self.editor.is_some();
+        h_flex()
+            .flex_none()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex().gap_1().children(
+                    [
+                        (View::Board, "Канбан", IconName::Kanban),
+                        (View::Roadmap, "Дорожная карта", IconName::ChartNoAxesGantt),
+                    ]
+                    .into_iter()
+                    .map(|(view, name, icon)| {
+                        Button::new(name)
+                            .ghost()
+                            .small()
+                            .icon(icon)
+                            .label(name)
+                            .selected(view == self.view)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.view = view;
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("tasks-refresh")
+                            .small()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .tooltip("Обновить задачи")
+                            .loading(self.busy && self.editor.is_none())
+                            .disabled(disabled)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.request(Request::Load, cx)),
+                            ),
+                    )
+                    .when(self.can_write, |row| {
+                        row.child(
+                            Button::new("tasks-create")
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label("Новая задача")
+                                .disabled(disabled)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_issue(IssueStatus::Backlog, window, cx);
+                                })),
+                        )
+                    })
+                    .when(!self.can_write, |row| {
+                        row.child(
+                            h_flex()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Icon::new(IconName::Eye).small())
+                                .child("Только чтение"),
+                        )
+                    }),
+            )
+    }
+}
+
+impl Render for Tasks {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let today = Local::now().date_naive();
+        let waiting = self.issues.is_empty() && (self.busy || self.error.is_some());
+        v_flex()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .bg(cx.theme().background)
+            .child(self.toolbar(cx))
+            .when(self.editor.is_none(), |area| {
+                area.when_some(self.error.as_ref(), |area, error| {
+                    area.child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .px_4()
+                            .py_2()
+                            .bg(cx.theme().danger.opacity(0.08))
+                            .child(Icon::new(IconName::CircleAlert).text_color(cx.theme().danger))
+                            .child(div().flex_1().min_w_0().child(error.clone()))
+                            .child(
+                                Button::new("tasks-reload")
+                                    .ghost()
+                                    .small()
+                                    .label("Обновить")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request(Request::Load, cx)
+                                    })),
+                            ),
+                    )
+                })
+            })
+            .when(waiting && self.busy && self.editor.is_none(), |area| {
+                area.child(
+                    h_flex()
+                        .flex_1()
+                        .justify_center()
+                        .gap_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Spinner::new())
+                        .child("Загрузка задач…"),
+                )
+            })
+            .when(!waiting || self.editor.is_some(), |area| match self.view {
+                View::Board => area.child(self.board(today, cx)),
+                View::Roadmap => area.child(self.roadmap(today, cx)),
+            })
+            .when_some(self.editor.as_ref(), |area, editor| {
+                area.child(self.editor_panel(editor, cx))
+            })
+    }
+}
+
+fn status_name(status: &IssueStatus) -> &'static str {
+    match status {
+        IssueStatus::Backlog => "Бэклог",
+        IssueStatus::Todo => "К выполнению",
+        IssueStatus::InProgress => "В работе",
+        IssueStatus::Done => "Готово",
+    }
+}
+
+fn status_color(status: &IssueStatus, cx: &App) -> Hsla {
+    match status {
+        IssueStatus::Backlog => cx.theme().muted_foreground,
+        IssueStatus::Todo => cx.theme().info,
+        IssueStatus::InProgress => cx.theme().warning,
+        IssueStatus::Done => cx.theme().success,
+    }
+}
+
+fn status_mark(status: &IssueStatus, cx: &App) -> Div {
+    let color = status_color(status, cx);
+    let mark = h_flex()
+        .flex_none()
+        .size(px(15.))
+        .justify_center()
+        .text_color(color);
+    match status {
+        IssueStatus::Done => mark.child(Icon::new(IconName::CircleCheck).size(px(15.))),
+        IssueStatus::Backlog => mark.child(Icon::new(IconName::Inbox).size(px(15.))),
+        IssueStatus::Todo | IssueStatus::InProgress => mark.child(
+            h_flex()
+                .size(px(13.))
+                .justify_center()
+                .rounded_full()
+                .border_2()
+                .border_color(color)
+                .when(*status == IssueStatus::InProgress, |circle| {
+                    circle.child(div().rounded_full().size(px(5.)).bg(color))
+                }),
+        ),
+    }
+}
+
+fn date(value: Option<&str>) -> Option<NaiveDate> {
+    value?.parse().ok()
+}
+
+fn short_date(date: NaiveDate, year: i32) -> String {
+    const MONTHS: [&str; 12] = [
+        "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+    ];
+    let day = format!("{} {}", date.day(), MONTHS[date.month0() as usize]);
+    if date.year() == year {
+        day
+    } else {
+        format!("{day} {}", date.year())
+    }
+}
+
+fn date_label(issue: &Issue, today: NaiveDate, cx: &App) -> Option<Div> {
+    let start = date(issue.start_date.as_deref());
+    let due = date(issue.due_date.as_deref());
+    let fmt = |d| short_date(d, today.year());
+    let label = match (start, due) {
+        (Some(a), Some(b)) if a == b => fmt(a),
+        (Some(a), Some(b)) => format!("{} – {}", fmt(a), fmt(b)),
+        (Some(a), None) => format!("С {}", fmt(a)),
+        (None, Some(b)) => format!("До {}", fmt(b)),
+        (None, None) => return None,
+    };
+    let overdue = issue.status != IssueStatus::Done && due.is_some_and(|d| d < today);
+    Some(
+        h_flex()
+            .gap_1()
+            .text_xs()
+            .text_color(if overdue {
+                cx.theme().danger
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(Icon::new(IconName::Calendar).size(px(12.)))
+            .child(div().min_w_0().truncate().child(label)),
+    )
+}

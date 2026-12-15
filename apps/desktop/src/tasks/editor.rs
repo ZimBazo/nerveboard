@@ -1,0 +1,452 @@
+use super::*;
+use gpui::{Entity, FocusHandle, black};
+use gpui_kit::component::{
+    FocusTrapElement,
+    calendar::Date,
+    date_picker::{DatePicker, DatePickerState},
+    input::{Input, InputEvent, InputState},
+};
+
+pub(super) struct Editor {
+    base: Option<Issue>,
+    focus: FocusHandle,
+    title: Entity<InputState>,
+    status: IssueStatus,
+    start: Entity<DatePickerState>,
+    due: Entity<DatePickerState>,
+}
+
+impl Editor {
+    fn fields(&self, cx: &App) -> CreateIssue {
+        let value = |picker: &Entity<DatePickerState>| {
+            picker.read(cx).date().start().map(|date| date.to_string())
+        };
+        CreateIssue {
+            title: self.title.read(cx).value().trim().to_owned(),
+            status: self.status.to_owned(),
+            start_date: value(&self.start),
+            due_date: value(&self.due),
+        }
+    }
+
+    fn newer_version<'a>(&self, issues: &'a [Issue]) -> Option<&'a Issue> {
+        let base = self.base.as_ref()?;
+        issues
+            .iter()
+            .find(|i| i.id == base.id && i.version != base.version)
+    }
+}
+
+// Copy only fields changed in this draft onto the server version, then let the
+// author review the result before submitting a new, versioned request.
+fn rebase(mut draft: CreateIssue, base: &Issue, latest: &Issue) -> CreateIssue {
+    if draft.title == base.title {
+        draft.title = latest.title.clone();
+    }
+    if draft.status == base.status {
+        draft.status = latest.status.to_owned();
+    }
+    if draft.start_date == base.start_date {
+        draft.start_date = latest.start_date.clone();
+    }
+    if draft.due_date == base.due_date {
+        draft.due_date = latest.due_date.clone();
+    }
+    draft
+}
+
+impl Tasks {
+    pub(super) fn new_issue(
+        &mut self,
+        status: IssueStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_write || self.busy || self.editor.is_some() {
+            return;
+        }
+        let fields = CreateIssue {
+            title: String::new(),
+            status,
+            start_date: None,
+            due_date: None,
+        };
+        self.edit(None, fields, window, cx);
+    }
+
+    pub(super) fn open_issue(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.editor.is_some() {
+            return;
+        }
+        let Some(issue) = self.issues.iter().find(|i| i.id == id) else {
+            return;
+        };
+        let fields = CreateIssue {
+            title: issue.title.clone(),
+            status: issue.status.to_owned(),
+            start_date: issue.start_date.clone(),
+            due_date: issue.due_date.clone(),
+        };
+        self.edit(Some(issue.clone()), fields, window, cx);
+    }
+
+    fn edit(
+        &mut self,
+        base: Option<Issue>,
+        fields: CreateIssue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        let title = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Название задачи")
+                .default_value(fields.title)
+        });
+        if self.can_write {
+            cx.subscribe(&title, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.save(cx);
+                }
+            })
+            .detach();
+            cx.focus_view(&title, window);
+        } else {
+            window.focus(&focus, cx);
+        }
+        let mut picker = |value: Option<String>| {
+            cx.new(|cx| {
+                let mut picker = DatePickerState::new(window, cx).date_format("%d.%m.%Y");
+                picker.set_date(Date::Single(value.and_then(|s| s.parse().ok())), window, cx);
+                picker
+            })
+        };
+        self.editor = Some(Editor {
+            base,
+            focus,
+            title,
+            status: fields.status,
+            start: picker(fields.start_date),
+            due: picker(fields.due_date),
+        });
+        self.error = None;
+        cx.notify();
+    }
+
+    fn close_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.editor = None;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        if self.busy || !self.can_write || editor.newer_version(&self.issues).is_some() {
+            return;
+        }
+        let draft = editor.fields(cx);
+        if draft.title.is_empty()
+            || draft.title.chars().count() > 250
+            || draft.title.contains(char::is_control)
+        {
+            self.error = Some("Введите название в одну строку, от 1 до 250 символов.".into());
+            cx.notify();
+            return;
+        }
+        if draft
+            .start_date
+            .as_ref()
+            .zip(draft.due_date.as_ref())
+            .is_some_and(|(a, b)| a > b)
+        {
+            self.error = Some("Срок не может быть раньше даты начала.".into());
+            cx.notify();
+            return;
+        }
+        let request = match &editor.base {
+            Some(base) => Request::Update(
+                base.id,
+                UpdateIssue {
+                    version: base.version,
+                    title: draft.title,
+                    status: draft.status,
+                    start_date: draft.start_date,
+                    due_date: draft.due_date,
+                },
+            ),
+            None => Request::Create(draft),
+        };
+        self.request(request, cx);
+    }
+
+    fn apply_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        if let (Some(base), Some(latest)) = (&editor.base, editor.newer_version(&self.issues)) {
+            let merged = rebase(editor.fields(cx), base, latest);
+            self.edit(Some(latest.clone()), merged, window, cx);
+        }
+    }
+
+    fn edit_fields(&self, editor: &Editor, cx: &Context<Self>) -> Div {
+        let caption = |s: &'static str| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(s)
+        };
+        let date_field = |name, picker: &Entity<DatePickerState>| {
+            v_flex()
+                .flex_1()
+                .min_w(px(156.))
+                .gap_1p5()
+                .child(caption(name))
+                .child(
+                    DatePicker::new(picker)
+                        .placeholder("Не указано")
+                        .cleanable(true)
+                        .disabled(self.busy),
+                )
+        };
+        v_flex()
+            .gap_4()
+            .child(
+                v_flex().gap_1p5().child(caption("Название")).child(
+                    Input::new(&editor.title)
+                        .id("task-title")
+                        .aria_label("Название задачи")
+                        .disabled(self.busy),
+                ),
+            )
+            .child(
+                v_flex().gap_1p5().child(caption("Статус")).child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(STATUSES.into_iter().map(|status| {
+                            let label = status_name(&status);
+                            Button::new(label)
+                                .small()
+                                .ghost()
+                                .selected(editor.status == status)
+                                .disabled(self.busy)
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(status_mark(&status, cx))
+                                        .child(label),
+                                )
+                                .accessibility_label(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(editor) = &mut this.editor {
+                                        editor.status = status.to_owned();
+                                        cx.notify();
+                                    }
+                                }))
+                        })),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(date_field("Начало", &editor.start))
+                    .child(date_field("Срок", &editor.due)),
+            )
+    }
+
+    pub(super) fn editor_panel(&self, editor: &Editor, cx: &Context<Self>) -> impl IntoElement {
+        let latest = editor.newer_version(&self.issues);
+        let heading = editor
+            .base
+            .as_ref()
+            .map_or_else(|| "Новая задача".to_owned(), |i| i.key.clone());
+        let content = v_flex()
+            .h_auto()
+            .gap_4()
+            .p_5()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(heading),
+                    )
+                    .when_some(editor.base.as_ref(), |row, issue| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Версия {}", issue.version)),
+                        )
+                    }),
+            )
+            .when(self.can_write, |panel| {
+                panel.child(self.edit_fields(editor, cx))
+            })
+            .when(!self.can_write, |panel| {
+                panel.when_some(editor.base.as_ref(), |panel, issue| {
+                    panel
+                        .child(div().text_lg().child(issue.title.clone()))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(status_mark(&issue.status, cx))
+                                .child(status_name(&issue.status)),
+                        )
+                        .child(
+                            date_label(issue, Local::now().date_naive(), cx)
+                                .unwrap_or_else(|| div().child("Без сроков")),
+                        )
+                })
+            })
+            .when_some(latest, |panel, issue| {
+                panel.child(
+                    v_flex()
+                        .gap_1()
+                        .p_3()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().warning.opacity(0.12))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("На сервере уже версия {}", issue.version)),
+                        )
+                        .child(issue.title.clone())
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .child(status_name(&issue.status))
+                                .child(
+                                    date_label(issue, Local::now().date_naive(), cx)
+                                        .unwrap_or_else(|| div().child("Без сроков")),
+                                ),
+                        )
+                        .child(div().text_xs().child(
+                            "Перенесите свои правки и проверьте результат перед сохранением.",
+                        )),
+                )
+            })
+            .when_some(self.error.as_ref(), |panel, error| {
+                panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone()),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        Button::new("task-dismiss")
+                            .ghost()
+                            .disabled(self.busy)
+                            .label(if self.can_write {
+                                "Отмена"
+                            } else {
+                                "Закрыть"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))),
+                    )
+                    .when(self.can_write && latest.is_none(), |row| {
+                        row.child(
+                            Button::new("task-save")
+                                .primary()
+                                .loading(self.busy)
+                                .disabled(self.busy)
+                                .label(if editor.base.is_some() {
+                                    "Сохранить"
+                                } else {
+                                    "Создать"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        )
+                    })
+                    .when(latest.is_some(), |row| {
+                        row.child(
+                            Button::new("task-rebase")
+                                .primary()
+                                .label("Перенести правки")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.apply_draft(window, cx)),
+                                ),
+                        )
+                    }),
+            );
+
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(black().opacity(0.22))
+            .p_3()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex()
+                    .w(px(524.))
+                    .max_w_full()
+                    .max_h_full()
+                    .overflow_hidden()
+                    .bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
+                    .shadow_lg()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius_lg)
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_editor(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(content.overflow_y_scrollbar())
+                    .focus_trap("task-editor", &editor.focus),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_preserves_remote_dates_and_explicitly_cleared_fields() {
+        let base = Issue {
+            id: Uuid::nil(),
+            space_id: Uuid::nil(),
+            key: "DEV-1".into(),
+            title: "Задача".into(),
+            status: IssueStatus::Todo,
+            start_date: Some("2026-10-01".into()),
+            due_date: Some("2026-10-20".into()),
+            version: 1,
+        };
+        let latest = Issue {
+            title: "Уточнённое название".into(),
+            start_date: Some("2026-10-03".into()),
+            due_date: Some("2026-10-21".into()),
+            version: 2,
+            ..base.clone()
+        };
+        let draft = CreateIssue {
+            title: base.title.clone(),
+            status: IssueStatus::InProgress,
+            start_date: base.start_date.clone(),
+            due_date: None,
+        };
+        let merged = rebase(draft, &base, &latest);
+        assert_eq!(merged.title, latest.title);
+        assert_eq!(merged.start_date, latest.start_date);
+        assert_eq!(merged.status, IssueStatus::InProgress);
+        assert_eq!(merged.due_date, None);
+    }
+}
