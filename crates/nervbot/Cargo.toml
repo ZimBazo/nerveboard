@@ -1,0 +1,19 @@
+[package]
+name = "nerveboard-nervbot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+genai = { version = "=0.7.7", default-features = false, features = ["rustls-tls"] }
+nerveboard-client.workspace = true
+nerveboard-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
