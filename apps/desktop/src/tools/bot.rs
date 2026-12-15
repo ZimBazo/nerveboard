@@ -22,8 +22,10 @@ pub(super) struct Assistant {
 
 enum Connection {
     Checking,
-    Disconnected { expanded: bool },
-    Invalid(SharedString),
+    Disconnected {
+        expanded: bool,
+        error: Option<SharedString>,
+    },
     Ready(NervBot),
 }
 
@@ -66,16 +68,19 @@ impl Assistant {
         .detach();
         let task = runtime.spawn_blocking(|| {
             // Partial settings still need the specific error from NervBot.
-            let configured = SETTINGS
-                .iter()
-                .any(|(name, _)| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+            let configured = SETTINGS.iter().any(|(name, _)| {
+                std::env::var_os(name)
+                    .is_some_and(|value| !value.as_encoded_bytes().trim_ascii().is_empty())
+            });
             configured.then(NervBot::from_env).transpose()
         });
         Tools::receive(task, window, cx, |this, result, _, _| {
             this.assistant.connection = match result {
-                Ok(None) => Connection::Disconnected { expanded: false },
                 Ok(Some(bot)) => Connection::Ready(bot),
-                Err(error) => Connection::Invalid(error_text(&error)),
+                result => Connection::Disconnected {
+                    expanded: false,
+                    error: result.err().map(|error| error_text(&error)),
+                },
             };
         });
         Self {
@@ -172,8 +177,10 @@ impl Tools {
     pub(super) fn bot_panel(&self, cx: &Context<Self>) -> Div {
         match &self.assistant.connection {
             Connection::Checking => return v_flex().items_center().child(Spinner::new().small()),
-            Connection::Disconnected { expanded } => return Self::disconnected(*expanded, cx),
-            Connection::Ready(_) | Connection::Invalid(_) => {}
+            Connection::Disconnected { expanded, error } => {
+                return Self::disconnected(*expanded, error.as_ref(), cx);
+            }
+            Connection::Ready(_) => {}
         }
         let mut panel = v_flex().gap_4().child(
             v_flex()
@@ -188,20 +195,6 @@ impl Tools {
                 )
                 .child(note(DISCLOSURE, cx)),
         );
-        if let Connection::Invalid(message) = &self.assistant.connection {
-            return panel.child(
-                v_flex()
-                    .gap_2()
-                    .pt_3()
-                    .child(heading("Подключение NervBot"))
-                    .child(message.clone())
-                    .child(note(
-                        "Задайте переменные окружения и перезапустите Nervboard.",
-                        cx,
-                    ))
-                    .child(settings(cx)),
-            );
-        }
         let count = self
             .assistant
             .prompt
@@ -268,7 +261,12 @@ impl Tools {
         }
     }
 
-    fn disconnected(expanded: bool, cx: &Context<Self>) -> Div {
+    fn disconnected(expanded: bool, error: Option<&SharedString>, cx: &Context<Self>) -> Div {
+        let description = if error.is_some() {
+            "Проверьте настройки провайдера в инструкции по подключению."
+        } else {
+            "Чтобы задавать вопросы о задачах, подключите модель со своим API-ключом."
+        };
         let (label, icon) = if expanded {
             ("Скрыть инструкцию", IconName::ChevronUp)
         } else {
@@ -280,7 +278,7 @@ impl Tools {
             .label(label)
             .aria_expanded(expanded)
             .on_click(cx.listener(|this, _, _, cx| {
-                if let Connection::Disconnected { expanded } = &mut this.assistant.connection {
+                if let Connection::Disconnected { expanded, .. } = &mut this.assistant.connection {
                     *expanded = !*expanded;
                     cx.notify();
                 }
@@ -296,7 +294,7 @@ impl Tools {
                     .text_center()
                     .line_height(px(21.))
                     .text_color(cx.theme().muted_foreground)
-                    .child("Чтобы задавать вопросы о задачах, подключите провайдера модели со своим API-ключом."),
+                    .child(description),
             )
             .child(toggle)
             .when(expanded, |panel| {
@@ -306,6 +304,7 @@ impl Tools {
                         .w_full()
                         .max_w(px(590.))
                         .gap_2()
+                        .when_some(error, |steps, message| steps.child(problem(message.clone(), cx)))
                         .child("1. Создайте API-ключ у провайдера с поддержкой OpenAI Chat Completions.")
                         .child("2. В терминале задайте три переменные окружения.")
                         .child(settings(cx))
