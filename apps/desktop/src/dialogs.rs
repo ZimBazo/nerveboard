@@ -264,6 +264,9 @@ impl Desktop {
                 }
             },
             |app, member, window, cx| {
+                if app.section == crate::shell::Section::People {
+                    app.show_people(window, cx);
+                }
                 if let Some(dialog) = &mut app.dialog {
                     dialog.members.insert(0, member);
                     dialog

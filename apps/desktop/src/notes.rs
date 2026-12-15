@@ -1,3 +1,5 @@
+mod links;
+
 use std::time::Duration;
 
 use gpui::{prelude::*, *};
@@ -5,10 +7,14 @@ use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::{InputEvent, Redo, Textarea, TextareaState, Undo},
+    input::{InputEvent, InputToken, Redo, Textarea, TextareaState, Undo},
 };
+use links::Links;
+pub use links::OpenIssue;
+use nerveboard_client::Client;
 use nerveboard_core::Page;
 use nerveboard_live::{LiveNote, LiveState};
+use tokio::runtime::Handle;
 
 use crate::ui::*;
 
@@ -17,6 +23,7 @@ pub struct Editor {
     editable: bool,
     live: LiveNote,
     state: LiveState,
+    links: Links,
     input: Entity<TextareaState>,
     edit_error: Option<String>,
     waiting_to_leave: bool,
@@ -28,6 +35,8 @@ impl Editor {
         page: Page,
         editable: bool,
         live: LiveNote,
+        client: Client,
+        runtime: Handle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -70,6 +79,7 @@ impl Editor {
             editable,
             live,
             state: LiveState::default(),
+            links: Links::new(client, runtime),
             input,
             edit_error: None,
             waiting_to_leave: false,
@@ -113,7 +123,9 @@ impl Editor {
             return;
         }
         self.edit_error = None;
-        self.state = self.live.state();
+        let next = self.live.state();
+        let text_changed = next.text != self.state.text;
+        self.state = next;
         let text = &self.state.text;
         if value.as_ref() != text {
             self.input.update(cx, |input, cx| {
@@ -133,6 +145,9 @@ impl Editor {
         }
         if self.state.pending == 0 {
             self.waiting_to_leave = false;
+        }
+        if text_changed {
+            self.preview_links(cx);
         }
         cx.notify();
     }
@@ -210,8 +225,9 @@ impl Render for Editor {
             .w_full()
             .pl(px(10.))
             .gap_3()
-            .justify_between()
             .child(self.status())
+            .child(div().flex_1())
+            .when(self.editable, |this| this.child(self.link_button(cx)))
             .when(self.editable, |this| {
                 this.child(
                     Button::new("undo")
@@ -232,6 +248,7 @@ impl Render for Editor {
             .pt(px(34.))
             .pb(px(14.))
             .child(toolbar)
+            .when(self.links.picking, |this| this.child(self.picker(cx)))
             .when_some(self.warning_message(), |this, msg| this.child(warning(msg)))
             .child(
                 div()
@@ -255,6 +272,18 @@ impl Render for Editor {
                     .capture_action(|_: &Redo, _, cx| cx.stop_propagation())
                     .child(
                         Textarea::new(&self.input)
+                            .token(|token, _, _| {
+                                InputToken::new(token)
+                                    .icon(Glyph::SquareCheck)
+                                    .text_size(px(14.))
+                                    .cursor_pointer()
+                                    .when(!token.is_selected(), |this| {
+                                        this.bg(rgb(TINT))
+                                            .border_color(rgb(TINT))
+                                            .text_color(rgb(ACCENT))
+                                    })
+                            })
+                            .on_token_click(cx.listener(Self::open_link))
                             .appearance(false)
                             .bordered(false)
                             .aria_label("Текст заметки")

@@ -9,7 +9,7 @@ use nerveboard_core::{Page, Space, User};
 use nerveboard_live::LiveNote;
 use uuid::Uuid;
 
-use crate::{Desktop, board, dialogs::Form, notes::Editor, tasks, tools, ui::*};
+use crate::{Desktop, board, dialogs::Form, notes::Editor, people, tasks, tools, ui::*};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
@@ -17,6 +17,7 @@ pub enum Section {
     Tasks,
     Board,
     Tools,
+    People,
 }
 
 impl Desktop {
@@ -78,6 +79,11 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Workspace navigation can also change scope when neither workspace has spaces.
+        self.people = None;
+        if self.section == Section::People {
+            self.section = Section::Notes;
+        }
         if self.space != space {
             self.editor = None;
             self.tasks = None;
@@ -109,6 +115,7 @@ impl Desktop {
             && editor.read(cx).page.id == page.id
         {
             self.section = Section::Notes;
+            editor.update(cx, Editor::refresh_links);
             window.focus(&editor.focus_handle(cx), cx);
             cx.notify();
             return;
@@ -116,18 +123,71 @@ impl Desktop {
         if !self.can_leave(cx) {
             return;
         }
-        let (Some(client), Some(space)) = (self.client.clone(), &self.space) else {
+        let (Some(client), Some(space), Some(user)) =
+            (self.client.clone(), &self.space, &self.user)
+        else {
             return;
         };
         if page.space_id != space.id {
             return;
         }
-        let live = LiveNote::open(client, page.id, &self.runtime);
-        let editor = cx.new(|cx| Editor::new(page, space.role.can_write(), live, window, cx));
+        let live = LiveNote::open_persistent(
+            client.clone(),
+            page.id,
+            &self.runtime,
+            client.server_url(),
+            user.id,
+        );
+        let editor = cx.new(|cx| {
+            Editor::new(
+                page,
+                space.role.can_write(),
+                live,
+                client,
+                self.runtime.clone(),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &editor,
+            window,
+            |app, editor, event: &crate::notes::OpenIssue, window, cx| {
+                if app.editor.as_ref() == Some(editor) && app.section == Section::Notes {
+                    let _id = event.0;
+                    app.switch(Section::Tasks, window, cx);
+                }
+            },
+        )
+        .detach();
         self.error = None;
         self.section = Section::Notes;
         window.focus(&editor.focus_handle(cx), cx);
         self.editor = Some(editor);
+        cx.notify();
+    }
+
+    pub fn show_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_leave(cx) {
+            return;
+        }
+        let (Some(client), Some(workspace), Some(me)) = (&self.client, &self.workspace, &self.user)
+        else {
+            return;
+        };
+        self.people = Some(cx.new(|cx| {
+            people::People::new(
+                client.clone(),
+                workspace.clone(),
+                self.space.clone(),
+                me.clone(),
+                self.runtime.clone(),
+                window,
+                cx,
+            )
+        }));
+        self.section = Section::People;
+        self.error = None;
         cx.notify();
     }
 
@@ -157,6 +217,7 @@ impl Desktop {
             }
             Section::Notes => {
                 if let Some(editor) = &self.editor {
+                    editor.update(cx, Editor::refresh_links);
                     window.focus(&editor.focus_handle(cx), cx);
                 }
             }
@@ -358,18 +419,40 @@ impl Desktop {
             .child(brand)
             .child(switcher)
             .child(lists)
-            .when(workspace.is_some(), |this| {
+            .when_some(workspace, |this, workspace| {
                 this.child(
-                    Button::new("workspace-team")
-                        .small()
-                        .ghost()
-                        .justify_start()
+                    row()
+                        .gap_1()
                         .mb_2()
-                        .icon(icon(Glyph::Users, 16.))
-                        .label("Участники области")
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.show_form(Form::WorkspaceMembers, window, cx)
-                        })),
+                        .child(
+                            div().flex_1().child(
+                                list_item(
+                                    "nav-people",
+                                    Glyph::Users,
+                                    "Участники",
+                                    self.section == Section::People,
+                                )
+                                .test_support()
+                                .on_click(
+                                    cx.listener(|app, _, window, cx| app.show_people(window, cx)),
+                                ),
+                            ),
+                        )
+                        .when(workspace.role.can_manage(), |this| {
+                            this.child(
+                                icon_button(
+                                    "workspace-team",
+                                    Glyph::UserPlus,
+                                    "Добавить в рабочую область",
+                                )
+                                .disabled(self.busy)
+                                .on_click(cx.listener(
+                                    |app, _, window, cx| {
+                                        app.show_form(Form::WorkspaceMembers, window, cx)
+                                    },
+                                )),
+                            )
+                        }),
                 )
             })
             .child(account)
@@ -449,17 +532,20 @@ impl Desktop {
                         )
                 },
             )))
-            .child(
-                Button::new("team")
-                    .small()
-                    .outline()
-                    .icon(icon(Glyph::Users, 15.))
-                    .label("Участники")
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.show_form(Form::SpaceMembers, window, cx)
-                    })),
-            )
+            .when(space.role.can_manage(), |this| {
+                this.child(
+                    Button::new("team")
+                        .small()
+                        .outline()
+                        .icon(icon(Glyph::UserPlus, 15.))
+                        .label("Пригласить")
+                        .tooltip("Добавить в пространство")
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.show_form(Form::SpaceMembers, window, cx)
+                        })),
+                )
+            })
     }
 
     fn content(&self, cx: &Context<Self>) -> AnyElement {
@@ -468,6 +554,7 @@ impl Desktop {
             Section::Tasks => self.tasks.clone().map(IntoElement::into_any_element),
             Section::Board => self.board.clone().map(IntoElement::into_any_element),
             Section::Tools => self.tools.clone().map(IntoElement::into_any_element),
+            Section::People => self.people.clone().map(IntoElement::into_any_element),
         };
         if let Some(view) = view {
             return div().size_full().child(view).into_any_element();

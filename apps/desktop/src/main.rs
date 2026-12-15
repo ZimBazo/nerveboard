@@ -2,6 +2,7 @@ mod auth;
 mod board;
 mod dialogs;
 mod notes;
+mod people;
 mod shell;
 mod tasks;
 mod tools;
@@ -35,6 +36,7 @@ pub(crate) struct Desktop {
     tasks: Option<Entity<tasks::Tasks>>,
     board: Option<Entity<board::Board>>,
     tools: Option<Entity<tools::Tools>>,
+    people: Option<Entity<people::People>>,
     section: Section,
     dialog: Option<Dialog>,
     dialog_focus: FocusHandle,
@@ -64,6 +66,7 @@ impl Desktop {
             tasks: None,
             board: None,
             tools: None,
+            people: None,
             section: Section::Notes,
             dialog: None,
             dialog_focus: cx.focus_handle(),
