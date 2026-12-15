@@ -22,7 +22,11 @@
 | GET | `/pages/{id}` | — | `Snapshot` |
 | GET | `/pages/{id}/sync` | — | WebSocket |
 | GET / POST | `/spaces/{id}/issues` | POST `CreateIssue` | `Vec<Issue>` / `Issue` |
+| GET | `/issues/{id}` | — | `Issue` |
 | PATCH | `/issues/{id}` | `UpdateIssue` | `Issue` |
+
+`GET /issues/{id}` возвращает текущую версию задачи всем участникам её команды, включая `viewer`.
+Если задачи нет или пользователь не входит в её команду, сервер возвращает `404 not_found`.
 
 Статусы задач — `backlog`, `todo`, `in_progress`, `done`. Даты `start_date` и `due_date`
 передаются как `YYYY-MM-DD` или `null`. При изменении задачи клиент передаёт в `version`
