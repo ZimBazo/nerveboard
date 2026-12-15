@@ -1,4 +1,5 @@
 use gpui::{prelude::*, *};
+use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -9,7 +10,29 @@ use nerveboard_core::{LoginRequest, RegisterRequest};
 
 use crate::{Desktop, ui::*};
 
+pub fn initial_server() -> String {
+    std::env::var("NERVEBOARD_SERVER_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::fs::read_to_string(nerveboard_outbox::data_dir().ok()?.join("server-url")).ok()
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:8787".into())
+}
+
+fn save_server(server: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let dir = nerveboard_outbox::data_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+    file.write_all(server.as_bytes())?;
+    file.persist(dir.join("server-url"))?;
+    Ok(())
+}
+
 pub struct Auth {
+    server: Entity<InputState>,
+    connection_open: bool,
     register: bool,
     name: Entity<InputState>,
     email: Entity<InputState>,
@@ -17,19 +40,29 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn new(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+    pub fn new(address: String, window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        let server = cx.new(|cx| InputState::new(window, cx).default_value(address));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Как к вам обращаться"));
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("name@company.ru"));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        for field in [&name, &email, &password] {
+        for field in [&server, &name, &email, &password] {
             cx.subscribe_in(
                 field,
                 window,
                 |app, field, event: &InputEvent, window, cx| {
+                    if field == &app.auth.server && matches!(event, InputEvent::Change) {
+                        app.auth
+                            .password
+                            .update(cx, |p, cx| p.set_value("", window, cx));
+                        app.error = None;
+                        cx.notify();
+                    }
                     if !matches!(event, InputEvent::PressEnter { .. }) || app.busy {
                         return;
                     }
-                    if field == &app.auth.name {
+                    if field == &app.auth.server && app.auth.register {
+                        window.focus(&app.auth.name.focus_handle(cx), cx);
+                    } else if field == &app.auth.server || field == &app.auth.name {
                         window.focus(&app.auth.email.focus_handle(cx), cx);
                     } else if field == &app.auth.email
                         && app.auth.password.read(cx).value().is_empty()
@@ -44,6 +77,8 @@ impl Auth {
         }
         window.focus(&email.focus_handle(cx), cx);
         Self {
+            server,
+            connection_open: false,
             register: false,
             name,
             email,
@@ -70,12 +105,14 @@ impl Desktop {
         if register && password.chars().count() < 8 {
             return self.fail("В пароле должно быть не меньше 8 символов.", cx);
         }
-        let server = self.server.clone();
+        let server = self.auth.server.read(cx).value().trim().to_owned();
         self.request(
             window,
             cx,
             async move {
-                let client = Client::new(&server)?;
+                let client = Client::new(&server).map_err(|_| {
+                    anyhow::anyhow!("Укажите адрес сервера с http:// или https:// без логина, пароля, параметров и фрагмента.")
+                })?;
                 let session = if register {
                     client
                         .register(&RegisterRequest {
@@ -87,15 +124,20 @@ impl Desktop {
                 } else {
                     client.login(&LoginRequest { email, password }).await?
                 };
-                Ok((client.with_token(&session.token), session.user))
+                // Preserve the entered proxy path, even when it ends in /api/v1.
+                let saved = save_server(&server).is_ok();
+                Ok((client.with_token(&session.token), session.user, saved))
             },
-            |app, (client, user), window, cx| {
+            |app, (client, user, saved), window, cx| {
                 app.auth
                     .password
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 app.client = Some(client);
                 app.user = Some(user);
                 app.reload(None, None, window, cx);
+                if !saved {
+                    app.fail("Не удалось сохранить адрес сервера. Проверьте права на папку данных.", cx);
+                }
             },
         );
     }
@@ -113,7 +155,11 @@ impl Desktop {
         self.workspace = None;
         self.spaces.clear();
         self.set_space(None, vec![], window, cx);
-        self.auth = Auth::new(window, cx);
+        self.auth = Auth::new(
+            self.auth.server.read(cx).value().trim().to_owned(),
+            window,
+            cx,
+        );
         // Drop all local session state immediately, including when the server is offline.
         self.request(
             window,
@@ -139,7 +185,7 @@ impl Desktop {
         };
         let form = column()
             .w(px(354.))
-            .gap_4()
+            .gap_3()
             .child(
                 row().mb_2().gap_3().child(logo(38.)).child(
                     div()
@@ -187,7 +233,14 @@ impl Desktop {
                         InputContentType::Password
                     }),
             ))
-            .when_some(self.error.as_deref(), |this, msg| this.child(warning(msg)))
+            .when_some(self.error.as_deref(), |this, msg| {
+                this.child(
+                    warning(msg)
+                        .id("login-error")
+                        .test_support()
+                        .aria_label(msg.to_owned()),
+                )
+            })
             .child(
                 Button::new("login-submit")
                     .primary()
@@ -240,14 +293,36 @@ impl Desktop {
                     ),
             )
             .child(
-                row()
-                    .mt_2()
-                    .gap_2()
-                    .justify_center()
+                Button::new("connection-settings")
+                    .ghost()
+                    .small()
                     .text_color(rgb(MUTED))
-                    .child(icon(Glyph::Server, 14.))
-                    .child(caption(self.server.clone()).truncate()),
-            );
+                    .disabled(self.busy)
+                    .label(if self.auth.connection_open {
+                        "Скрыть настройки подключения"
+                    } else {
+                        "Настройки подключения"
+                    })
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        let auth = &mut app.auth;
+                        auth.connection_open = !auth.connection_open;
+                        let field = if auth.connection_open {
+                            &auth.server
+                        } else if auth.register {
+                            &auth.name
+                        } else {
+                            &auth.email
+                        };
+                        window.focus(&field.focus_handle(cx), cx);
+                        cx.notify();
+                    })),
+            )
+            .when(self.auth.connection_open, |this| {
+                this.child(field(
+                    "Адрес сервера",
+                    Input::new(&self.auth.server).id("login-server"),
+                ))
+            });
         column()
             .size_full()
             .justify_center()

@@ -25,7 +25,6 @@ pub(crate) struct Desktop {
     pub(crate) runtime: Handle,
     pub(crate) space: Option<Space>,
     pub(crate) client: Option<Client>,
-    server: String,
     auth: Auth,
     user: Option<User>,
     workspaces: Vec<Workspace>,
@@ -53,9 +52,7 @@ impl Desktop {
         Self {
             runtime,
             client: None,
-            server: std::env::var("NERVEBOARD_SERVER_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8787".into()),
-            auth: Auth::new(window, cx),
+            auth: Auth::new(auth::initial_server(), window, cx),
             user: None,
             workspaces: vec![],
             workspace: None,

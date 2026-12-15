@@ -5296,7 +5296,9 @@ dependencies = [
  "nerveboard-live",
  "nerveboard-mods",
  "nerveboard-nervbot",
+ "nerveboard-outbox",
  "nerveboard-whiteboard",
+ "tempfile",
  "tokio",
  "uuid",
 ]

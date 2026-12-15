@@ -63,14 +63,16 @@ curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8787/health
 
 ## Первые пользователи
 
-На каждом Mac запустите готовый клиент из корня репозитория с адресом вашего сервера.
+На каждом Mac откройте Nervboard.app, нажмите **Настройки подключения** и введите `https://board.example.org` в поле **Адрес сервера**, заменив домен на свой. После успешного входа или регистрации клиент запомнит адрес. Для подключения к другому серверу выйдите из аккаунта.
+
+При запуске из терминала можно задать начальное значение поля вместо сохранённого адреса.
 
 ```sh
 NERVEBOARD_SERVER_URL=https://board.example.org target/debug/Nervboard.app/Contents/MacOS/nerveboard-desktop
 ```
 
 Для [запуска из исходников](../README.md#сборка-и-разработка) замените путь к клиенту
-на `cargo run --locked -p nerveboard-desktop`. Проверьте адрес под формой входа.
+на `cargo run --locked -p nerveboard-desktop`. Проверьте адрес в настройках подключения.
 
 После регистрации участников установите `NERVEBOARD_ALLOW_REGISTRATION=false`
 в `~/nerveboard.env`. Выполните `docker stop nerveboard-server`, затем

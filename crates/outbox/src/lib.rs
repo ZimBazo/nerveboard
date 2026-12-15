@@ -36,6 +36,15 @@ pub struct StoredChange {
     pub rejected: bool,
 }
 
+/// Local profile shared by the desktop preferences and pending changes.
+pub fn data_dir() -> Result<PathBuf> {
+    env::var_os("NERVEBOARD_DATA_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Nervboard")))
+        .context("Could not locate the local Nervboard data directory")
+}
+
 impl Outbox {
     /// Open or create a local database file and its parent directory.
     pub fn open(path: &Path) -> Result<Self> {
@@ -71,11 +80,7 @@ impl Outbox {
 
     /// Use `outbox.sqlite3` in `NERVEBOARD_DATA_DIR` or the local Nervboard data directory.
     pub fn at_default_path() -> Result<Self> {
-        let dir = env::var_os("NERVEBOARD_DATA_DIR")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| dirs::data_local_dir().map(|dir| dir.join("Nervboard")))
-            .context("Could not locate the local Nervboard data directory")?;
+        let dir = data_dir()?;
         Self::open(&dir.join("outbox.sqlite3"))
     }
 

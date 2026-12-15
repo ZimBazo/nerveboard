@@ -21,5 +21,7 @@ nerveboard-live = { path = "../../crates/live" }
 nerveboard-mods = { path = "../../crates/mods" }
 nerveboard-nervbot = { path = "../../crates/nervbot" }
 nerveboard-whiteboard = { path = "../../crates/whiteboard" }
+nerveboard-outbox = { path = "../../crates/outbox" }
+tempfile = "3"
 tokio.workspace = true
 uuid.workspace = true
