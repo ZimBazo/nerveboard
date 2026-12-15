@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: nerveboard
+      POSTGRES_PASSWORD: nerveboard
+      POSTGRES_DB: nerveboard
+    ports:
+      - "127.0.0.1:${NERVEBOARD_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    configs:
+      - source: test_database
+        target: /docker-entrypoint-initdb.d/10-test.sql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nerveboard", "-d", "nerveboard"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+configs:
+  test_database:
+    content: CREATE DATABASE nerveboard_test;
+
+volumes:
+  postgres_data:
