@@ -18,6 +18,21 @@ services:
       timeout: 3s
       retries: 20
 
+  server:
+    profiles: [server]
+    build: .
+    image: nerveboard-server:local
+    pull_policy: never
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://nerveboard:nerveboard@postgres:5432/nerveboard
+      NERVEBOARD_BIND: "0.0.0.0:8787"
+      NERVEBOARD_ALLOW_REGISTRATION: "${NERVEBOARD_ALLOW_REGISTRATION:-true}"
+    ports:
+      - "127.0.0.1:8787:8787"
+
 configs:
   test_database:
     content: CREATE DATABASE nerveboard_test;
