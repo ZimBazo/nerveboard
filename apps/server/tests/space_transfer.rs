@@ -105,6 +105,18 @@ impl Api {
             .await
     }
 
+    async fn assert_transfer(&self, actor: &Session, path: &str, to: &Session) {
+        let (status, value) = self.transfer(actor, path, to).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_value::<Member>(value).unwrap(),
+            Member {
+                user: to.user.clone(),
+                role: Role::Owner,
+            }
+        );
+    }
+
     async fn remove(&self, actor: &Session, path: &str, user: &Session) -> (StatusCode, Value) {
         let path = format!("{path}/{}", user.user.id);
         self.request(Some(actor), Method::DELETE, &path, Value::Null)
@@ -137,15 +149,13 @@ async fn exercise_transfer(pool: PgPool) -> Result<()> {
     api.add(&company, &staff, &owner, Admin).await;
     api.add(&company, &staff, &member, Role::Member).await;
     api.add(&company, &staff, &admin, Role::Member).await;
-    let space: Space = serde_json::from_value(
-        api.create(
-            &owner,
-            &format!("{workspace_path}/spaces"),
-            json!({"name": "Team"}),
-        )
-        .await,
-    )?;
+    let spaces = format!("{workspace_path}/spaces");
+    let space: Space =
+        serde_json::from_value(api.create(&owner, &spaces, json!({"name": "Team"})).await)?;
+    let other: Space =
+        serde_json::from_value(api.create(&owner, &spaces, json!({"name": "Other"})).await)?;
     let team = format!("/spaces/{}/members", space.id);
+    let other_team = format!("/spaces/{}/members", other.id);
     api.add(&owner, &team, &member, Role::Member).await;
     api.add(&owner, &team, &admin, Admin).await;
 
@@ -171,21 +181,13 @@ async fn exercise_transfer(pool: PgPool) -> Result<()> {
     }
 
     let before = api.members(&company, &staff).await;
-    let (status, value) = api.transfer(&owner, &team, &member).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_value::<Member>(value)?,
-        Member {
-            user: member.user.clone(),
-            role: Owner
-        }
-    );
+    api.assert_transfer(&owner, &team, &member).await;
     assert_eq!(
         api.remove(&owner, &team, &member).await.0,
         StatusCode::FORBIDDEN
     );
     // The previous owner is now an admin and is eligible to receive the space back.
-    assert_eq!(api.transfer(&member, &team, &owner).await.0, StatusCode::OK);
+    api.assert_transfer(&member, &team, &owner).await;
 
     let (first, second) = tokio::join!(
         api.transfer(&owner, &team, &member),
@@ -213,15 +215,39 @@ async fn exercise_transfer(pool: PgPool) -> Result<()> {
         api.remove(&company, &staff, winner).await.0,
         StatusCode::CONFLICT
     );
+    // The creator still owns the other space until its own handoff.
+    let (status, error) = api.remove(&company, &staff, &owner).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "space_owner");
+    api.add(&owner, &other_team, winner, Role::Member).await;
+    api.assert_transfer(&owner, &other_team, winner).await;
+    assert!(
+        api.members(winner, &other_team)
+            .await
+            .iter()
+            .any(|m| m.user == owner.user && m.role == Admin)
+    );
     assert_eq!(
         api.remove(&company, &staff, &owner).await.0,
         StatusCode::NO_CONTENT
     );
-    assert!(
-        api.members(winner, &team)
-            .await
-            .iter()
-            .all(|m| m.user != owner.user)
-    );
+    for path in [&staff, &team, &other_team] {
+        assert!(
+            api.members(winner, path)
+                .await
+                .iter()
+                .all(|m| m.user != owner.user)
+        );
+    }
+
+    // The new owner's view must retain both original IDs, names, workspace and owner roles.
+    let (status, value) = api
+        .request(Some(winner), Method::GET, &spaces, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let retained = serde_json::from_value::<Vec<Space>>(value)?;
+    assert_eq!(retained.len(), 2);
+    assert!(retained.contains(&space));
+    assert!(retained.contains(&other));
     Ok(())
 }
