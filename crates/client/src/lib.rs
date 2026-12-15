@@ -13,6 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use socket::PageSocket;
 
+const API_PATH: &str = "/api/v1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -20,20 +21,21 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
-    api: Arc<str>,
+    server: Arc<str>,
     token: Option<Arc<str>>,
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
-            .field("api", &self.api)
+            .field("server", &self.server)
             .finish_non_exhaustive()
     }
 }
 
 impl Client {
-    /// Accepts an HTTP(S) server base URL, including an optional proxy path prefix.
+    /// Accepts an HTTP(S) server base URL with an optional proxy path and `/api/v1` suffix.
+    /// Both API requests and WebSocket upgrades use the same server and path prefix.
     pub fn new(base_url: &str) -> Result<Self> {
         let url = Url::parse(base_url.trim()).context("Invalid Nervboard server URL")?;
         ensure!(
@@ -47,8 +49,11 @@ impl Client {
                 && url.fragment().is_none(),
             "Server URL must not include credentials, a query or a fragment"
         );
-        let base = url.as_str().trim_end_matches('/');
-        let base = base.strip_suffix("/api/v1").unwrap_or(base);
+        let path = url.path().trim_end_matches('/');
+        let prefix = path
+            .strip_suffix(API_PATH)
+            .unwrap_or(path)
+            .trim_end_matches('/');
         let http = reqwest::Client::builder()
             .tls_backend_rustls()
             .http1_only()
@@ -58,9 +63,15 @@ impl Client {
             .build()?;
         Ok(Self {
             http,
-            api: format!("{base}/api/v1").into(),
+            server: format!("{}://{}{prefix}", url.scheme(), url.authority()).into(),
             token: None,
         })
+    }
+
+    /// Normalized server base URL including the proxy prefix, without the API suffix.
+    /// Use this value as the server key of the signed-in user's outbox.
+    pub fn server_url(&self) -> &str {
+        &self.server
     }
 
     /// Returns a separate session, leaving the original client available for login.
@@ -73,7 +84,9 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
-        let mut request = self.http.request(method, format!("{}{path}", self.api));
+        let mut request = self
+            .http
+            .request(method, format!("{}{API_PATH}{path}", self.server));
         if let Some(token) = &self.token {
             ensure!(
                 !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
@@ -139,5 +152,21 @@ fn redact(error: &mut ApiError, token: Option<&str>) {
     if let Some(token) = token {
         error.code = error.code.replace(token, "[redacted]");
         error.message = error.message.replace(token, "[redacted]");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_suffix_is_matched_only_in_the_path() -> Result<()> {
+        for address in ["https://api/v1/", " https://API:443/v1/api/v1/ "] {
+            let client = Client::new(address)?.with_token("session");
+            assert_eq!(client.server_url(), "https://api/v1");
+            let request = client.request(Method::GET, "/me")?.build()?;
+            assert_eq!(request.url().as_str(), "https://api/v1/api/v1/me");
+        }
+        Ok(())
     }
 }

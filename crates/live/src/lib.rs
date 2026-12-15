@@ -9,11 +9,14 @@ use std::cell::RefCell;
 use anyhow::{Result, ensure};
 use nerveboard_client::Client;
 use nerveboard_core::ClientMessage;
+use nerveboard_outbox::Scope;
 use nerveboard_sync::Note;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 
+mod storage;
 mod transport;
+use storage::Storage;
 use transport::Event;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +37,7 @@ pub struct LiveState {
 pub struct LiveNote {
     editor: RefCell<Editor>,
     outgoing: mpsc::UnboundedSender<ClientMessage>,
+    storage: Option<Storage>,
     task: JoinHandle<()>,
 }
 
@@ -46,9 +50,38 @@ struct Editor {
 impl LiveNote {
     /// Start connecting immediately. Poll `state()` until the first snapshot arrives.
     pub fn open(client: Client, page_id: Uuid, runtime: &Handle) -> Self {
+        Self::start(client, page_id, runtime, None)
+    }
+
+    /// Persist unconfirmed deltas for this user, server and page. Use the
+    /// same credential-free server URL on each open. The first state ready
+    /// for editing includes any recovered changes. Undo history is per open.
+    pub fn open_persistent(
+        client: Client,
+        page_id: Uuid,
+        runtime: &Handle,
+        server: &str,
+        user_id: Uuid,
+    ) -> Self {
+        let scope = Scope {
+            server: server.to_owned(),
+            user_id,
+            page_id,
+        };
+        Self::start(client, page_id, runtime, Some(scope))
+    }
+
+    fn start(client: Client, page_id: Uuid, runtime: &Handle, scope: Option<Scope>) -> Self {
         let (outgoing, changes) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::channel(256);
-        let task = runtime.spawn(transport::run(client, page_id, changes, events));
+        let storage = scope.map(|scope| Storage::new(scope, outgoing.clone()));
+        let task = runtime.spawn(transport::run(
+            client,
+            page_id,
+            changes,
+            events,
+            storage.clone(),
+        ));
         Self {
             editor: RefCell::new(Editor {
                 note: Note::new(),
@@ -56,6 +89,7 @@ impl LiveNote {
                 incoming,
             }),
             outgoing,
+            storage,
             task,
         }
     }
@@ -86,10 +120,15 @@ impl LiveNote {
             editor.state.text = text.unwrap_or_else(|| editor.note.text());
             editor.state.pending += 1;
             editor.state.version += 1;
-            self.outgoing.send(ClientMessage::Push {
+            let push = ClientMessage::Push {
                 change_id: Uuid::now_v7(),
                 update,
-            })?;
+            };
+            if let Some(storage) = &self.storage {
+                storage.enqueue(push);
+            } else {
+                self.outgoing.send(push)?;
+            }
         }
         Ok(())
     }
@@ -133,12 +172,18 @@ impl LiveNote {
 impl Editor {
     fn receive(&mut self, event: Event) -> Result<bool> {
         match event {
-            Event::Snapshot(snapshot) => {
+            Event::Snapshot {
+                snapshot,
+                recovered,
+            } => {
                 // Replacing an existing replica would discard offline edits
                 // and local undo history. Yjs state updates are idempotent.
-                if !snapshot.update.is_empty() {
+                if !self.state.ready {
+                    self.note = Note::from_snapshot(&snapshot.update)?;
+                } else if !snapshot.update.is_empty() {
                     self.note.apply(&snapshot.update)?;
                 }
+                self.state.pending += recovered;
                 self.state.revision = self.state.revision.max(snapshot.page.revision);
                 self.state.connected = true;
                 self.state.ready = true;
