@@ -5,6 +5,18 @@ use uuid::Uuid;
 
 use super::{expect_error, shared_space, with_server};
 
+pub(super) fn issue_card(issue_id: Uuid) -> Shape {
+    Shape {
+        id: Uuid::now_v7(),
+        color: 0x117733,
+        width: 2.0,
+        kind: ShapeKind::Issue {
+            at: Point { x: 20.0, y: 30.0 },
+            issue_id,
+        },
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL via TEST_DATABASE_URL"]
 async fn issue_versions_and_independent_board_objects() -> Result<()> {
@@ -23,15 +35,7 @@ async fn issue_versions_and_independent_board_objects() -> Result<()> {
             .await?;
         assert_eq!(bob.issues(space.id).await?, std::slice::from_ref(&issue));
 
-        let card = Shape {
-            id: Uuid::now_v7(),
-            color: 0x117733,
-            width: 2.0,
-            kind: ShapeKind::Issue {
-                at: Point { x: 20.0, y: 30.0 },
-                issue_id: issue.id,
-            },
-        };
+        let card = issue_card(issue.id);
         let rectangle = Shape {
             id: Uuid::now_v7(),
             color: 0x2255ee,

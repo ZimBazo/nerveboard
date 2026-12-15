@@ -31,3 +31,10 @@ TEST_DATABASE_URL=postgres://nerveboard:nerveboard@127.0.0.1:55432/nerveboard_te
 ```sh
 cargo test -p nerveboard-e2e open_editor_loses_write_then_read_access -- --ignored
 ```
+
+В `card_and_note_resolve_rescheduled_issue_after_restart` карточка на холсте и ссылка
+в заметке указывают на одну задачу. После смены статуса и обеих дат сервер заново
+запускается на том же порту с новым пулом соединений. Второй пользователь входит
+снова и по обоим указателям получает новую версию задачи. В тексте заметки остаются
+только ссылки по ID. Ссылка на задачу из закрытого `Space` не даёт ни превью,
+ни доступа к задаче по HTTP.

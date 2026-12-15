@@ -3,7 +3,7 @@ use std::{env, panic::AssertUnwindSafe, time::Duration};
 use anyhow::{Context, Result, ensure};
 use futures_util::FutureExt;
 use nerveboard_client::Client;
-use nerveboard_core::{AddMember, ApiError, RegisterRequest, Role, Session, Space};
+use nerveboard_core::{AddMember, ApiError, LoginRequest, RegisterRequest, Role, Session, Space};
 use sqlx::{AssertSqlSafe, Executor, PgPool, postgres::PgConnectOptions};
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use uuid::Uuid;
@@ -16,13 +16,15 @@ mod pages;
 struct Server {
     tasks: JoinSet<std::io::Result<()>>,
     options: PgConnectOptions,
+    listener: std::net::TcpListener,
 }
 
 impl Server {
     async fn start(&mut self) -> Result<Client> {
         self.tasks.shutdown().await;
         let pool = PgPool::connect_with(self.options.clone()).await?;
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        // Keep the port reserved across restarts, including between routers.
+        let listener = TcpListener::from_std(self.listener.try_clone()?)?;
         let client = Client::new(&format!("http://{}", listener.local_addr()?))?;
         self.tasks
             .spawn(axum::serve(listener, nerveboard_server::app(pool)).into_future());
@@ -45,13 +47,15 @@ async fn with_server(test: impl AsyncFnOnce(&mut Server) -> Result<()>) -> Resul
         "TEST_DATABASE_URL must name a PostgreSQL test database"
     );
     let db = PgPool::connect_with(options.clone()).await?;
-    db.execute(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-        .await?;
-
     let mut server = Server {
         tasks: JoinSet::new(),
         options,
+        listener: TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await?
+            .into_std()?,
     };
+    db.execute(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .await?;
     let run = async {
         let path: String = sqlx::query_scalar("SHOW search_path")
             .fetch_one(&db)
@@ -80,6 +84,15 @@ async fn register(client: &Client, name: &str) -> Result<Session> {
         .register(&RegisterRequest {
             display_name: name.into(),
             email: format!("{name}@example.org").to_lowercase(),
+            password: PASSWORD.into(),
+        })
+        .await
+}
+
+async fn login(client: &Client, email: String) -> Result<Session> {
+    client
+        .login(&LoginRequest {
+            email,
             password: PASSWORD.into(),
         })
         .await

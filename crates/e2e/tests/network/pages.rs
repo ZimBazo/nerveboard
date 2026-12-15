@@ -2,14 +2,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use nerveboard_client::{Client, PageSocket};
-use nerveboard_core::{
-    AddMember, ClientMessage, LoginRequest, Role, ServerMessage, Snapshot, Space, Workspace,
-};
+use nerveboard_core::{AddMember, ClientMessage, Role, ServerMessage, Snapshot, Space, Workspace};
 use nerveboard_sync::Note;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{PASSWORD, expect_error, register, shared_space, with_server};
+use super::{expect_error, login, register, shared_space, with_server};
 
 async fn recv(socket: &mut PageSocket) -> Result<ServerMessage> {
     timeout(Duration::from_secs(5), socket.recv())
@@ -47,6 +45,18 @@ async fn applied(socket: &mut PageSocket, expected_revision: i64) -> Result<Clie
         }
         other => bail!("expected Applied at revision {expected_revision}, got {other:?}"),
     }
+}
+
+pub(super) async fn write_note(client: &Client, page: Uuid, text: &str) -> Result<()> {
+    let (mut socket, snapshot) = open(client, page).await?;
+    let mut note = Note::from_snapshot(&snapshot.update)?;
+    let change = push(note.edit(text)?);
+    socket.send(&change).await?;
+    assert_eq!(
+        applied(&mut socket, snapshot.page.revision + 1).await?,
+        change
+    );
+    Ok(())
 }
 
 async fn expect_socket_error(socket: &mut PageSocket, code: &str) -> Result<()> {
@@ -110,12 +120,7 @@ async fn concurrent_edits_undo_and_retry_survive_restart() -> Result<()> {
 
         // A new router, pool, client and replica can recover using only PostgreSQL.
         let restarted = server.start().await?;
-        let session = restarted
-            .login(&LoginRequest {
-                email: "alice@example.org".into(),
-                password: PASSWORD.into(),
-            })
-            .await?;
+        let session = login(&restarted, "alice@example.org".into()).await?;
         let fresh = restarted.with_token(&session.token);
         let (mut socket, snapshot) = open(&fresh, page.id).await?;
         assert_eq!(snapshot.page.revision, 3);
@@ -137,12 +142,7 @@ async fn access_requires_space_membership_and_a_live_session() -> Result<()> {
         let client = server.start().await?;
         let alice = client.with_token(&register(&client, "Alice").await?.token);
         let bob = register(&client, "Bob").await?;
-        let session = client
-            .login(&LoginRequest {
-                email: bob.user.email.clone(),
-                password: PASSWORD.into(),
-            })
-            .await?;
+        let session = login(&client, bob.user.email.clone()).await?;
         assert_eq!(session.user, bob.user);
         let viewer = client.with_token(&session.token);
         let workspace = alice.create_workspace("Company").await?;
