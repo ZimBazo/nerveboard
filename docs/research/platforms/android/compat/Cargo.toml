@@ -1,0 +1,18 @@
+[package]
+name = "gpui"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pgpui = { package = "pgpui", version = "=0.3.0-pled.2", default-features = false }
+
+[features]
+default = ["pgpui/default"]
+font-kit = ["pgpui/font-kit"]
+wayland = ["pgpui/wayland"]
+x11 = ["pgpui/x11"]
+test-support = ["pgpui/test-support"]
+inspector = ["pgpui/inspector"]
+bench-support = ["pgpui/bench-support"]
+windows-manifest = ["pgpui/windows-manifest"]

@@ -1,0 +1,28 @@
+[package]
+name = "nervboard-ui-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpdoc = "=0.4.0"
+gpdoc-plugin-paragraph = "=0.3.0"
+gpdoc-plugin-collaboration = "=0.4.0"
+gpdoc-plugin-collaboration-caret = "=0.4.0"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["runtime_shaders"] }
+
+[target.'cfg(any(target_family = "wasm", target_os = "android"))'.dependencies]
+ttf-noto-sans = { version = "=0.1.2", features = ["bold"] }
+
+# В этом эксперименте gpdoc и его плагины на Web получают те же типы, что и Kit.
+[patch.crates-io]
+gpui-unofficial = { path = "web-compat" }
+
+[profile.dev]
+debug = 0
+incremental = false

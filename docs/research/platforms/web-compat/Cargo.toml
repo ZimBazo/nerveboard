@@ -1,0 +1,9 @@
+# Совпадает с точным требованием gpdoc 0.4.0 для wasm32.
+[package]
+name = "gpui-unofficial"
+version = "1.29.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = { version = "=0.3.0", default-features = false }

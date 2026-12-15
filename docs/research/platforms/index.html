@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Nervboard · Две копии заметки</title>
+    <style>
+        html, body, canvas { width: 100%; height: 100%; margin: 0; }
+        body { font: 16px system-ui; background: #faf9f5; color: #292b28; }
+        canvas { display: block; outline: none; user-select: none; touch-action: none; }
+        output { position: fixed; top: 10%; margin-inline: 8%; }
+    </style>
+</head>
+<body>
+    <output>Открываем заметку…</output>
+    <script type="module">
+        import init from './editor.js';
+        const status = document.querySelector('output');
+        try {
+            await init();
+            status.remove();
+        } catch (error) {
+            status.textContent = `Ошибка запуска GPUI. ${error}`;
+            throw error;
+        }
+    </script>
+</body>
+</html>

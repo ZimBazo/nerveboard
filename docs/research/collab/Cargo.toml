@@ -1,0 +1,14 @@
+[package]
+name = "nervboard-collab-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Проверка протокола без окна GPUI и без сервера.
+[workspace]
+
+[dependencies]
+gpdoc-plugin = "=0.4.0"
+gpdoc-plugin-paragraph = { version = "=0.3.0", default-features = false }
+gpdoc-plugin-collaboration = { version = "=0.4.0", default-features = false }
+y-octo = "=0.4.3"

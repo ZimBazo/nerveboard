@@ -1,0 +1,24 @@
+# Cargo outputs, including standalone research projects
+target/
+
+# Local configuration and signing material
+.env
+.env.*
+!.env.example
+!.env.*.example
+.secrets/
+*.key
+*.pem
+*.p12
+*.keystore
+
+# Local tooling and caches
+.agents/
+.freebuff/
+.cache/
+.gradle/
+local.properties
+
+# macOS
+.DS_Store
+._*

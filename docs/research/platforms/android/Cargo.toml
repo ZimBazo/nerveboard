@@ -1,0 +1,30 @@
+[package]
+name = "nervboard-android-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Подмена GPUI действует только для этого эксперимента со сторонним бэкендом.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nervboard-ui-probe = { path = ".." }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "assets"] }
+gpui_android = { package = "pgpui-platform-android", version = "=0.3.0-pled.2" }
+
+[patch.crates-io]
+gpui = { path = "compat" }
+gpui-unofficial = { path = "../web-compat" }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+# На AOSP 16 с SwiftShader вызов vkSetDebugUtilsObjectNameEXT аварийно
+# завершает процесс. Флаги Vulkan по умолчанию задаёт именно wgpu-types.
+[profile.dev.package.wgpu-types]
+debug-assertions = false
+overflow-checks = true

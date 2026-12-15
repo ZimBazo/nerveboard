@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Nervboard · Проверка синхронизации</title>
+    <style>
+        body { max-width: 38em; margin: 12vh auto; padding: 0 24px; background: #f5f6f2; color: #242e2a; font: 17px/1.55 system-ui; }
+        a { color: #24685a; }
+        h1 { font-size: 1.6em; line-height: 1.25; }
+        output[data-state="error"] { color: #972d26; }
+    </style>
+</head>
+<body>
+    <a href="./">Открыть редактор Nervboard</a>
+    <h1>Совместное редактирование</h1>
+    <output>Проверяем заметку, перенос секции и изменения фигуры…</output>
+    <script type="module">
+        const status = document.querySelector('output');
+        try {
+            const { default: init } = await import('./collab.js');
+            const wasm = await init();
+            const code = wasm.main(0, 0);
+            if (code !== 0) throw new Error(`Код завершения ${code}`);
+            status.dataset.state = 'ok';
+            status.textContent = 'Проверки пройдены. При отмене сохранилась чужая правка, при переносе секции по ID — её текст. У фигуры совпали положение и цвет.';
+        } catch (error) {
+            status.dataset.state = 'error';
+            status.textContent = `Ошибка проверки. ${error}`;
+            throw error;
+        }
+    </script>
+</body>
+</html>
