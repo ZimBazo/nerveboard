@@ -11,10 +11,12 @@ axum.workspace = true
 futures-util.workspace = true
 nerveboard-client.workspace = true
 nerveboard-core.workspace = true
+nerveboard-links = { path = "../links" }
 nerveboard-live = { path = "../live" }
 nerveboard-server = { path = "../../apps/server" }
 nerveboard-sync.workspace = true
 nerveboard-whiteboard = { path = "../whiteboard" }
 sqlx.workspace = true
+tempfile = "3"
 tokio.workspace = true
 uuid.workspace = true

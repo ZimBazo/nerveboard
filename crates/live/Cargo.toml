@@ -9,6 +9,7 @@ publish.workspace = true
 anyhow.workspace = true
 nerveboard-client.workspace = true
 nerveboard-core.workspace = true
+nerveboard-outbox = { path = "../outbox" }
 nerveboard-sync.workspace = true
 tokio.workspace = true
 uuid.workspace = true
