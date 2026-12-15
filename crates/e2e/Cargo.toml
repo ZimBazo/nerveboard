@@ -1,0 +1,20 @@
+[package]
+name = "nerveboard-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+nerveboard-client.workspace = true
+nerveboard-core.workspace = true
+nerveboard-live = { path = "../live" }
+nerveboard-server = { path = "../../apps/server" }
+nerveboard-sync.workspace = true
+nerveboard-whiteboard = { path = "../whiteboard" }
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true
