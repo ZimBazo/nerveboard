@@ -1,8 +1,8 @@
 use std::fmt::Debug;
 
 use nerveboard_core::{
-    ApiError, ChangeRole, ClientMessage, IssueStatus, LoginRequest, Page, RegisterRequest, Role,
-    ServerMessage, Session, Snapshot, UpdateIssue, User,
+    ApiError, ChangeRole, ClientMessage, IssueAssignment, IssueStatus, LoginRequest, Page,
+    RegisterRequest, Role, ServerMessage, Session, Snapshot, UpdateIssue, User,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -135,14 +135,24 @@ fn issue_edits_require_a_version_and_allow_open_ended_dates() {
     });
     assert!(serde_json::from_value::<UpdateIssue>(wire.clone()).is_err());
     wire["version"] = json!(7);
-    assert_wire(
-        UpdateIssue {
-            title: "Release".into(),
-            status: IssueStatus::InProgress,
-            start_date: Some("2026-12-15".into()),
-            due_date: None,
-            version: 7,
-        },
-        wire,
-    );
+    let edit = UpdateIssue {
+        title: "Release".into(),
+        status: IssueStatus::InProgress,
+        start_date: Some("2026-12-15".into()),
+        due_date: None,
+        assignee_id: IssueAssignment::Keep,
+        version: 7,
+    };
+    assert_wire(edit.clone(), wire.clone());
+    let id = Uuid::from_u128(9);
+    for assignee in [None, Some(id)] {
+        wire["assignee_id"] = json!(assignee);
+        assert_wire(
+            UpdateIssue {
+                assignee_id: IssueAssignment::Set(assignee),
+                ..edit.clone()
+            },
+            wire.clone(),
+        );
+    }
 }

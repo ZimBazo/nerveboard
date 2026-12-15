@@ -110,6 +110,7 @@ fn issue(number: u128) -> Issue {
         status: IssueStatus::Todo,
         start_date: Some("2026-05-01".into()),
         due_date: Some("2026-05-06".into()),
+        assignee: None,
         version: 17,
     }
 }

@@ -13,6 +13,7 @@ fn issue(space_id: Uuid, title: &str) -> Issue {
         status: IssueStatus::Todo,
         start_date: None,
         due_date: None,
+        assignee: None,
         version: 1,
     }
 }

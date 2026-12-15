@@ -235,6 +235,7 @@ async fn authenticated_board_and_versioned_issue_requests() -> Result<()> {
         status: IssueStatus::InProgress,
         start_date: None,
         due_date: None,
+        assignee_id: Default::default(),
         version: 13,
     };
     let issue = client.update_issue(issue_id, &edit).await?;

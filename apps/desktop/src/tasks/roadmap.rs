@@ -70,7 +70,8 @@ impl Scale {
                 .absolute()
                 .left(relative(self.day_center(day)))
                 .ml(px(-5.))
-                .top(px(24.))
+                .top(relative(0.5))
+                .mt(px(-5.))
                 .size(px(10.))
                 .rounded_full()
                 .bg(color),
@@ -78,7 +79,8 @@ impl Scale {
                 let (left, width) = self.bar(start, due);
                 div()
                     .absolute()
-                    .top(px(19.))
+                    .top(relative(0.5))
+                    .mt(px(-10.))
                     .h(px(20.))
                     .left(relative(left))
                     .w(relative(width))
@@ -226,12 +228,17 @@ impl Tasks {
         issue: &Issue,
         today: NaiveDate,
         cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> impl IntoElement + ParentElement {
         let id = issue.id;
         let hover = cx.theme().muted.opacity(0.6);
         h_flex()
             .id(id)
-            .h(px(58.))
+            .role(gpui::Role::Button)
+            .aria_label(assignee::issue_label(issue))
+            .test_support()
+            .focusable()
+            .tab_stop(!self.busy() && self.editor.is_none())
+            .h(px(if issue.assignee.is_some() { 70. } else { 58. }))
             .flex_none()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -256,7 +263,10 @@ impl Tasks {
                             .child(issue.key.clone())
                             .children(date_label(issue, today, cx)),
                     )
-                    .child(div().truncate().child(issue.title.clone())),
+                    .child(div().truncate().child(issue.title.clone()))
+                    .when_some(issue.assignee.as_ref(), |row, assignee| {
+                        row.child(assignee::assignee_line("roadmap-assignee", assignee, cx))
+                    }),
             )
     }
 }

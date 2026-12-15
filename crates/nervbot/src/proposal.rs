@@ -78,6 +78,7 @@ impl Proposal {
                         status,
                         start_date: None,
                         due_date: None,
+                        assignee_id: None,
                     },
                 }
             }
@@ -129,6 +130,7 @@ impl Proposal {
                     status: *status,
                     start_date: issue.start_date.clone(),
                     due_date: issue.due_date.clone(),
+                    assignee_id: nerveboard_core::IssueAssignment::Keep,
                     version: issue.version,
                 };
                 client.update_issue(issue.id, &input).await

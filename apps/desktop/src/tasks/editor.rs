@@ -8,6 +8,8 @@ use gpui_kit::component::{
 };
 use nerveboard_core::MAX_ISSUE_TITLE_CHARS;
 
+use super::assignee::{AssigneePicker, assignee_line};
+
 pub(super) struct Editor {
     base: Option<Issue>,
     focus: FocusHandle,
@@ -15,6 +17,8 @@ pub(super) struct Editor {
     status: IssueStatus,
     start: Entity<DatePickerState>,
     due: Entity<DatePickerState>,
+    pub(super) assignee: Option<IssueAssignee>,
+    pub(super) assignee_picker: AssigneePicker,
 }
 
 impl Editor {
@@ -27,6 +31,7 @@ impl Editor {
             || fields.status != base.status
             || fields.start_date != base.start_date
             || fields.due_date != base.due_date
+            || fields.assignee_id != base.assignee_id()
     }
 
     fn fields(&self, cx: &App) -> CreateIssue {
@@ -38,6 +43,7 @@ impl Editor {
             status: self.status.to_owned(),
             start_date: value(&self.start),
             due_date: value(&self.due),
+            assignee_id: self.assignee.as_ref().map(|assignee| assignee.id),
         }
     }
 
@@ -64,6 +70,9 @@ fn rebase(mut draft: CreateIssue, base: &Issue, latest: &Issue) -> CreateIssue {
     if draft.due_date == base.due_date {
         draft.due_date = latest.due_date.clone();
     }
+    if draft.assignee_id == base.assignee_id() {
+        draft.assignee_id = latest.assignee_id();
+    }
     draft
 }
 
@@ -82,8 +91,9 @@ impl Tasks {
             status,
             start_date: None,
             due_date: None,
+            assignee_id: None,
         };
-        self.edit(None, fields, window, cx);
+        self.edit(None, fields, None, window, cx);
     }
 
     pub(super) fn open_issue(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,14 +110,22 @@ impl Tasks {
             status: issue.status.to_owned(),
             start_date: issue.start_date.clone(),
             due_date: issue.due_date.clone(),
+            assignee_id: issue.assignee_id(),
         };
-        self.edit(Some(issue.clone()), fields, window, cx);
+        self.edit(
+            Some(issue.clone()),
+            fields,
+            issue.assignee.clone(),
+            window,
+            cx,
+        );
     }
 
     fn edit(
         &mut self,
         base: Option<Issue>,
         fields: CreateIssue,
+        assignee: Option<IssueAssignee>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -139,6 +157,8 @@ impl Tasks {
             status: fields.status,
             start: picker(fields.start_date),
             due: picker(fields.due_date),
+            assignee,
+            assignee_picker: AssigneePicker::Closed,
         });
         self.focus_editor(window, cx);
         self.error = None;
@@ -196,6 +216,11 @@ impl Tasks {
                     status: draft.status,
                     start_date: draft.start_date,
                     due_date: draft.due_date,
+                    assignee_id: if draft.assignee_id == base.assignee_id() {
+                        IssueAssignment::Keep
+                    } else {
+                        IssueAssignment::Set(draft.assignee_id)
+                    },
                 },
             ),
             None => Request::Create(draft),
@@ -207,7 +232,12 @@ impl Tasks {
         let Some(editor) = &self.editor else { return };
         if let (Some(base), Some(latest)) = (&editor.base, editor.newer_version(&self.issues)) {
             let merged = rebase(editor.fields(cx), base, latest);
-            self.edit(Some(latest.clone()), merged, window, cx);
+            let assignee = if merged.assignee_id == latest.assignee_id() {
+                latest.assignee.clone()
+            } else {
+                editor.assignee.clone()
+            };
+            self.edit(Some(latest.clone()), merged, assignee, window, cx);
         }
     }
 
@@ -276,6 +306,7 @@ impl Tasks {
                     .child(date_field("Начало", &editor.start))
                     .child(date_field("Срок", &editor.due)),
             )
+            .child(self.assignee_field(editor, cx))
     }
 
     pub(super) fn editor_panel(&self, editor: &Editor, cx: &Context<Self>) -> impl IntoElement {
@@ -323,6 +354,14 @@ impl Tasks {
                             date_label(issue, Local::now().date_naive(), cx)
                                 .unwrap_or_else(|| div().child("Без сроков")),
                         )
+                        .when_some(issue.assignee.as_ref(), |panel, assignee| {
+                            panel.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(div().text_xs().child("Ответственный"))
+                                    .child(assignee_line("task-view-assignee", assignee, cx)),
+                            )
+                        })
                 })
             })
             .when_some(latest, |panel, issue| {
@@ -338,6 +377,9 @@ impl Tasks {
                                 .child(format!("На сервере уже версия {}", issue.version)),
                         )
                         .child(issue.title.clone())
+                        .when_some(issue.assignee.as_ref(), |panel, assignee| {
+                            panel.child(assignee_line("task-latest-assignee", assignee, cx))
+                        })
                         .child(
                             h_flex()
                                 .gap_2()
@@ -441,7 +483,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conflict_preserves_remote_dates_and_explicitly_cleared_fields() {
+    fn conflict_preserves_remote_dates_and_assignment_unless_explicitly_cleared() {
         let base = Issue {
             id: Uuid::nil(),
             space_id: Uuid::nil(),
@@ -450,12 +492,20 @@ mod tests {
             status: IssueStatus::Todo,
             start_date: Some("2026-10-01".into()),
             due_date: Some("2026-10-20".into()),
+            assignee: Some(IssueAssignee {
+                id: Uuid::from_u128(1),
+                display_name: "Алина".into(),
+            }),
             version: 1,
         };
         let latest = Issue {
             title: "Уточнённое название".into(),
             start_date: Some("2026-10-03".into()),
             due_date: Some("2026-10-21".into()),
+            assignee: Some(IssueAssignee {
+                id: Uuid::from_u128(2),
+                display_name: "Борис".into(),
+            }),
             version: 2,
             ..base.clone()
         };
@@ -464,11 +514,21 @@ mod tests {
             status: IssueStatus::InProgress,
             start_date: base.start_date.clone(),
             due_date: None,
+            assignee_id: None,
         };
+        let unchanged_assignee = CreateIssue {
+            assignee_id: base.assignee_id(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            rebase(unchanged_assignee, &base, &latest).assignee_id,
+            latest.assignee_id()
+        );
         let merged = rebase(draft, &base, &latest);
         assert_eq!(merged.title, latest.title);
         assert_eq!(merged.start_date, latest.start_date);
         assert_eq!(merged.status, IssueStatus::InProgress);
         assert_eq!(merged.due_date, None);
+        assert_eq!(merged.assignee_id, None);
     }
 }

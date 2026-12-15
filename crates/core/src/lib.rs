@@ -162,7 +162,21 @@ pub struct Issue {
     pub status: IssueStatus,
     pub start_date: Option<String>,
     pub due_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<IssueAssignee>,
     pub version: i64,
+}
+
+impl Issue {
+    pub fn assignee_id(&self) -> Option<Uuid> {
+        self.assignee.as_ref().map(|assignee| assignee.id)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IssueAssignee {
+    pub id: Uuid,
+    pub display_name: String,
 }
 
 pub const MAX_ISSUE_TITLE_CHARS: usize = 250;
@@ -173,6 +187,28 @@ pub struct CreateIssue {
     pub status: IssueStatus,
     pub start_date: Option<String>,
     pub due_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_id: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum IssueAssignment {
+    Set(Option<Uuid>),
+    #[default]
+    Keep,
+}
+
+impl IssueAssignment {
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueAssignment {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<Uuid>::deserialize(deserializer).map(Self::Set)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -181,6 +217,8 @@ pub struct UpdateIssue {
     pub status: IssueStatus,
     pub start_date: Option<String>,
     pub due_date: Option<String>,
+    #[serde(default, skip_serializing_if = "IssueAssignment::is_keep")]
+    pub assignee_id: IssueAssignment,
     /// Version read by the client before editing the issue.
     pub version: i64,
 }

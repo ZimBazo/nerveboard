@@ -158,7 +158,8 @@ impl Tasks {
         v_flex()
             .id(id)
             .role(gpui::Role::Button)
-            .aria_label(format!("{} · {}", issue.key, issue.title))
+            .aria_label(assignee::issue_label(issue))
+            .test_support()
             .focusable()
             .tab_stop(!self.busy() && self.editor.is_none())
             .focus_visible(|card| card.border_color(cx.theme().ring))
@@ -200,6 +201,9 @@ impl Tasks {
                     .child(label),
             )
             .children(date_label(issue, today, cx))
+            .when_some(issue.assignee.as_ref(), |card, assignee| {
+                card.child(assignee::assignee_line("kanban-assignee", assignee, cx))
+            })
     }
 
     fn move_issue(&mut self, id: Uuid, status: IssueStatus, cx: &mut Context<Self>) {
@@ -214,6 +218,7 @@ impl Tasks {
             status,
             start_date: issue.start_date.clone(),
             due_date: issue.due_date.clone(),
+            assignee_id: IssueAssignment::Keep,
             version: issue.version,
         };
         self.request(Request::Update(id, update), cx);

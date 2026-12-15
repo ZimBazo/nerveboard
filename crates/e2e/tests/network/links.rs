@@ -18,6 +18,7 @@ async fn card_and_note_resolve_rescheduled_issue_after_restart() -> Result<()> {
             status: IssueStatus::Todo,
             start_date: Some("2026-12-15".into()),
             due_date: Some("2026-12-20".into()),
+            assignee_id: None,
         };
         let issue = alice.create_issue(space.id, &draft).await?;
         assert_eq!(issue.space_id, space.id);
@@ -55,6 +56,7 @@ async fn card_and_note_resolve_rescheduled_issue_after_restart() -> Result<()> {
             status: IssueStatus::InProgress,
             start_date: Some("2027-01-03".into()),
             due_date: Some("2027-01-09".into()),
+            assignee_id: Default::default(),
             version: issue.version,
         };
         let updated = alice.update_issue(issue.id, &edit).await?;

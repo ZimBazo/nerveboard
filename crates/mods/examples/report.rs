@@ -13,6 +13,7 @@ fn main() -> Result<()> {
         status: IssueStatus::InProgress,
         start_date: Some("2026-12-15".into()),
         due_date: None,
+        assignee: None,
         version: 1,
     };
     let completed = Issue {

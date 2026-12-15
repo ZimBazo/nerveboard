@@ -1,3 +1,4 @@
+mod assignee;
 mod board;
 mod editor;
 mod roadmap;
@@ -6,6 +7,7 @@ mod tests;
 
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{App, Div, FontWeight, Hsla, ScrollHandle, Task, Window, div, prelude::*, px};
+use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -16,7 +18,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use nerveboard_client::Client;
-use nerveboard_core::{ApiError, CreateIssue, Issue, IssueStatus, Space, UpdateIssue};
+use nerveboard_core::{
+    ApiError, CreateIssue, Issue, IssueAssignee, IssueAssignment, IssueStatus, Space, UpdateIssue,
+};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
@@ -87,6 +91,8 @@ impl Request {
                         && current.status == data.status
                         && current.start_date == data.start_date
                         && current.due_date == data.due_date
+                        && (data.assignee_id.is_keep()
+                            || data.assignee_id == IssueAssignment::Set(current.assignee_id()))
                     {
                         Ok(Response::Saved(current))
                     } else {
@@ -245,6 +251,7 @@ impl Tasks {
             Some("forbidden") => "Недостаточно прав.",
             Some("unauthorized") => "Войдите в аккаунт заново.",
             Some("not_found") => "Задача или пространство недоступны.",
+            Some("invalid_assignee") => "Выберите ответственного из участников этой команды.",
             Some(_) => "Сервер отклонил запрос.",
             None => "Проверьте подключение к серверу.",
         };

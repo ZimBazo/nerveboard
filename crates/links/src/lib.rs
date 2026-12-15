@@ -50,6 +50,7 @@ mod tests {
             status: IssueStatus::Todo,
             start_date: None,
             due_date: None,
+            assignee: None,
             version: 1,
         }
     }

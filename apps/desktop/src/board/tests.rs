@@ -46,6 +46,7 @@ fn draws_in_board_coordinates_and_erases_the_top_layer(cx: &mut TestAppContext) 
                 status: IssueStatus::InProgress,
                 start_date: None,
                 due_date: None,
+                assignee: None,
                 version: 1,
             });
             board

@@ -5,9 +5,12 @@ use axum::{
     routing::{get, put},
 };
 use chrono::{Datelike, NaiveDate};
-use nerveboard_core::{CreateIssue, Issue, IssueStatus, MAX_ISSUE_TITLE_CHARS, UpdateIssue};
+use nerveboard_core::{
+    CreateIssue, Issue, IssueAssignee, IssueAssignment, IssueStatus, MAX_ISSUE_TITLE_CHARS,
+    UpdateIssue,
+};
 use serde::{Deserialize, de::value::StrDeserializer};
-use sqlx::{Row, postgres::PgRow};
+use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::{AppError, AppState, auth::CurrentUser, label, members::Scope};
@@ -30,11 +33,15 @@ async fn list_issues(
 ) -> Result<Json<Vec<Issue>>, AppError> {
     let mut tx = state.pool.begin().await?;
     Scope::Space.role(&mut tx, user.id, space_id).await?;
-    let issues = sqlx::query("SELECT * FROM issues WHERE space_id = $1 ORDER BY id")
-        .bind(space_id)
-        .try_map(read_issue)
-        .fetch_all(&mut *tx)
-        .await?;
+    let issues = sqlx::query(
+        "SELECT i.*, u.display_name AS assignee_name FROM issues i
+         LEFT JOIN users u ON u.id = i.assignee_id
+         WHERE i.space_id = $1 ORDER BY i.id",
+    )
+    .bind(space_id)
+    .try_map(read_issue)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(issues))
 }
@@ -76,8 +83,9 @@ async fn create(
             .execute(&mut *tx)
             .await?;
         if let Some(issue) = sqlx::query(
-            "SELECT * FROM issues
-             WHERE space_id = $1 AND creation_actor = $2 AND creation_request = $3",
+            "SELECT i.*, u.display_name AS assignee_name FROM issues i
+             LEFT JOIN users u ON u.id = i.assignee_id
+             WHERE i.space_id = $1 AND i.creation_actor = $2 AND i.creation_request = $3",
         )
         .bind(space_id)
         .bind(actor)
@@ -92,6 +100,7 @@ async fn create(
     }
     let title = label(&input.title, MAX_ISSUE_TITLE_CHARS)?;
     let (start, due) = validate_dates(input.start_date.as_deref(), input.due_date.as_deref())?;
+    validate_assignee(&mut tx, space_id, input.assignee_id).await?;
     let (workspace_id, name): (Uuid, String) =
         sqlx::query_as("SELECT workspace_id, name FROM spaces WHERE id = $1")
             .bind(space_id)
@@ -106,11 +115,14 @@ async fn create(
              ON CONFLICT (workspace_id, prefix) DO UPDATE
              SET last_number = issue_counters.last_number + 1
              RETURNING workspace_id, prefix || '-' || last_number AS key
+         ), created AS (
+             INSERT INTO issues (id, workspace_id, space_id, key, title, status, start_date, due_date,
+                                 creation_actor, creation_request, assignee_id)
+             SELECT $3, workspace_id, $4, key, $5, $6, $7, $8, $9, $10, $11 FROM allocated
+             RETURNING *
          )
-         INSERT INTO issues (id, workspace_id, space_id, key, title, status, start_date, due_date,
-                             creation_actor, creation_request)
-         SELECT $3, workspace_id, $4, key, $5, $6, $7, $8, $9, $10 FROM allocated
-         RETURNING *",
+         SELECT i.*, u.display_name AS assignee_name FROM created i
+         LEFT JOIN users u ON u.id = i.assignee_id",
     )
     .bind(workspace_id)
     .bind(key_prefix(&name))
@@ -122,6 +134,7 @@ async fn create(
     .bind(due)
     .bind(request_id.map(|_| actor))
     .bind(request_id)
+    .bind(input.assignee_id)
     .try_map(read_issue)
     .fetch_one(&mut *tx)
     .await?;
@@ -135,7 +148,9 @@ async fn get_issue(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Issue>, AppError> {
     let issue = sqlx::query(
-        "SELECT i.* FROM issues i JOIN space_members m USING (workspace_id, space_id)
+        "SELECT i.*, u.display_name AS assignee_name FROM issues i
+         JOIN space_members m USING (workspace_id, space_id)
+         LEFT JOIN users u ON u.id = i.assignee_id
          WHERE i.id = $1 AND m.user_id = $2",
     )
     .bind(id)
@@ -168,11 +183,21 @@ async fn update_issue(
     }
     let title = label(&input.title, MAX_ISSUE_TITLE_CHARS)?;
     let (start, due) = validate_dates(input.start_date.as_deref(), input.due_date.as_deref())?;
+    let assignee_id = match input.assignee_id {
+        IssueAssignment::Keep => None,
+        IssueAssignment::Set(id) => id,
+    };
+    validate_assignee(&mut tx, space_id, assignee_id).await?;
     let issue = sqlx::query(
-        "UPDATE issues SET title = $4, status = $5, start_date = $6, due_date = $7,
-                           version = version + 1
-         WHERE id = $1 AND space_id = $2 AND version = $3
-         RETURNING *",
+        "WITH updated AS (
+             UPDATE issues SET title = $4, status = $5, start_date = $6, due_date = $7,
+                               assignee_id = CASE WHEN $8 THEN assignee_id ELSE $9 END,
+                               version = version + 1
+             WHERE id = $1 AND space_id = $2 AND version = $3
+             RETURNING *
+         )
+         SELECT i.*, u.display_name AS assignee_name FROM updated i
+         LEFT JOIN users u ON u.id = i.assignee_id",
     )
     .bind(id)
     .bind(space_id)
@@ -181,6 +206,8 @@ async fn update_issue(
     .bind(status_name(input.status))
     .bind(start)
     .bind(due)
+    .bind(input.assignee_id.is_keep())
+    .bind(assignee_id)
     .try_map(read_issue)
     .fetch_optional(&mut *tx)
     .await?
@@ -195,6 +222,30 @@ async fn update_issue(
     Ok(Json(issue))
 }
 
+async fn validate_assignee(
+    conn: &mut PgConnection,
+    space_id: Uuid,
+    assignee_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    if let Some(id) = assignee_id {
+        let member = sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM space_members WHERE space_id = $1 AND user_id = $2 FOR KEY SHARE",
+        )
+        .bind(space_id)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?;
+        if member.is_none() {
+            return Err(AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_assignee",
+                "The assignee must be a member of this space",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn read_issue(row: PgRow) -> Result<Issue, sqlx::Error> {
     let status = IssueStatus::deserialize(StrDeserializer::<serde::de::value::Error>::new(
         row.try_get("status")?,
@@ -202,6 +253,10 @@ fn read_issue(row: PgRow) -> Result<Issue, sqlx::Error> {
     .map_err(|error| sqlx::Error::Decode(error.into()))?;
     let start: Option<NaiveDate> = row.try_get("start_date")?;
     let due: Option<NaiveDate> = row.try_get("due_date")?;
+    let assignee = row
+        .try_get::<Option<Uuid>, _>("assignee_id")?
+        .zip(row.try_get::<Option<String>, _>("assignee_name")?)
+        .map(|(id, display_name)| IssueAssignee { id, display_name });
     Ok(Issue {
         id: row.try_get("id")?,
         space_id: row.try_get("space_id")?,
@@ -210,6 +265,7 @@ fn read_issue(row: PgRow) -> Result<Issue, sqlx::Error> {
         status,
         start_date: start.map(|date| date.to_string()),
         due_date: due.map(|date| date.to_string()),
+        assignee,
         version: row.try_get("version")?,
     })
 }

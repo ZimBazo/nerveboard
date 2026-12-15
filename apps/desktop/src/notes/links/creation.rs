@@ -98,6 +98,7 @@ impl Editor {
             status: IssueStatus::Todo,
             start_date: None,
             due_date: None,
+            assignee_id: None,
         };
         self.links.picking = false;
         self.links.creation.sending = true;
