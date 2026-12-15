@@ -9,6 +9,7 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 mod issues;
+mod links;
 mod live;
 mod pages;
 
