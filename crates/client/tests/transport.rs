@@ -7,11 +7,11 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use nerveboard_client::Client;
 use nerveboard_core::{
-    ApiError, ClientMessage, IssueStatus, LoginRequest, ServerMessage, UpdateIssue,
+    ApiError, ClientMessage, IssueStatus, LoginRequest, Role, ServerMessage, UpdateIssue,
 };
 use nerveboard_whiteboard::{Point, Shape, ShapeKind};
 use serde_json::json;
@@ -89,6 +89,81 @@ async fn sessions_are_independent_and_logout_has_no_body() -> Result<()> {
             .to_string()
             .contains("401")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn manage_workspace_and_space_members() -> Result<()> {
+    let workspace = Uuid::now_v7();
+    let space = Uuid::now_v7();
+    let user = Uuid::now_v7();
+    let member = patch(move |Json(body): Json<serde_json::Value>| async move {
+        Json(json!({
+            "user": {"id": user, "email": "lee@example.org", "display_name": "Lee"},
+            "role": body["role"]
+        }))
+    })
+    .delete(|| async { StatusCode::NO_CONTENT });
+    let app = Router::new()
+        .route(
+            &format!("/workspaces/{workspace}/members/{user}"),
+            member.clone(),
+        )
+        .route(&format!("/spaces/{space}/members/{user}"), member)
+        .layer(middleware::from_fn(authorized));
+    let client = serve(app).await?.with_token(TOKEN);
+
+    let updated = client
+        .change_workspace_role(workspace, user, Role::Admin)
+        .await?;
+    assert_eq!((updated.user.id, updated.role), (user, Role::Admin));
+    let updated = client.change_space_role(space, user, Role::Viewer).await?;
+    assert_eq!((updated.user.id, updated.role), (user, Role::Viewer));
+    client.remove_space_member(space, user).await?;
+    client.remove_workspace_member(workspace, user).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn membership_errors_keep_the_server_reason() -> Result<()> {
+    let app = Router::new()
+        .route(
+            "/workspaces/{id}/members/{user}",
+            patch(|| async {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({"code":"last_owner", "message":"Keep one owner"})),
+                )
+            }),
+        )
+        .route(
+            "/spaces/{id}/members/{user}",
+            delete(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"code":"forbidden", "message":"Cannot remove this member"})),
+                )
+            }),
+        )
+        .layer(middleware::from_fn(authorized));
+    let client = serve(app).await?.with_token(TOKEN);
+    let user = Uuid::now_v7();
+    let conflict = client
+        .change_workspace_role(Uuid::now_v7(), user, Role::Member)
+        .await
+        .unwrap_err();
+    let denied = client
+        .remove_space_member(Uuid::now_v7(), user)
+        .await
+        .unwrap_err();
+    for (error, code, message) in [
+        (conflict, "last_owner", "Keep one owner"),
+        (denied, "forbidden", "Cannot remove this member"),
+    ] {
+        let api = error.downcast_ref::<ApiError>().unwrap();
+        assert_eq!(api.code, code);
+        assert_eq!(api.message, message);
+    }
     Ok(())
 }
 

@@ -120,6 +120,11 @@ impl Client {
             .await
     }
 
+    async fn patch<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
+        self.json(self.request(Method::PATCH, path)?.json(body))
+            .await
+    }
+
     async fn no_content(&self, method: Method, path: &str) -> Result<()> {
         let status = self.send(self.request(method, path)?).await?.status();
         ensure!(

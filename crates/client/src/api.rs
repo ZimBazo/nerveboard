@@ -1,7 +1,7 @@
 use anyhow::Result;
 use nerveboard_core::{
-    AddMember, CreateIssue, CreateNamed, CreatePage, Issue, LoginRequest, Member, Page,
-    RegisterRequest, Session, Snapshot, Space, UpdateIssue, User, Workspace,
+    AddMember, ChangeRole, CreateIssue, CreateNamed, CreatePage, Issue, LoginRequest, Member, Page,
+    RegisterRequest, Role, Session, Snapshot, Space, UpdateIssue, User, Workspace,
 };
 use reqwest::Method;
 use uuid::Uuid;
@@ -48,6 +48,27 @@ impl Client {
             .await
     }
 
+    pub async fn change_workspace_role(
+        &self,
+        workspace_id: Uuid,
+        user_id: Uuid,
+        role: Role,
+    ) -> Result<Member> {
+        self.patch(
+            &format!("/workspaces/{workspace_id}/members/{user_id}"),
+            &ChangeRole { role },
+        )
+        .await
+    }
+
+    pub async fn remove_workspace_member(&self, workspace_id: Uuid, user_id: Uuid) -> Result<()> {
+        self.no_content(
+            Method::DELETE,
+            &format!("/workspaces/{workspace_id}/members/{user_id}"),
+        )
+        .await
+    }
+
     pub async fn spaces(&self, workspace_id: Uuid) -> Result<Vec<Space>> {
         self.get(&format!("/workspaces/{workspace_id}/spaces"))
             .await
@@ -67,6 +88,27 @@ impl Client {
 
     pub async fn add_space_member(&self, space_id: Uuid, req: &AddMember) -> Result<Member> {
         self.post(&format!("/spaces/{space_id}/members"), req).await
+    }
+
+    pub async fn change_space_role(
+        &self,
+        space_id: Uuid,
+        user_id: Uuid,
+        role: Role,
+    ) -> Result<Member> {
+        self.patch(
+            &format!("/spaces/{space_id}/members/{user_id}"),
+            &ChangeRole { role },
+        )
+        .await
+    }
+
+    pub async fn remove_space_member(&self, space_id: Uuid, user_id: Uuid) -> Result<()> {
+        self.no_content(
+            Method::DELETE,
+            &format!("/spaces/{space_id}/members/{user_id}"),
+        )
+        .await
     }
 
     pub async fn pages(&self, space_id: Uuid) -> Result<Vec<Page>> {
@@ -96,8 +138,7 @@ impl Client {
     }
 
     pub async fn update_issue(&self, issue_id: Uuid, req: &UpdateIssue) -> Result<Issue> {
-        let request = self.request(Method::PATCH, &format!("/issues/{issue_id}"))?;
-        self.json(request.json(req)).await
+        self.patch(&format!("/issues/{issue_id}"), req).await
     }
 
     pub async fn issue(&self, issue_id: Uuid) -> Result<Issue> {
