@@ -169,6 +169,35 @@ fn replacements_use_utf16_and_one_undo_step_per_call() -> Result<(), Error> {
 }
 
 #[test]
+fn rejected_edits_preserve_peer_changes_and_personal_undo() -> Result<(), Error> {
+    let mut a = Note::new();
+    let mut b = Note::new();
+    b.apply(&a.edit_limited("АБ", 256)?.unwrap())?;
+    a.apply(&b.edit("А🚲Б")?.unwrap())?;
+    let before = a.snapshot()?;
+    assert_eq!(a.edit_limited("А🚲Б", 0)?, None);
+    let clear = Note::from_snapshot(&before)?.edit("")?.unwrap();
+    for text in ["", "очень длинная\nвставка 🚀"] {
+        assert!(matches!(
+            a.edit_limited(text, clear.len() - 1),
+            Err(Error::UpdateTooLarge { .. })
+        ));
+        assert_eq!(a.snapshot()?, before);
+        assert_eq!(a.text(), "А🚲Б");
+    }
+
+    b.apply(&a.edit_limited("А🚲Б!", 256)?.unwrap())?;
+    assert_eq!(b.text(), "А🚲Б!");
+    for expected in ["А🚲Б", "🚲"] {
+        b.apply(&a.undo()?.unwrap())?;
+        assert_eq!(a.text(), expected);
+        assert_eq!(b.text(), expected);
+    }
+    assert_eq!(a.undo()?, None);
+    Ok(())
+}
+
+#[test]
 fn disjoint_changes_leave_the_middle_editable_and_off_the_wire() -> Result<(), Error> {
     let mut a = Note::new();
     let mut b = Note::new();

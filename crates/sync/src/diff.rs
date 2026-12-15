@@ -34,6 +34,28 @@ pub(super) fn delta(old: &str, new: &str) -> TextDelta {
     ops
 }
 
+// A V1 varuint takes at most 10 bytes. The commit header, the framing of a
+// plain string (two origin IDs, length and flags), and a delete range with
+// its client header each fit in 64 bytes. In the most fragmented document
+// every deleted UTF-16 unit could belong to a different client.
+pub(super) fn update_size_bound(ops: &[TextDeltaOp]) -> usize {
+    const OVERHEAD: usize = 64;
+    let mut bytes = OVERHEAD;
+    for op in ops {
+        let size = match op {
+            TextDeltaOp::Retain { format: None, .. } => continue,
+            TextDeltaOp::Insert {
+                insert: TextInsert::Text(text),
+                format: None,
+            } => text.len().saturating_add(OVERHEAD),
+            TextDeltaOp::Delete { delete } => (*delete as usize).saturating_mul(OVERHEAD),
+            _ => return usize::MAX,
+        };
+        bytes = bytes.saturating_add(size);
+    }
+    bytes
+}
+
 fn common_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
     a.zip(b)
         .take_while(|(a, b)| a == b)

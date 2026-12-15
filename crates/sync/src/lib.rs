@@ -21,6 +21,8 @@ pub enum Error {
     Incomplete,
     #[error("invalid Yjs update")]
     InvalidUpdate,
+    #[error("note update exceeds {max_bytes} bytes")]
+    UpdateTooLarge { max_bytes: usize },
 }
 
 const FIELD: &str = "default";
@@ -79,13 +81,21 @@ impl Note {
         })
     }
 
-    fn open(bytes: &[u8]) -> Result<Self, Error> {
+    fn session(bytes: &[u8]) -> Result<DocSession, Error> {
         let config = SessionConfig {
             undo: SessionUndoConfig::Global {
                 capture_timeout_ms: 0,
             },
         };
-        let session = DocSession::from_update_v1(bytes, DocOptions::default(), config)?;
+        Ok(DocSession::from_update_v1(
+            bytes,
+            DocOptions::default(),
+            config,
+        )?)
+    }
+
+    fn open(bytes: &[u8]) -> Result<Self, Error> {
+        let session = Self::session(bytes)?;
         let text = session.read_text_string(&TARGET)?;
         Ok(Self { session, text })
     }
@@ -97,11 +107,39 @@ impl Note {
     /// Commit a whole-editor change as one undoable transaction. Only the
     /// operations from this transaction are returned for transmission.
     pub fn edit(&mut self, new_text: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.edit_limited(new_text, usize::MAX)
+    }
+
+    /// Like [`Note::edit`], with an inclusive limit on the binary V1 update.
+    /// [`Error::UpdateTooLarge`] leaves the document and undo stack untouched.
+    pub fn edit_limited(
+        &mut self,
+        new_text: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, Error> {
         if new_text == self.text {
             return Ok(None);
         }
+        // V1 includes inserted UTF-8 verbatim. Avoid copying a huge paste.
+        if new_text.len().saturating_sub(self.text.len()) > max_bytes {
+            return Err(Error::UpdateTooLarge { max_bytes });
+        }
         let ops = diff::delta(&self.text, new_text);
+        if diff::update_size_bound(&ops) > max_bytes {
+            // Only borderline or heavily fragmented edits need a trial commit.
+            // Set the ID *after* loading so y-octo won't rotate it on collision.
+            // Reuse this exact delta, since the diff has a time budget.
+            let mut trial = Self::session(&self.snapshot()?)?;
+            trial.set_client(self.session.client());
+            if trial
+                .text_apply_delta(&TARGET, &ops)?
+                .is_some_and(|c| c.update.len() > max_bytes)
+            {
+                return Err(Error::UpdateTooLarge { max_bytes });
+            }
+        }
         let commit = self.session.text_apply_delta(&TARGET, &ops)?;
+        debug_assert!(commit.as_ref().is_none_or(|c| c.update.len() <= max_bytes));
         new_text.clone_into(&mut self.text);
         Ok(commit.map(|c| c.update))
     }
@@ -202,4 +240,36 @@ fn has_only_note_content(doc: &Doc, text_len: u64) -> bool {
         .map(|range| u128::from(range.end - range.start))
         .sum();
     clocks.get(&0) == 2 && total.checked_sub(deleted) == Some(2 + u128::from(text_len))
+}
+
+#[test]
+fn limited_edit_accepts_the_exact_wire_limit_and_rejects_one_more_byte() -> Result<(), Error> {
+    const LIMIT: usize = 256 * 1024;
+    let mut note = Note::new();
+    let base = "Начало 🚲\n".repeat(30);
+    note.edit(&base)?;
+    let before = note.snapshot()?;
+
+    // Measure the variable-length V1 headers with an unrestricted edit at
+    // the same client clock. Shortening the ASCII tail keeps their width.
+    let mut reference = Note::from_snapshot(&before)?;
+    reference.session.set_client(note.session.client());
+    let mut text = format!("{base}{}", "line\n".repeat(LIMIT / 5));
+    let excess = reference.edit(&text)?.unwrap().len() - LIMIT;
+    text.truncate(text.len() - excess);
+
+    assert!(matches!(
+        note.edit_limited(&format!("{text}!"), LIMIT),
+        Err(Error::UpdateTooLarge { max_bytes: LIMIT })
+    ));
+    assert_eq!(note.snapshot()?, before);
+    assert_eq!(note.text(), base);
+    let update = note.edit_limited(&text, LIMIT)?.unwrap();
+    assert_eq!(update.len(), LIMIT);
+    let stored = merge_snapshot(&before, &update)?;
+    assert_eq!(Note::from_snapshot(&stored)?.text(), text);
+    let stored = merge_snapshot(&stored, &note.undo()?.unwrap())?;
+    assert_eq!(Note::from_snapshot(&stored)?.text(), base);
+    assert_eq!(note.text(), base);
+    Ok(())
 }
