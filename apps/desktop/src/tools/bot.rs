@@ -5,11 +5,26 @@ use nerveboard_nervbot::{DISCLOSURE, NervBot, Proposal};
 use super::*;
 
 const MAX_PROMPT: usize = 2000;
+const SETTINGS: [(&str, &str); 3] = [
+    (
+        "NERVBOT_BASE_URL",
+        "Базовый адрес API без /chat/completions",
+    ),
+    ("NERVBOT_MODEL", "Идентификатор модели с поддержкой tools"),
+    ("NERVBOT_API_KEY", "Личный API-ключ провайдера"),
+];
 
 pub(super) struct Assistant {
-    config: Option<anyhow::Result<NervBot>>,
+    connection: Connection,
     prompt: Entity<TextareaState>,
     response: Response,
+}
+
+enum Connection {
+    Checking,
+    Disconnected { expanded: bool },
+    Invalid(SharedString),
+    Ready(NervBot),
 }
 
 enum Response {
@@ -49,16 +64,22 @@ impl Assistant {
             },
         )
         .detach();
-        Tools::receive(
-            runtime.spawn_blocking(NervBot::from_env),
-            window,
-            cx,
-            |this, result, _, _| {
-                this.assistant.config = Some(result);
-            },
-        );
+        let task = runtime.spawn_blocking(|| {
+            // Partial settings still need the specific error from NervBot.
+            let configured = SETTINGS
+                .iter()
+                .any(|(name, _)| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+            configured.then(NervBot::from_env).transpose()
+        });
+        Tools::receive(task, window, cx, |this, result, _, _| {
+            this.assistant.connection = match result {
+                Ok(None) => Connection::Disconnected { expanded: false },
+                Ok(Some(bot)) => Connection::Ready(bot),
+                Err(error) => Connection::Invalid(error_text(&error)),
+            };
+        });
         Self {
-            config: None,
+            connection: Connection::Checking,
             prompt,
             response: Response::Idle,
         }
@@ -85,7 +106,7 @@ impl Assistant {
 
 impl Tools {
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Ok(bot)) = &self.assistant.config else {
+        let Connection::Ready(bot) = &self.assistant.connection else {
             return;
         };
         if self.tab != Tab::NervBot || self.assistant.busy() {
@@ -149,6 +170,11 @@ impl Tools {
     }
 
     pub(super) fn bot_panel(&self, cx: &Context<Self>) -> Div {
+        match &self.assistant.connection {
+            Connection::Checking => return v_flex().items_center().child(Spinner::new().small()),
+            Connection::Disconnected { expanded } => return Self::disconnected(*expanded, cx),
+            Connection::Ready(_) | Connection::Invalid(_) => {}
+        }
         let mut panel = v_flex().gap_4().child(
             v_flex()
                 .gap_1()
@@ -162,10 +188,19 @@ impl Tools {
                 )
                 .child(note(DISCLOSURE, cx)),
         );
-        match &self.assistant.config {
-            None => return panel.child(Spinner::new().small()),
-            Some(Err(error)) => return panel.child(setup(error, cx)),
-            Some(Ok(_)) => {}
+        if let Connection::Invalid(message) = &self.assistant.connection {
+            return panel.child(
+                v_flex()
+                    .gap_2()
+                    .pt_3()
+                    .child(heading("Подключение NervBot"))
+                    .child(message.clone())
+                    .child(note(
+                        "Задайте переменные окружения и перезапустите Nervboard.",
+                        cx,
+                    ))
+                    .child(settings(cx)),
+            );
         }
         let count = self
             .assistant
@@ -233,6 +268,52 @@ impl Tools {
         }
     }
 
+    fn disconnected(expanded: bool, cx: &Context<Self>) -> Div {
+        let (label, icon) = if expanded {
+            ("Скрыть инструкцию", IconName::ChevronUp)
+        } else {
+            ("Как подключить", IconName::ChevronDown)
+        };
+        let toggle = Button::new("nervbot-connect-help")
+            .primary()
+            .icon(Icon::new(icon))
+            .label(label)
+            .aria_expanded(expanded)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Connection::Disconnected { expanded } = &mut this.assistant.connection {
+                    *expanded = !*expanded;
+                    cx.notify();
+                }
+            }));
+        v_flex()
+            .items_center()
+            .gap_3()
+            .child(Icon::new(IconName::Bot).mt_8().size(px(38.)).text_color(cx.theme().primary))
+            .child(heading("NervBot не подключён").text_size(px(22.)))
+            .child(
+                div()
+                    .max_w(px(416.))
+                    .text_center()
+                    .line_height(px(21.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Чтобы задавать вопросы о задачах, подключите провайдера модели со своим API-ключом."),
+            )
+            .child(toggle)
+            .when(expanded, |panel| {
+                panel.child(
+                    v_flex()
+                        .mt_3()
+                        .w_full()
+                        .max_w(px(590.))
+                        .gap_2()
+                        .child("1. Создайте API-ключ у провайдера с поддержкой OpenAI Chat Completions.")
+                        .child("2. В терминале задайте три переменные окружения.")
+                        .child(settings(cx))
+                        .child("3. Закройте Nervboard и запустите его из того же терминала."),
+                )
+            })
+    }
+
     fn confirmation(&self, change: &Change, cx: &Context<Self>) -> Div {
         let block = h_flex()
             .gap_3()
@@ -277,25 +358,10 @@ impl Tools {
     }
 }
 
-fn setup(error: &anyhow::Error, cx: &App) -> Div {
-    let settings = [
-        (
-            "NERVBOT_BASE_URL",
-            "Базовый адрес API, совместимого с OpenAI",
-        ),
-        ("NERVBOT_MODEL", "Идентификатор модели"),
-        ("NERVBOT_API_KEY", "Ключ провайдера"),
-    ];
+fn settings(cx: &App) -> Div {
     v_flex()
         .gap_2()
-        .pt_3()
-        .child(heading("Подключение NervBot"))
-        .child(error_text(error))
-        .child(note(
-            "Задайте переменные окружения и перезапустите Nervboard.",
-            cx,
-        ))
-        .children(settings.into_iter().map(|(name, description)| {
+        .children(SETTINGS.into_iter().map(|(name, description)| {
             h_flex()
                 .gap_2()
                 .pt_2()
@@ -311,6 +377,7 @@ fn setup(error: &anyhow::Error, cx: &App) -> Div {
                 .child(
                     Clipboard::new(name)
                         .value(name)
+                        .accessibility_label(format!("Скопировать {name}"))
                         .tooltip("Скопировать имя переменной"),
                 )
                 .child(note(description, cx).ml_2().flex_1())
