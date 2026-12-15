@@ -1,0 +1,21 @@
+package nerveboard:mods@0.1.0;
+
+interface report {
+    enum status { backlog, todo, in-progress, done }
+
+    record issue {
+        key: string,
+        title: string,
+        status: status,
+        start-date: option<string>,
+        due-date: option<string>,
+    }
+
+    /// One space, in caller order. Settings are sorted by key.
+    /// Both success and failure are plain UTF-8 text.
+    run: func(issues: list<issue>, config: list<tuple<string, string>>) -> result<string, string>;
+}
+
+world extension {
+    export report;
+}

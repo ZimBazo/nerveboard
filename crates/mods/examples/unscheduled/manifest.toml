@@ -1,0 +1,10 @@
+enabled = true
+api_version = "0.1.0"
+name = "Задачи без срока"
+description = "Показать открытые задачи без срока и дату начала, если она задана."
+component = "report.wat"
+permissions = ["issues.read"]
+settings = ["headline"]
+
+[config]
+headline = "Открытые задачи без срока"
