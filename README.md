@@ -164,4 +164,4 @@ python3 scripts/native-server-switch.py
 
 ## Документация
 
-[Права, HTTP API и WebSocket](crates/core/README.md) · [Выбор стека](docs/stack.md). Эксперименты с [совместным редактированием](docs/research/collab/README.md) и [другими платформами](docs/research/platforms/README.md) описывают отдельные прототипы редактора.
+[Дорожная карта MVP](docs/roadmap.md) · [Приёмка на двух Mac](docs/acceptance-macos.md) · [Работа с репозиторием](AGENTS.md) · [Права, HTTP API и WebSocket](crates/core/README.md) · [Выбор стека](docs/stack.md). Эксперименты с [совместным редактированием](docs/research/collab/README.md) и [другими платформами](docs/research/platforms/README.md) описывают отдельные прототипы редактора.
