@@ -1,0 +1,177 @@
+//! A single collaborative note. Keep `LiveNote` on the editor's thread.
+//!
+//! Poll [`LiveNote::version`] and read [`LiveNote::state`] on change. Render
+//! the resulting text before submitting the next edit. A local change is
+//! visible immediately, including while the socket is reconnecting.
+
+use std::cell::RefCell;
+
+use anyhow::{Result, ensure};
+use nerveboard_client::Client;
+use nerveboard_core::ClientMessage;
+use nerveboard_sync::Note;
+use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
+use uuid::Uuid;
+
+mod transport;
+use transport::Event;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveState {
+    pub text: String,
+    /// Highest server revision observed, excluding unconfirmed local changes.
+    pub revision: i64,
+    /// Local changes still awaiting acknowledgement.
+    pub pending: usize,
+    pub connected: bool,
+    /// Editing is possible once the initial snapshot has arrived, even offline.
+    pub ready: bool,
+    pub error: Option<String>,
+    /// Local change counter, independent of the server revision.
+    pub version: u64,
+}
+
+pub struct LiveNote {
+    editor: RefCell<Editor>,
+    outgoing: mpsc::UnboundedSender<ClientMessage>,
+    task: JoinHandle<()>,
+}
+
+struct Editor {
+    note: Note,
+    state: LiveState,
+    incoming: mpsc::Receiver<Event>,
+}
+
+impl LiveNote {
+    /// Start connecting immediately. Poll `state()` until the first snapshot arrives.
+    pub fn open(client: Client, page_id: Uuid, runtime: &Handle) -> Self {
+        let (outgoing, changes) = mpsc::unbounded_channel();
+        let (events, incoming) = mpsc::channel(256);
+        let task = runtime.spawn(transport::run(client, page_id, changes, events));
+        Self {
+            editor: RefCell::new(Editor {
+                note: Note::new(),
+                state: LiveState::default(),
+                incoming,
+            }),
+            outgoing,
+            task,
+        }
+    }
+
+    /// Edit relative to the last text displayed by the UI.
+    pub fn edit(&self, text: String) -> Result<()> {
+        self.change(Some(text))
+    }
+
+    /// Undo a local change and send its inverse as another change.
+    pub fn undo(&self) -> Result<()> {
+        self.change(None)
+    }
+
+    fn change(&self, text: Option<String>) -> Result<()> {
+        let mut editor = self.editor.borrow_mut();
+        ensure!(
+            editor.state.ready && !self.outgoing.is_closed(),
+            "Note is not ready for editing"
+        );
+        // Never consume unseen network edits here. A full-text edit must be
+        // diffed against the replica the user saw, then merged with peers.
+        let update = match &text {
+            Some(text) => editor.note.edit(text)?,
+            None => editor.note.undo()?,
+        };
+        if let Some(update) = update {
+            editor.state.text = text.unwrap_or_else(|| editor.note.text());
+            editor.state.pending += 1;
+            editor.state.version += 1;
+            self.outgoing.send(ClientMessage::Push {
+                change_id: Uuid::now_v7(),
+                update,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Read the current version without copying the text on every UI tick.
+    pub fn version(&self) -> u64 {
+        let editor = self.editor.borrow();
+        editor.state.version + editor.incoming.len() as u64
+    }
+
+    /// Merge pending events and return a consistent snapshot for the UI.
+    pub fn state(&self) -> LiveState {
+        let mut editor = self.editor.borrow_mut();
+        let mut changed = false;
+        // Limit this tick to events already queued and materialize text once.
+        for _ in 0..editor.incoming.len() {
+            let Ok(event) = editor.incoming.try_recv() else {
+                break;
+            };
+            editor.state.version += 1;
+            match editor.receive(event) {
+                Ok(text_changed) => changed |= text_changed,
+                Err(error) => {
+                    self.task.abort();
+                    editor.incoming.close();
+                    while editor.incoming.try_recv().is_ok() {
+                        editor.state.version += 1;
+                    }
+                    editor.stop(error.to_string());
+                    break;
+                }
+            }
+        }
+        if changed {
+            editor.state.text = editor.note.text();
+        }
+        editor.state.clone()
+    }
+}
+
+impl Editor {
+    fn receive(&mut self, event: Event) -> Result<bool> {
+        match event {
+            Event::Snapshot(snapshot) => {
+                // Replacing an existing replica would discard offline edits
+                // and local undo history. Yjs state updates are idempotent.
+                if !snapshot.update.is_empty() {
+                    self.note.apply(&snapshot.update)?;
+                }
+                self.state.revision = self.state.revision.max(snapshot.page.revision);
+                self.state.connected = true;
+                self.state.ready = true;
+                self.state.error = None;
+                return Ok(true);
+            }
+            Event::Remote { revision, update } => {
+                self.note.apply(&update)?;
+                self.state.revision = self.state.revision.max(revision);
+                return Ok(true);
+            }
+            Event::Confirmed(revision) => {
+                self.state.pending -= 1;
+                self.state.revision = self.state.revision.max(revision);
+            }
+            Event::Offline(error) => {
+                self.state.connected = false;
+                self.state.error = Some(error);
+            }
+            Event::Stopped(error) => self.stop(error),
+        }
+        Ok(false)
+    }
+
+    fn stop(&mut self, error: String) {
+        self.state.connected = false;
+        self.state.ready = false;
+        self.state.error = Some(error);
+    }
+}
+
+impl Drop for LiveNote {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
