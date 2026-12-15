@@ -5312,6 +5312,7 @@ dependencies = [
  "nerveboard-core",
  "nerveboard-links",
  "nerveboard-live",
+ "nerveboard-outbox",
  "nerveboard-server",
  "nerveboard-sync",
  "nerveboard-whiteboard",
