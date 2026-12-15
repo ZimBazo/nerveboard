@@ -26,6 +26,15 @@ impl Role {
         matches!(self, Self::Owner | Self::Admin)
     }
 
+    /// Check both the existing and requested roles when changing a membership.
+    pub const fn can_manage_role(self, role: Self) -> bool {
+        match role {
+            Self::Owner => false,
+            Self::Admin => matches!(self, Self::Owner),
+            Self::Member | Self::Viewer => self.can_manage(),
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Owner => "owner",
@@ -73,6 +82,11 @@ pub struct CreateNamed {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AddMember {
     pub email: String,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChangeRole {
     pub role: Role,
 }
 

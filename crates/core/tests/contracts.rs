@@ -1,8 +1,8 @@
 use std::fmt::Debug;
 
 use nerveboard_core::{
-    ApiError, ClientMessage, IssueStatus, LoginRequest, Page, RegisterRequest, Role, ServerMessage,
-    Session, Snapshot, UpdateIssue, User,
+    ApiError, ChangeRole, ClientMessage, IssueStatus, LoginRequest, Page, RegisterRequest, Role,
+    ServerMessage, Session, Snapshot, UpdateIssue, User,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -26,8 +26,27 @@ fn role_names_and_permissions_agree_across_interfaces() {
         assert_eq!(role.as_str(), name);
         assert_eq!(name.parse::<Role>().unwrap(), role);
         assert_wire(role, json!(name));
+        assert_wire(ChangeRole { role }, json!({"role": name}));
     }
     assert!("Admin".parse::<Role>().is_err());
+}
+
+#[test]
+fn member_management_excludes_peers_and_owners() {
+    use Role::*;
+
+    for (actor, expected) in [
+        (Owner, vec![Admin, Member, Viewer]),
+        (Admin, vec![Member, Viewer]),
+        (Member, vec![]),
+        (Viewer, vec![]),
+    ] {
+        let allowed: Vec<_> = [Owner, Admin, Member, Viewer]
+            .into_iter()
+            .filter(|&role| actor.can_manage_role(role))
+            .collect();
+        assert_eq!(allowed, expected);
+    }
 }
 
 #[test]
