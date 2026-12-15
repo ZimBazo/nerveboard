@@ -107,6 +107,33 @@ fn clearing_text_does_not_delete_a_concurrent_insertion() -> Result<(), Error> {
 }
 
 #[test]
+fn undoing_a_clear_after_snapshot_merge_preserves_a_concurrent_emoji() -> Result<(), Error> {
+    let base = merge_snapshot(&[], &Note::new().edit("А🚲Б")?.unwrap())?;
+    let mut a = Note::from_snapshot(&base)?;
+    let mut b = Note::from_snapshot(&base)?;
+    let clear = a.edit("")?.unwrap();
+    let insert = b.edit("А🚲🚀Б")?.unwrap();
+    let stored = merge_snapshot(&merge_snapshot(&base, &clear)?, &insert)?;
+    let mut restored = Note::from_snapshot(&stored)?;
+    a.apply(&stored)?;
+    b.apply(&clear)?;
+    for peer in [&a, &b, &restored] {
+        assert_eq!(peer.text(), "🚀");
+    }
+
+    let undo_clear = a.undo()?.unwrap();
+    b.apply(&undo_clear)?;
+    restored.apply(&undo_clear)?;
+    let stored = merge_snapshot(&stored, &undo_clear)?;
+    for peer in [&a, &b, &restored, &Note::from_snapshot(&stored)?] {
+        assert_eq!(peer.text(), "А🚲🚀Б");
+    }
+    let stored = merge_snapshot(&stored, &b.undo()?.unwrap())?;
+    assert_eq!(Note::from_snapshot(&stored)?.text(), "А🚲Б");
+    Ok(())
+}
+
+#[test]
 fn replacements_use_utf16_and_one_undo_step_per_call() -> Result<(), Error> {
     let mut a = Note::new();
     let mut b = Note::new();
