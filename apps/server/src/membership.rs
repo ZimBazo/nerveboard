@@ -2,7 +2,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::patch,
+    routing::{patch, post},
 };
 use nerveboard_core::{ChangeRole, Member, Role, User};
 use sqlx::PgConnection;
@@ -26,6 +26,13 @@ pub fn routes() -> Router<AppState> {
             "/spaces/{id}/members/{user_id}",
             patch(change).delete(remove).layer(Extension(Scope::Space)),
         )
+        .route("/spaces/{id}/members/{user_id}/transfer", post(transfer))
+}
+
+enum Action {
+    Change(Role),
+    Remove,
+    Transfer,
 }
 
 async fn authorize(
@@ -34,7 +41,7 @@ async fn authorize(
     id: Uuid,
     actor_id: Uuid,
     user_id: Uuid,
-    requested: Option<Role>,
+    action: Action,
 ) -> Result<(), AppError> {
     if actor_id == user_id {
         return Err(AppError::forbidden());
@@ -65,7 +72,12 @@ async fn authorize(
         return Err(AppError::forbidden());
     };
     let actor = parse_role(role)?;
-    if !actor.can_manage() || requested.is_some_and(|role| !actor.can_manage_role(role)) {
+    let permitted = match action {
+        Action::Change(role) => actor.can_manage_role(role),
+        Action::Remove => actor.can_manage(),
+        Action::Transfer => matches!(scope, Scope::Space) && actor == Role::Owner,
+    };
+    if !permitted {
         return Err(AppError::forbidden());
     }
     let (_, role, read_only) = grants
@@ -73,15 +85,21 @@ async fn authorize(
         .find(|row| row.0 == user_id)
         .ok_or(sqlx::Error::RowNotFound)?;
     let current = parse_role(role)?;
-    if !actor.can_manage_role(current) || (*read_only && requested.is_some_and(Role::can_write)) {
+    let eligible = match action {
+        Action::Change(role) => !*read_only || !role.can_write(),
+        Action::Remove => true,
+        Action::Transfer => !*read_only && current.can_write(),
+    };
+    if !actor.can_manage_role(current) || !eligible {
         return Err(AppError::forbidden());
     }
 
-    // Creating a space takes a shared lock on the creator's workspace grant.
-    // The exclusive lock above keeps the ownership check valid until commit.
+    // Both creation and transfer hold a shared lock on the new owner's
+    // workspace grant. The exclusive lock above protects this check until commit.
     let demotion_or_removal = matches!(
-        (current, requested),
-        (_, None | Some(Role::Viewer)) | (Role::Admin, Some(Role::Member))
+        (current, action),
+        (_, Action::Remove | Action::Change(Role::Viewer))
+            | (Role::Admin, Action::Change(Role::Member))
     );
     if matches!(scope, Scope::Workspace) && demotion_or_removal {
         let owns_space: bool = sqlx::query_scalar(
@@ -111,7 +129,61 @@ async fn change(
     Json(ChangeRole { role }): Json<ChangeRole>,
 ) -> Result<Json<Member>, AppError> {
     let mut tx = state.pool.begin().await?;
-    authorize(&mut tx, scope, id, actor.id, user_id, Some(role)).await?;
+    authorize(&mut tx, scope, id, actor.id, user_id, Action::Change(role)).await?;
+    let member = set_role(&mut tx, scope, id, user_id, role).await?;
+    if matches!(scope, Scope::Workspace) && role == Role::Viewer {
+        // Persist the cap so a later promotion cannot restore old grants.
+        sqlx::query(
+            "UPDATE space_members SET role = 'viewer'
+             WHERE workspace_id = $1 AND user_id = $2 AND role IN ('admin', 'member')",
+        )
+        .bind(id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(member))
+}
+
+async fn transfer(
+    State(state): State<AppState>,
+    CurrentUser(actor): CurrentUser,
+    Path((id, user_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Member>, AppError> {
+    let mut tx = state.pool.begin().await?;
+    authorize(
+        &mut tx,
+        Scope::Space,
+        id,
+        actor.id,
+        user_id,
+        Action::Transfer,
+    )
+    .await?;
+
+    // The partial unique index space_owner is checked immediately, so release
+    // the old owner's slot first. Both changes become visible at the same commit.
+    sqlx::query(
+        "UPDATE space_members SET role = 'admin'
+         WHERE space_id = $1 AND user_id = $2 AND role = 'owner' RETURNING user_id",
+    )
+    .bind(id)
+    .bind(actor.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let owner = set_role(&mut tx, Scope::Space, id, user_id, Role::Owner).await?;
+    tx.commit().await?;
+    Ok(Json(owner))
+}
+
+async fn set_role(
+    conn: &mut PgConnection,
+    scope: Scope,
+    id: Uuid,
+    user_id: Uuid,
+    role: Role,
+) -> Result<Member, AppError> {
     let sql = match scope {
         Scope::Workspace => {
             "UPDATE workspace_members m SET role = $3 FROM users u
@@ -128,28 +200,16 @@ async fn change(
         .bind(id)
         .bind(user_id)
         .bind(role.as_str())
-        .fetch_one(&mut *tx)
+        .fetch_one(conn)
         .await?;
-    if matches!(scope, Scope::Workspace) && role == Role::Viewer {
-        // Persist the cap so a later promotion cannot restore old grants.
-        sqlx::query(
-            "UPDATE space_members SET role = 'viewer'
-             WHERE workspace_id = $1 AND user_id = $2 AND role IN ('admin', 'member')",
-        )
-        .bind(id)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(Json(Member {
+    Ok(Member {
         user: User {
             id: user_id,
             email,
             display_name,
         },
         role,
-    }))
+    })
 }
 
 async fn remove(
@@ -159,7 +219,7 @@ async fn remove(
     Path((id, user_id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, AppError> {
     let mut tx = state.pool.begin().await?;
-    authorize(&mut tx, scope, id, actor.id, user_id, None).await?;
+    authorize(&mut tx, scope, id, actor.id, user_id, Action::Remove).await?;
     // The composite foreign key cascades only within this workspace.
     let sql = match scope {
         Scope::Workspace => {
