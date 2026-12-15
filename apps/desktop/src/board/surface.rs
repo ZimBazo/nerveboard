@@ -208,7 +208,7 @@ impl Board {
             SyncState::Loading if empty => Some("Загружаем доску…"),
             SyncState::LoadFailed(_) if empty => Some("Не удалось загрузить доску"),
             SyncState::Ready if empty && self.can_edit() => {
-                Some("Нарисуйте что-нибудь или добавьте задачу")
+                Some("Нарисуйте что-нибудь или добавьте карточку задачи")
             }
             SyncState::Ready if empty => Some("На доске пока нет объектов"),
             _ => None,

@@ -244,7 +244,8 @@ impl Board {
             .ghost()
             .when(selected, |button| button.primary())
             .icon(Glyph::ListTodo)
-            .label("Задача")
+            .label("Добавить карточку")
+            .tooltip("Выберите существующую задачу и нажмите на доску")
             .dropdown_caret(true)
             .disabled(!self.can_edit())
             .dropdown_menu(move |mut menu, _, cx| {
