@@ -1,0 +1,23 @@
+# Deny by default, including .env files, tokens, docs/research and build outputs.
+**
+!Cargo.toml
+!Cargo.lock
+
+# Cargo discovers targets for the whole workspace, including the test-only crate.
+!apps/*/Cargo.toml
+!apps/*/src/main.rs
+!apps/*/src/lib.rs
+!crates/*/Cargo.toml
+!crates/*/src/lib.rs
+!crates/*/src/main.rs
+!crates/e2e/tests/*/main.rs
+
+# Only the server and its local dependencies need their full sources.
+!apps/server/build.rs
+!apps/server/src/**/*.rs
+!apps/server/migrations/*.sql
+!crates/core/src/**/*.rs
+!crates/sync/src/**/*.rs
+!crates/whiteboard/src/**/*.rs
+**/target
+**/.*
