@@ -2,6 +2,7 @@ mod auth;
 mod board;
 mod issues;
 mod members;
+mod membership;
 mod realtime;
 mod resources;
 
@@ -57,6 +58,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .merge(auth::routes())
         .merge(members::routes())
+        .merge(membership::routes())
         .merge(resources::routes())
         .layer(DefaultBodyLimit::max(16 * 1024))
         .merge(realtime::routes())

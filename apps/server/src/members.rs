@@ -109,14 +109,6 @@ async fn list(
         .map(Json)
 }
 
-fn may_grant(actor: Role, grant: Role) -> bool {
-    match grant {
-        Role::Owner => false,
-        Role::Admin => actor == Role::Owner,
-        Role::Member | Role::Viewer => actor.can_manage(),
-    }
-}
-
 async fn add(
     State(state): State<AppState>,
     CurrentUser(actor): CurrentUser,
@@ -126,7 +118,7 @@ async fn add(
 ) -> Result<(StatusCode, Json<Member>), AppError> {
     let mut tx = state.pool.begin().await?;
     let role = scope.role(&mut tx, actor.id, id).await?;
-    if !may_grant(role, input.role) {
+    if !role.can_manage_role(input.role) {
         return Err(AppError::forbidden());
     }
     let email = normalize_email(&input.email)?;
@@ -193,22 +185,4 @@ async fn add(
             role: input.role,
         }),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_managers_can_add_lower_roles() {
-        for target in [Role::Owner, Role::Admin, Role::Member, Role::Viewer] {
-            assert!(!may_grant(Role::Viewer, target));
-            assert!(!may_grant(Role::Member, target));
-            assert_eq!(
-                may_grant(Role::Admin, target),
-                matches!(target, Role::Member | Role::Viewer)
-            );
-            assert_eq!(may_grant(Role::Owner, target), target != Role::Owner);
-        }
-    }
 }
