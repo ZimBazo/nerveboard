@@ -21,6 +21,21 @@ pub enum Section {
 }
 
 impl Desktop {
+    fn cancel_task_link(&self, cx: &mut Context<Self>) {
+        if self.section == Section::Tasks
+            && let Some(tasks) = &self.tasks
+        {
+            tasks.update(cx, tasks::Tasks::cancel_link);
+        }
+    }
+
+    fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section != Section::Tasks {
+            self.cancel_task_link(cx);
+        }
+        self.section = section;
+    }
+
     pub fn reload(
         &mut self,
         workspace_id: Option<Uuid>,
@@ -34,6 +49,9 @@ impl Desktop {
         let Some(client) = self.client.clone() else {
             return;
         };
+        if self.space.as_ref().map(|space| space.id) != space_id {
+            self.cancel_task_link(cx);
+        }
         self.request(
             window,
             cx,
@@ -81,15 +99,14 @@ impl Desktop {
     ) {
         // Workspace navigation can also change scope when neither workspace has spaces.
         self.people = None;
-        if self.section == Section::People {
-            self.section = Section::Notes;
+        if self.section == Section::People || self.space != space {
+            self.set_section(Section::Notes, cx);
         }
         if self.space != space {
             self.editor = None;
             self.tasks = None;
             self.board = None;
             self.tools = None;
-            self.section = Section::Notes;
         }
         self.space = space;
         self.pages = pages;
@@ -114,9 +131,9 @@ impl Desktop {
         if let Some(editor) = &self.editor
             && editor.read(cx).page.id == page.id
         {
-            self.section = Section::Notes;
             editor.update(cx, Editor::refresh_links);
             window.focus(&editor.focus_handle(cx), cx);
+            self.set_section(Section::Notes, cx);
             cx.notify();
             return;
         }
@@ -153,15 +170,17 @@ impl Desktop {
             &editor,
             window,
             |app, editor, event: &crate::notes::OpenIssue, window, cx| {
-                if app.editor.as_ref() == Some(editor) && app.section == Section::Notes {
-                    let _id = event.0;
-                    app.switch(Section::Tasks, window, cx);
+                if app.editor.as_ref() == Some(editor)
+                    && app.section == Section::Notes
+                    && app.space.as_ref().map(|s| s.id) == Some(editor.read(cx).page.space_id)
+                {
+                    app.switch(Section::Tasks, Some(event.0), window, cx);
                 }
             },
         )
         .detach();
         self.error = None;
-        self.section = Section::Notes;
+        self.set_section(Section::Notes, cx);
         window.focus(&editor.focus_handle(cx), cx);
         self.editor = Some(editor);
         cx.notify();
@@ -193,7 +212,7 @@ impl Desktop {
                 .detach();
             self.people = Some(people);
         }
-        self.section = Section::People;
+        self.set_section(Section::People, cx);
         self.error = None;
         cx.notify();
     }
@@ -227,7 +246,13 @@ impl Desktop {
         cx.notify();
     }
 
-    fn switch(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch(
+        &mut self,
+        section: Section,
+        linked_issue: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy || section == self.section || !self.can_leave(cx) {
             return;
         }
@@ -236,10 +261,15 @@ impl Desktop {
         };
         let runtime = &self.runtime;
         match section {
-            Section::Tasks if self.tasks.is_none() => {
-                self.tasks = Some(cx.new(|cx| {
-                    tasks::Tasks::new(client.clone(), space.clone(), runtime.clone(), window, cx)
-                }));
+            Section::Tasks => {
+                let tasks = self.tasks.get_or_insert_with(|| {
+                    cx.new(|_| tasks::Tasks::new(client.clone(), space, runtime.clone()))
+                });
+                if let Err(message) =
+                    tasks.update(cx, |tasks, cx| tasks.show(linked_issue, window, cx))
+                {
+                    return self.fail(message, cx);
+                }
             }
             Section::Board if self.board.is_none() => {
                 self.board = Some(cx.new(|cx| {
@@ -259,7 +289,7 @@ impl Desktop {
             }
             _ => {}
         }
-        self.section = section;
+        self.set_section(section, cx);
         self.error = None;
         cx.notify();
     }
@@ -562,9 +592,9 @@ impl Desktop {
                         .when(active, |s| s.bg(rgb(TINT)).text_color(rgb(ACCENT)))
                         .child(icon(glyph, 16.))
                         .child(label)
-                        .on_click(
-                            cx.listener(move |app, _, window, cx| app.switch(section, window, cx)),
-                        )
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.switch(section, None, window, cx)
+                        }))
                 },
             )))
             .when(space.role.can_manage(), |this| {

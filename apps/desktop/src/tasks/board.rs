@@ -54,7 +54,7 @@ impl Tasks {
                 let label = status_name(&status);
                 let initial = status.to_owned();
                 let target = status.to_owned();
-                let interactive = self.can_write && !self.busy && self.editor.is_none();
+                let interactive = self.can_write && !self.busy() && self.editor.is_none();
                 let header = h_flex()
                     .flex_none()
                     .h(px(40.))
@@ -160,7 +160,7 @@ impl Tasks {
             .role(gpui::Role::Button)
             .aria_label(format!("{} · {}", issue.key, issue.title))
             .focusable()
-            .tab_stop(!self.busy && self.editor.is_none())
+            .tab_stop(!self.busy() && self.editor.is_none())
             .focus_visible(|card| card.border_color(cx.theme().ring))
             .flex_none()
             .min_w_0()
@@ -174,7 +174,7 @@ impl Tasks {
             .hover(move |card| card.border_color(hover))
             .on_click(cx.listener(move |this, _, window, cx| this.open_issue(id, window, cx)))
             .when(
-                self.can_write && !self.busy && self.editor.is_none(),
+                self.can_write && !self.busy() && self.editor.is_none(),
                 |card| {
                     card.on_drag(
                         DraggedIssue {

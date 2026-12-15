@@ -17,6 +17,17 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn has_draft(&self, cx: &App) -> bool {
+        let Some(base) = &self.base else { return true };
+        let title = self.title.read(cx);
+        let fields = self.fields(cx);
+        title.is_composing()
+            || title.value().as_ref() != base.title
+            || fields.status != base.status
+            || fields.start_date != base.start_date
+            || fields.due_date != base.due_date
+    }
+
     fn fields(&self, cx: &App) -> CreateIssue {
         let value = |picker: &Entity<DatePickerState>| {
             picker.read(cx).date().start().map(|date| date.to_string())
@@ -62,7 +73,7 @@ impl Tasks {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_write || self.busy || self.editor.is_some() {
+        if !self.can_write || self.busy() || self.editor.is_some() {
             return;
         }
         let fields = CreateIssue {
@@ -75,10 +86,12 @@ impl Tasks {
     }
 
     pub(super) fn open_issue(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.editor.is_some() {
+        if self.busy() || self.editor.is_some() {
             return;
         }
         let Some(issue) = self.issues.iter().find(|i| i.id == id) else {
+            self.error = Some("Задача по ссылке недоступна в этом пространстве.".into());
+            cx.notify();
             return;
         };
         let fields = CreateIssue {
@@ -110,9 +123,6 @@ impl Tasks {
                 }
             })
             .detach();
-            cx.focus_view(&title, window);
-        } else {
-            window.focus(&focus, cx);
         }
         let mut picker = |value: Option<String>| {
             cx.new(|cx| {
@@ -129,12 +139,21 @@ impl Tasks {
             start: picker(fields.start_date),
             due: picker(fields.due_date),
         });
+        self.focus_editor(window, cx);
         self.error = None;
         cx.notify();
     }
 
+    pub(super) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.editor {
+            Some(editor) if self.can_write && !self.busy() => cx.focus_view(&editor.title, window),
+            Some(editor) => window.focus(&editor.focus, cx),
+            None => window.blur(cx),
+        }
+    }
+
     fn close_editor(&mut self, cx: &mut Context<Self>) {
-        if !self.busy {
+        if !self.busy() {
             self.editor = None;
             self.error = None;
             cx.notify();
@@ -143,7 +162,7 @@ impl Tasks {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        if self.busy || !self.can_write || editor.newer_version(&self.issues).is_some() {
+        if self.busy() || !self.can_write || editor.newer_version(&self.issues).is_some() {
             return;
         }
         let draft = editor.fields(cx);
@@ -206,7 +225,7 @@ impl Tasks {
                     DatePicker::new(picker)
                         .placeholder("Не указано")
                         .cleanable(true)
-                        .disabled(self.busy),
+                        .disabled(self.busy()),
                 )
         };
         v_flex()
@@ -216,7 +235,7 @@ impl Tasks {
                     Input::new(&editor.title)
                         .id("task-title")
                         .aria_label("Название задачи")
-                        .disabled(self.busy),
+                        .disabled(self.busy()),
                 ),
             )
             .child(
@@ -230,7 +249,7 @@ impl Tasks {
                                 .small()
                                 .ghost()
                                 .selected(editor.status == status)
-                                .disabled(self.busy)
+                                .disabled(self.busy())
                                 .child(
                                     h_flex()
                                         .gap_1()
@@ -347,7 +366,7 @@ impl Tasks {
                     .child(
                         Button::new("task-dismiss")
                             .ghost()
-                            .disabled(self.busy)
+                            .disabled(self.busy())
                             .label(if self.can_write {
                                 "Отмена"
                             } else {
@@ -359,8 +378,8 @@ impl Tasks {
                         row.child(
                             Button::new("task-save")
                                 .primary()
-                                .loading(self.busy)
-                                .disabled(self.busy)
+                                .loading(self.busy())
+                                .disabled(self.busy())
                                 .label(if editor.base.is_some() {
                                     "Сохранить"
                                 } else {

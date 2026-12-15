@@ -1,0 +1,239 @@
+use super::*;
+use crate::{Desktop, shell::Section};
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, size};
+use gpui_kit::{base::Root, test::TestWindowExt};
+use nerveboard_core::{Page, Role, User};
+
+fn issue(space_id: Uuid, title: &str) -> Issue {
+    Issue {
+        id: Uuid::now_v7(),
+        space_id,
+        key: "DEV-1".into(),
+        title: title.into(),
+        status: IssueStatus::Todo,
+        start_date: None,
+        due_date: None,
+        version: 1,
+    }
+}
+
+// Keep Tokio parked and deliver each space query explicitly, including late responses.
+fn with_note(
+    cx: &mut TestAppContext,
+    role: Role,
+    test: impl FnOnce(Entity<Desktop>, Issue, &mut VisualTestContext),
+) {
+    cx.update(gpui_kit::init);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let space = Space {
+        id: Uuid::now_v7(),
+        workspace_id: Uuid::now_v7(),
+        name: "Проект".into(),
+        role,
+    };
+    let linked = issue(space.id, "План встречи");
+    let mut desktop = None;
+    let handle = cx.open_window(size(px(1240.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = Desktop::new(runtime.handle().clone(), window, cx);
+            app.user = Some(User {
+                id: Uuid::now_v7(),
+                email: "test@example.org".into(),
+                display_name: "Тест".into(),
+            });
+            app.client = Some(Client::new("http://127.0.0.1:1").unwrap());
+            let page = Page {
+                id: Uuid::now_v7(),
+                space_id: space.id,
+                title: "Заметка".into(),
+                revision: 1,
+            };
+            app.set_space(Some(space), vec![page], window, cx);
+            app
+        });
+        desktop = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let mut cx = VisualTestContext::from_window(handle.into(), cx);
+    test(desktop.unwrap(), linked, &mut cx);
+}
+
+fn follow(app: &Entity<Desktop>, issue: &Issue, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let note = app.read(cx).editor.clone().unwrap();
+        let input = note.update(cx, |editor, cx| {
+            editor.preview_test_link(issue.clone(), window, cx)
+        });
+        window.render_frame(cx);
+        let input = input.read(cx);
+        let token = input.range_to_bounds(&(0..input.value().len())).unwrap();
+        let offset = token.center() - window.find("editor").bounds().origin;
+        window.click_at("editor", offset, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn note_opens_fresh_card_and_keeps_unsaved_edits(cx: &mut TestAppContext) {
+    with_note(cx, Role::Member, |app, linked, cx| {
+        let other = issue(linked.space_id, "Другая задача");
+        follow(&app, &linked, cx);
+        let tasks = cx.update(|window, cx| {
+            let tasks = app.read(cx).tasks.clone().unwrap();
+            tasks.update(cx, |tasks, cx| {
+                tasks.loaded(Ok(vec![other.clone(), linked.clone()]), window, cx)
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("task-title").value(),
+                Some(linked.title.as_str())
+            );
+            assert_eq!(window.find("task-title").focused(), Some(true));
+            window.click("nav-notes", cx);
+            tasks
+        });
+        follow(&app, &linked, cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("task-title").is_none());
+            let fresh = Issue {
+                title: "Новая версия".into(),
+                version: 2,
+                ..linked
+            };
+            tasks.update(cx, |tasks, cx| {
+                tasks.loaded(Ok(vec![fresh, other.clone()]), window, cx)
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("task-title").value(), Some("Новая версия"));
+            assert_eq!(window.find("task-title").focused(), Some(true));
+            window.input("!", cx);
+            window.click("nav-notes", cx);
+        });
+        follow(&app, &other, cx);
+        cx.update(|window, cx| {
+            assert!(app.read(cx).section == Section::Notes);
+            assert!(app.read(cx).error.is_some());
+            window.click("nav-tasks", cx);
+            assert!(window.find("task-title").value().unwrap().contains('!'));
+            assert_eq!(window.find("task-title").focused(), Some(true));
+            window.click("task-dismiss", cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn readonly_token_opens_viewer_and_late_load_does_not_steal_focus(cx: &mut TestAppContext) {
+    with_note(cx, Role::Viewer, |app, linked, cx| {
+        follow(&app, &linked, cx);
+        let tasks = cx.update(|window, cx| {
+            let tasks = app.read(cx).tasks.clone().unwrap();
+            window.click("nav-notes", cx);
+            tasks.update(cx, |tasks, cx| {
+                tasks.loaded(Ok(vec![linked.clone()]), window, cx)
+            });
+            assert!(
+                app.read(cx)
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            assert!(tasks.read(cx).editor.is_none());
+            tasks
+        });
+        follow(&app, &linked, cx);
+        cx.update(|window, cx| {
+            tasks.update(cx, |tasks, cx| {
+                tasks.loaded(Ok(vec![linked.clone()]), window, cx)
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("task-title").is_none());
+            assert!(window.try_find("task-save").is_none());
+            assert_eq!(window.find("task-dismiss").label(), Some("Закрыть"));
+            window.press("escape", cx);
+            assert!(window.try_find("task-dismiss").is_none());
+            window.click("nav-notes", cx);
+        });
+        follow(&app, &linked, cx);
+        cx.update(|window, cx| {
+            tasks.update(cx, |tasks, cx| tasks.loaded(Ok(vec![linked]), window, cx));
+            window.render_frame(cx);
+            window.press("tab", cx);
+            assert_eq!(window.find("task-dismiss").focused(), Some(true));
+            window.click("task-dismiss", cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn failed_or_foreign_link_is_not_replayed_by_refresh(cx: &mut TestAppContext) {
+    with_note(cx, Role::Member, |app, linked, cx| {
+        let foreign = Issue {
+            space_id: Uuid::now_v7(),
+            ..linked.clone()
+        };
+        for (result, reason) in [
+            (Ok(vec![foreign]), "недоступна"),
+            (Err(anyhow::anyhow!("offline")), "подключение"),
+        ] {
+            follow(&app, &linked, cx);
+            cx.update(|window, cx| {
+                let tasks = app.read(cx).tasks.clone().unwrap();
+                tasks.update(cx, |tasks, cx| tasks.loaded(result, window, cx));
+                assert!(tasks.read(cx).issues.is_empty());
+                assert!(tasks.read(cx).editor.is_none());
+                assert!(tasks.read(cx).error.as_deref().unwrap().contains(reason));
+                window.click("tasks-reload", cx);
+                tasks.update(cx, |tasks, cx| {
+                    tasks.loaded(Ok(vec![linked.clone()]), window, cx)
+                });
+                assert!(tasks.read(cx).error.is_none());
+                assert_eq!(tasks.read(cx).issues, std::slice::from_ref(&linked));
+                assert!(tasks.read(cx).editor.is_none());
+                window.click("nav-notes", cx);
+            });
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_space_invalidates_an_outstanding_link(cx: &mut TestAppContext) {
+    with_note(cx, Role::Member, |app, linked, cx| {
+        follow(&app, &linked, cx);
+        cx.update(|window, cx| {
+            let old_tasks = app.read(cx).tasks.clone().unwrap();
+            app.update(cx, |app, cx| {
+                let mut space = app.space.clone().unwrap();
+                space.id = Uuid::now_v7();
+                let mut page = app.pages[0].clone();
+                page.id = Uuid::now_v7();
+                page.space_id = space.id;
+                app.set_space(Some(space), vec![page], window, cx);
+            });
+            let note = app.read(cx).editor.clone().unwrap();
+            old_tasks.update(cx, |tasks, cx| tasks.loaded(Ok(vec![linked]), window, cx));
+            assert!(app.read(cx).tasks.is_none());
+            assert!(old_tasks.read(cx).editor.is_none());
+            assert!(note.focus_handle(cx).is_focused(window));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn changing_space_cancels_a_link_before_navigation_finishes(cx: &mut TestAppContext) {
+    with_note(cx, Role::Member, |app, linked, cx| {
+        follow(&app, &linked, cx);
+        cx.update(|window, cx| {
+            let tasks = app.read(cx).tasks.clone().unwrap();
+            app.update(cx, |app, cx| {
+                let workspace = app.space.as_ref().unwrap().workspace_id;
+                app.reload(Some(workspace), Some(Uuid::now_v7()), window, cx);
+            });
+            tasks.update(cx, |tasks, cx| tasks.loaded(Ok(vec![linked]), window, cx));
+            assert!(tasks.read(cx).editor.is_none());
+        });
+    });
+}

@@ -1,9 +1,11 @@
 mod board;
 mod editor;
 mod roadmap;
+#[cfg(all(test, feature = "native-tests"))]
+mod tests;
 
 use chrono::{Datelike, Local, NaiveDate};
-use gpui::{App, Div, FontWeight, Hsla, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{App, Div, FontWeight, Hsla, ScrollHandle, Task, Window, div, prelude::*, px};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -42,18 +44,26 @@ pub(crate) struct Tasks {
     board_scroll: ScrollHandle,
     issues: Vec<Issue>,
     editor: Option<Editor>,
-    busy: bool,
+    state: State,
     error: Option<String>,
 }
 
+enum State {
+    Unloaded,
+    Loading {
+        _task: Task<()>,
+        linked_issue: Option<Uuid>,
+    },
+    Ready,
+    Saving,
+}
+
 enum Request {
-    Load,
     Create(CreateIssue),
     Update(Uuid, UpdateIssue),
 }
 
 enum Response {
-    Loaded(Vec<Issue>),
     Saved(Issue),
     Conflict(Issue),
 }
@@ -61,7 +71,6 @@ enum Response {
 impl Request {
     async fn execute(self, client: Client, space_id: Uuid) -> anyhow::Result<Response> {
         match self {
-            Self::Load => client.issues(space_id).await.map(Response::Loaded),
             Self::Create(data) => client
                 .create_issue(space_id, &data)
                 .await
@@ -91,14 +100,8 @@ impl Request {
 }
 
 impl Tasks {
-    pub(crate) fn new(
-        client: Client,
-        space: Space,
-        runtime: Handle,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut this = Self {
+    pub(crate) fn new(client: Client, space: &Space, runtime: Handle) -> Self {
+        Self {
             client,
             space_id: space.id,
             can_write: space.role.can_write(),
@@ -107,20 +110,102 @@ impl Tasks {
             board_scroll: ScrollHandle::default(),
             issues: Vec::new(),
             editor: None,
-            busy: false,
+            state: State::Unloaded,
             error: None,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self.state, State::Loading { .. } | State::Saving)
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        linked_issue: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if linked_issue.is_some() {
+            if matches!(self.state, State::Saving) {
+                return Err("Дождитесь сохранения задачи и снова нажмите на ссылку.");
+            }
+            if self.can_write
+                && self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.has_draft(cx))
+            {
+                return Err(
+                    "Сохраните или отмените правки в разделе «Задачи» и снова нажмите на ссылку.",
+                );
+            }
+            self.editor = None;
+            self.issues.clear();
+        }
+        self.focus_editor(window, cx);
+        if linked_issue.is_some() || matches!(self.state, State::Unloaded) {
+            self.load(linked_issue, window, cx);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cancel_link(&mut self, _: &mut Context<Self>) {
+        // The list can still refresh in the background, but the card must not take focus.
+        if let State::Loading { linked_issue, .. } = &mut self.state {
+            *linked_issue = None;
+        }
+    }
+
+    fn load(&mut self, linked_issue: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Saving) || self.editor.is_some() {
+            return;
+        }
+        self.error = None;
+        let client = self.client.clone();
+        let space_id = self.space_id;
+        let job = self
+            .runtime
+            .spawn(async move { client.issues(space_id).await });
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update_in(cx, |this, window, cx| this.loaded(result, window, cx));
+        });
+        // Dropping the previous GPUI task cancels delivery of its older snapshot.
+        self.state = State::Loading {
+            _task: task,
+            linked_issue,
         };
-        this.request(Request::Load, cx);
-        this
+        cx.notify();
+    }
+
+    fn loaded(
+        &mut self,
+        result: anyhow::Result<Vec<Issue>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let State::Loading { linked_issue, .. } = self.state else {
+            return;
+        };
+        self.state = State::Ready;
+        match result {
+            Ok(mut issues) => {
+                issues.retain(|issue| issue.space_id == self.space_id);
+                self.issues = issues;
+                if let Some(id) = linked_issue {
+                    self.open_issue(id, window, cx);
+                }
+            }
+            Err(error) => self.fail("загрузить задачи", error),
+        }
+        cx.notify();
     }
 
     fn request(&mut self, request: Request, cx: &mut Context<Self>) {
-        let loading = matches!(request, Request::Load);
-        // Serialize reads and writes so an old list cannot undo an acknowledged edit.
-        if self.busy || (loading && self.editor.is_some()) || (!loading && !self.can_write) {
+        if self.busy() || !self.can_write {
             return;
         }
-        self.busy = true;
+        self.state = State::Saving;
         self.error = None;
         let job = self
             .runtime
@@ -131,9 +216,8 @@ impl Tasks {
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result);
             let _ = view.update(cx, |this, cx| {
-                this.busy = false;
+                this.state = State::Ready;
                 match result {
-                    Ok(Response::Loaded(issues)) => this.issues = issues,
                     Ok(Response::Saved(issue)) => {
                         this.upsert(issue);
                         this.editor = None;
@@ -147,28 +231,24 @@ impl Tasks {
                         }
                         this.upsert(issue);
                     }
-                    Err(error) => {
-                        let action = if loading {
-                            "загрузить задачи"
-                        } else {
-                            "сохранить задачу"
-                        };
-                        let reason = match error.downcast_ref::<ApiError>().map(|e| e.code.as_str())
-                        {
-                            Some("forbidden") => "Недостаточно прав.",
-                            Some("unauthorized") => "Войдите в аккаунт заново.",
-                            Some("not_found") => "Задача или пространство недоступны.",
-                            Some(_) => "Сервер отклонил запрос.",
-                            None => "Проверьте подключение к серверу.",
-                        };
-                        this.error = Some(format!("Не удалось {action}. {reason}"));
-                    }
+                    Err(error) => this.fail("сохранить задачу", error),
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn fail(&mut self, action: &str, error: anyhow::Error) {
+        let reason = match error.downcast_ref::<ApiError>().map(|e| e.code.as_str()) {
+            Some("forbidden") => "Недостаточно прав.",
+            Some("unauthorized") => "Войдите в аккаунт заново.",
+            Some("not_found") => "Задача или пространство недоступны.",
+            Some(_) => "Сервер отклонил запрос.",
+            None => "Проверьте подключение к серверу.",
+        };
+        self.error = Some(format!("Не удалось {action}. {reason}"));
     }
 
     fn upsert(&mut self, issue: Issue) {
@@ -180,7 +260,7 @@ impl Tasks {
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
-        let disabled = self.busy || self.editor.is_some();
+        let disabled = self.busy() || self.editor.is_some();
         h_flex()
             .flex_none()
             .flex_wrap()
@@ -220,10 +300,10 @@ impl Tasks {
                             .ghost()
                             .icon(IconName::RefreshCw)
                             .tooltip("Обновить задачи")
-                            .loading(self.busy && self.editor.is_none())
+                            .loading(self.busy() && self.editor.is_none())
                             .disabled(disabled)
                             .on_click(
-                                cx.listener(|this, _, _, cx| this.request(Request::Load, cx)),
+                                cx.listener(|this, _, window, cx| this.load(None, window, cx)),
                             ),
                     )
                     .when(self.can_write, |row| {
@@ -256,7 +336,7 @@ impl Tasks {
 impl Render for Tasks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let today = Local::now().date_naive();
-        let waiting = self.issues.is_empty() && (self.busy || self.error.is_some());
+        let waiting = self.issues.is_empty() && (self.busy() || self.error.is_some());
         v_flex()
             .relative()
             .size_full()
@@ -283,14 +363,14 @@ impl Render for Tasks {
                                     .ghost()
                                     .small()
                                     .label("Обновить")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.request(Request::Load, cx)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.load(None, window, cx)
                                     })),
                             ),
                     )
                 })
             })
-            .when(waiting && self.busy && self.editor.is_none(), |area| {
+            .when(waiting && self.busy() && self.editor.is_none(), |area| {
                 area.child(
                     h_flex()
                         .flex_1()

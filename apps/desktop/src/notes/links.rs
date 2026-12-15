@@ -49,6 +49,25 @@ fn issue_token(issue: &Issue) -> InlineToken {
 }
 
 impl Editor {
+    #[cfg(all(test, feature = "native-tests"))]
+    pub(crate) fn preview_test_link(
+        &mut self,
+        issue: Issue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<super::TextareaState> {
+        self.state.ready = true;
+        self.state.text = token(issue.id);
+        self.links.visible = vec![issue];
+        self.links.loaded = true;
+        self.input.update(cx, |input, cx| {
+            input.set_value(self.state.text.clone(), window, cx)
+        });
+        self.preview_links(cx);
+        cx.notify();
+        self.input.clone()
+    }
+
     pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
         self.links.picking = false;
         if self.state.text.contains("[[issue:") {
