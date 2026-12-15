@@ -7,4 +7,5 @@ cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo build --locked -p nerveboard-server
 cargo test --locked --workspace --exclude nerveboard-desktop
+cargo test --locked -p nerveboard-server --test space_transfer -- --ignored
 cargo test --locked -p nerveboard-e2e -- --ignored
