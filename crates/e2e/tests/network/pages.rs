@@ -15,7 +15,7 @@ async fn recv(socket: &mut PageSocket) -> Result<ServerMessage> {
         .context("timed out waiting for a page message")?
 }
 
-async fn open(client: &Client, page: Uuid) -> Result<(PageSocket, Snapshot)> {
+pub(super) async fn open(client: &Client, page: Uuid) -> Result<(PageSocket, Snapshot)> {
     let mut socket = client.connect_page(page).await?;
     match recv(&mut socket).await? {
         ServerMessage::Snapshot { snapshot } => {
@@ -33,7 +33,10 @@ fn push(update: Option<Vec<u8>>) -> ClientMessage {
     }
 }
 
-async fn applied(socket: &mut PageSocket, expected_revision: i64) -> Result<ClientMessage> {
+pub(super) async fn applied(
+    socket: &mut PageSocket,
+    expected_revision: i64,
+) -> Result<ClientMessage> {
     match recv(socket).await? {
         ServerMessage::Applied {
             change_id,

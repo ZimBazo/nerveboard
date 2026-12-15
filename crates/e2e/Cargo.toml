@@ -13,10 +13,11 @@ nerveboard-client.workspace = true
 nerveboard-core.workspace = true
 nerveboard-links = { path = "../links" }
 nerveboard-live = { path = "../live" }
+nerveboard-outbox = { path = "../outbox" }
 nerveboard-server = { path = "../../apps/server" }
 nerveboard-sync.workspace = true
 nerveboard-whiteboard = { path = "../whiteboard" }
 sqlx.workspace = true
 tempfile = "3"
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 uuid.workspace = true

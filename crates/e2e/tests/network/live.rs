@@ -9,7 +9,10 @@ use tokio::{
 
 use super::{shared_space, with_server};
 
-async fn wait_for(notes: [&LiveNote; 2], expected: [(&str, i64); 2]) -> Result<()> {
+pub(super) async fn wait_for<const N: usize>(
+    notes: [&LiveNote; N],
+    expected: [(&str, i64); N],
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let states = notes.map(LiveNote::state);

@@ -12,6 +12,7 @@ mod issues;
 mod links;
 mod live;
 mod pages;
+mod recovery;
 
 struct Server {
     tasks: JoinSet<std::io::Result<()>>,
