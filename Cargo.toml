@@ -34,7 +34,6 @@ futures-util = { version = "0.3", features = ["sink"] }
 # Keep the UI and collaboration versions aligned with docs/research/platforms.
 gpui = "=0.3.0"
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
-gpdoc = "=0.4.0"
 y-octo = "=0.4.3"
 
 [profile.dev]
