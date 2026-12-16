@@ -25,7 +25,7 @@ NOTE = f"{TITLE} и документы"
 
 
 @contextmanager
-def dropping_proxy(upstream):
+def dropping_proxy(upstream, offline=None):
     attempts = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -56,12 +56,16 @@ def dropping_proxy(upstream):
         do_GET = do_POST = do_PUT = do_PATCH = forward
 
         def websocket(self):
+            if offline is not None and offline.is_set():
+                self.send_error(503)
+                return
             host, port = upstream.split(":")
             with socket.create_connection((host, int(port)), timeout=5) as peer:
                 headers = "".join(f"{name}: {value}\r\n" for name, value in self.headers.items())
                 peer.sendall(f"GET {self.path} HTTP/1.1\r\n{headers}\r\n".encode())
                 sockets = (self.connection, peer)
-                while readable := select.select(sockets, [], [])[0]:
+                while offline is None or not offline.is_set():
+                    readable = select.select(sockets, [], [], 0.1)[0]
                     for source in readable:
                         data = source.recv(65536)
                         if not data:
