@@ -150,6 +150,7 @@ impl Desktop {
             return;
         };
         self.user = None;
+        self.settings = None;
         self.dialog = None;
         self.workspaces.clear();
         self.workspace = None;

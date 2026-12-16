@@ -74,6 +74,19 @@ impl Client {
         &self.server
     }
 
+    /// Probe the public health endpoint without attaching the session token.
+    pub async fn health(&self) -> Result<()> {
+        let response = self
+            .http
+            .get(format!("{}/health", self.server))
+            .send()
+            .await?;
+        ensure!(response.status().is_success(), "Health check failed");
+        let body: serde_json::Value = response.json().await?;
+        ensure!(body["status"] == "ok", "Unexpected health response");
+        Ok(())
+    }
+
     /// Returns a separate session, leaving the original client available for login.
     #[must_use]
     pub fn with_token(&self, token: &str) -> Self {

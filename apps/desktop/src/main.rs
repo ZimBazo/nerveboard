@@ -3,6 +3,7 @@ mod board;
 mod dialogs;
 mod notes;
 mod people;
+mod settings;
 mod shell;
 mod tasks;
 mod tools;
@@ -38,6 +39,7 @@ pub(crate) struct Desktop {
     people: Option<Entity<people::People>>,
     section: Section,
     dialog: Option<Dialog>,
+    settings: Option<settings::Settings>,
     dialog_focus: FocusHandle,
     busy: bool,
     error: Option<String>,
@@ -66,6 +68,7 @@ impl Desktop {
             people: None,
             section: Section::Notes,
             dialog: None,
+            settings: None,
             dialog_focus: cx.focus_handle(),
             busy: false,
             error: None,
@@ -159,6 +162,9 @@ impl Render for Desktop {
             }));
         if let Some(user) = &self.user {
             root.child(self.shell(user, cx))
+                .when_some(self.settings.as_ref(), |this, settings| {
+                    this.child(self.settings_panel(settings, user, cx))
+                })
                 .when_some(self.dialog.as_ref(), |this, dialog| {
                     this.child(self.modal(dialog, cx))
                 })

@@ -366,3 +366,21 @@ async fn sync(Path(id): Path<Uuid>, upgrade: WebSocketUpgrade) -> Response {
         ws.send(Message::Close(None)).await.unwrap();
     })
 }
+
+#[tokio::test]
+async fn health_uses_proxy_prefix_without_session() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = Router::new().route(
+        "/proxy/health",
+        get(|request: Request| async move {
+            assert!(!request.headers().contains_key(header::AUTHORIZATION));
+            Json(json!({"status":"ok"}))
+        }),
+    );
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Client::new(&format!("http://{addr}/proxy/api/v1"))?
+        .with_token(TOKEN)
+        .health()
+        .await
+}

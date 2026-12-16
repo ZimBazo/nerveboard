@@ -147,11 +147,12 @@ impl Desktop {
         }
     }
 
-    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.dialog = None;
+        self.settings = None;
         self.error = None;
         if self.section == crate::shell::Section::Notes
             && let Some(editor) = &self.editor

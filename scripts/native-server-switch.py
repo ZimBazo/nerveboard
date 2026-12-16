@@ -56,10 +56,35 @@ def write_note(ui, text, snapshot):
     raise RuntimeError("Note was not saved")
 
 
-def logout(ui):
+def settings_logout(ui, url, role):
+    ui.click("settings")
+    ui.ready(f'id:profile-email label:"{ui.email}"')
+    ui.ready(f'id:profile-role label:"{role}"')
+    for action in ("settings-people", "settings-teams"):
+        if bool(ui.command(f"find id:{action}")["count"]) != (role in ("Владелец", "Администратор")):
+            raise RuntimeError(f"Unexpected {action} for {role}")
+    ui.capture("profile-" + role)
+    if role in ("Владелец", "Администратор"):
+        ui.click("settings-teams")
+        ui.ready("id:settings-new-team")
+        ui.click("settings-close")
+        ui.click("settings")
+        ui.ready("id:profile-email")
+    ui.click("settings-connection")
+    ui.ready(f'id:settings-server label:"{url}"')
+    ui.ready(f'id:connection-email label:"{ui.email}"')
+    if ui.command("find id:connection-ok")["count"]:
+        raise RuntimeError("Previous session check leaked into profile")
+    ui.click("check-connection")
+    ui.ready("id:connection-ok")
+    ui.capture("connection")
+    logout(ui, "settings-logout")
+
+
+def logout(ui, button="logout"):
     # The server snapshot can precede the editor's acknowledgement.
     for _ in range(40):
-        ui.click("logout")
+        ui.click(button)
         ui.command("wait 150")
         if ui.command("find id:login-email")["count"]:
             ui.ready("id:login-email", "")
@@ -73,7 +98,15 @@ def main():
     with smoke.isolated_server() as a, smoke.isolated_server() as b, tempfile.TemporaryDirectory() as data:
         first, second = f"http://{a}", f"http://{b}"
         password_a = smoke.PASSWORD
-        snapshot_a = smoke.seed(a)
+        api, space, page = smoke.seed_page(a)
+        def snapshot_a():
+            return api(f"pages/{page['id']}")
+
+        accounts = {"member": "Участник", "admin": "Администратор", "viewer": "Читатель"}
+        for role in accounts:
+            email = f"{role}@example.test"
+            api("auth/register", display_name=role, email=email, password=password_a)
+            api(f"workspaces/{space['workspace_id']}/members", email=email, role=role)
         smoke.PASSWORD = uuid.uuid4().hex
         snapshot_b = smoke.seed(b)
         setting = Path(data) / "server-url"
@@ -81,7 +114,16 @@ def main():
             select(ui, first)
             ui.login()
             saved_a = write_note(ui, "Только А", snapshot_a)
-            logout(ui)
+            settings_logout(ui, first, "Владелец")
+            for role, label in accounts.items():
+                ui.email = f"{role}@example.test"
+                ui.login()
+                ui.ready("id:settings")
+                ui.ready("id:nav-people")
+                if ui.command("find id:editor")["count"]:
+                    raise RuntimeError("Previous account's private editor remained open")
+                settings_logout(ui, first, label)
+            ui.email = smoke.EMAIL
             select(ui, second, first)
             ui.login()
             ui.ready('id:login-error label:"Проверьте почту и пароль или войдите заново."')
@@ -92,7 +134,7 @@ def main():
             ui.command(f"type {smoke.PASSWORD}")
             ui.click("login-submit")
             saved_b = write_note(ui, "Только Б", snapshot_b)
-            logout(ui)
+            settings_logout(ui, second, "Владелец")
             if setting.read_text() != second or snapshot_a() != saved_a:
                 raise RuntimeError("Server A changed or server B was not remembered")
         with desktop(data, screens, smoke.PASSWORD) as ui:

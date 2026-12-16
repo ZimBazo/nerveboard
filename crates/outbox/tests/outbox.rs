@@ -154,3 +154,35 @@ fn rejected_change_survives_interrupted_recovery_without_blocking_other_changes(
     assert!(queue.latest_draft(&other)?.is_none());
     Ok(())
 }
+
+#[test]
+fn archived_drafts_stay_with_server_and_account_after_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("outbox.db");
+    let original = scope();
+    let profiles = [
+        original.clone(),
+        Scope {
+            server: "https://example.org/other".into(),
+            ..original.clone()
+        },
+        Scope {
+            user_id: Uuid::now_v7(),
+            ..original
+        },
+    ];
+    let id = Uuid::now_v7();
+    for (index, profile) in profiles.iter().enumerate() {
+        let queue = Outbox::open(&path)?;
+        assert!(queue.latest_draft(profile)?.is_none());
+        queue.enqueue(profile, id, &[1])?;
+        queue.reject(profile, id)?;
+        queue.archive(profile, &[id], &format!("draft {index}"))?;
+    }
+    let queue = Outbox::open(&path)?;
+    for (index, profile) in profiles.iter().enumerate() {
+        let draft = queue.latest_draft(profile)?.unwrap();
+        assert_eq!(std::fs::read_to_string(draft)?, format!("draft {index}"));
+    }
+    Ok(())
+}

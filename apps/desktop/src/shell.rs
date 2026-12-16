@@ -360,7 +360,7 @@ impl Desktop {
             .when_some(self.space.as_ref(), |this, space| {
                 this.child(self.header(space, cx))
             })
-            .when(self.dialog.is_none(), |this| {
+            .when(self.dialog.is_none() && self.settings.is_none(), |this| {
                 this.when_some(self.error.as_deref(), |this, error| {
                     this.child(
                         row()
@@ -571,6 +571,12 @@ impl Desktop {
                         }),
                 )
             })
+            .child(
+                list_item("settings", Glyph::Settings, "Настройки", false)
+                    .test_support()
+                    .mb_2()
+                    .on_click(cx.listener(|app, _, window, cx| app.open_settings(window, cx))),
+            )
             .child(account)
     }
 
