@@ -10,7 +10,6 @@ use gpui_kit::component::{
     input::{InputEvent, InputToken, Redo, Textarea, TextareaState, Undo},
 };
 use links::Links;
-pub use links::OpenIssue;
 use nerveboard_client::Client;
 use nerveboard_core::{MAX_UPDATE_BYTES, Page};
 use nerveboard_live::{Draft, EditError, LiveNote, LiveState, UndoDraft};

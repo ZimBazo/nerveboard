@@ -10,6 +10,7 @@ use nerveboard_whiteboard::{
 use uuid::Uuid;
 
 use super::{Board, Edit, SyncState, Tool};
+use crate::shell::OpenIssue;
 use crate::ui::{Glyph, icon_button, row};
 
 const MIN_ZOOM: f32 = 0.25;
@@ -52,7 +53,10 @@ impl Camera {
     }
 }
 
+impl EventEmitter<OpenIssue> for Board {}
+
 pub(super) enum Gesture {
+    Card { start: Point<Pixels>, issue: Uuid },
     Pan(Point<Pixels>),
     Draw(Shape),
     Erase(Uuid),
@@ -66,19 +70,40 @@ pub(super) fn card_origin(p: WorldPoint) -> WorldPoint {
 }
 
 impl Board {
-    pub(super) fn hit(&self, position: Point<Pixels>) -> Option<Uuid> {
+    fn top_shape(&self, position: Point<Pixels>) -> Option<&Shape> {
         let p = self.camera.world(position);
         self.visible_shapes()
             .rev()
             .find(|shape| shape.hit_test(p, 5. / self.camera.zoom))
-            .map(|shape| shape.id)
+    }
+
+    pub(super) fn hit(&self, position: Point<Pixels>) -> Option<Uuid> {
+        self.top_shape(position).map(|shape| shape.id)
+    }
+
+    fn card_at(&self, position: Point<Pixels>) -> Option<Uuid> {
+        match self.top_shape(position)?.kind {
+            ShapeKind::Issue { issue_id, .. } => Some(issue_id),
+            _ => None,
+        }
     }
 
     fn start(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let pos = event.position;
+        self.gesture = if matches!(self.tool, Tool::Pan | Tool::Pen)
+            && let Some(issue) = self.card_at(pos)
+        {
+            Some(Gesture::Card { start: pos, issue })
+        } else {
+            self.begin_tool(pos)
+        };
+        cx.notify();
+    }
+
+    fn begin_tool(&self, pos: Point<Pixels>) -> Option<Gesture> {
         let p = self.camera.world(pos);
-        self.gesture = if self.tool == Tool::Pan || !self.can_edit() {
+        if self.tool == Tool::Pan || !self.can_edit() {
             Some(Gesture::Pan(pos - self.camera.pan))
         } else if self.tool == Tool::Eraser {
             self.hit(pos).map(Gesture::Erase)
@@ -99,11 +124,18 @@ impl Board {
                 width: 2.5,
                 kind,
             }))
-        };
-        cx.notify();
+        }
     }
 
     fn drag(&mut self, pos: Point<Pixels>) {
+        if let Some(Gesture::Card { start, .. }) = self.gesture {
+            let delta = pos - start;
+            if f32::from(delta.x).hypot(delta.y.into()) < 4. {
+                return;
+            }
+            // Once a drag starts, returning to the card must not open it.
+            self.gesture = self.begin_tool(start);
+        }
         let p = self.camera.world(pos);
         match &mut self.gesture {
             Some(Gesture::Pan(grab)) => self.camera.pan = pos - *grab,
@@ -134,6 +166,9 @@ impl Board {
         let inside = bounds.contains(&pos);
         self.drag(pos.clamp(&bounds.origin, &bounds.bottom_right()));
         match self.gesture.take() {
+            Some(Gesture::Card { issue, .. }) if inside && self.card_at(pos) == Some(issue) => {
+                cx.emit(OpenIssue(issue));
+            }
             Some(Gesture::Draw(shape)) if shape.validate().is_ok() => {
                 if matches!(shape.kind, ShapeKind::Issue { .. }) {
                     if !inside {

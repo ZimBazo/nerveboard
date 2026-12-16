@@ -16,9 +16,11 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::Editor;
-use crate::{shell::list_item, ui::*};
+use crate::{
+    shell::{OpenIssue, list_item},
+    ui::*,
+};
 
-pub struct OpenIssue(pub Uuid);
 impl EventEmitter<OpenIssue> for Editor {}
 
 pub(super) struct Links {

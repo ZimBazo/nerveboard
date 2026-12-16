@@ -42,6 +42,7 @@ enum View {
 
 pub(crate) struct Tasks {
     client: Client,
+    workspace_id: Uuid,
     space_id: Uuid,
     can_write: bool,
     runtime: Handle,
@@ -123,6 +124,7 @@ impl Tasks {
     pub(crate) fn new(client: Client, space: &Space, runtime: Handle) -> Self {
         Self {
             client,
+            workspace_id: space.workspace_id,
             space_id: space.id,
             can_write: space.role.can_write(),
             runtime,
@@ -147,7 +149,7 @@ impl Tasks {
     ) -> Result<(), &'static str> {
         if linked_issue.is_some() {
             if matches!(self.state, State::Saving) {
-                return Err("Дождитесь сохранения задачи и снова нажмите на ссылку.");
+                return Err("Дождитесь сохранения задачи и снова откройте задачу.");
             }
             if self.can_write
                 && self
@@ -156,7 +158,7 @@ impl Tasks {
                     .is_some_and(|editor| editor.has_draft(cx))
             {
                 return Err(
-                    "Сохраните или отмените правки в разделе «Задачи» и снова нажмите на ссылку.",
+                    "Сохраните или отмените правки в разделе «Задачи» и снова откройте задачу.",
                 );
             }
             self.editor = None;
@@ -183,12 +185,29 @@ impl Tasks {
         self.error = None;
         let client = self.client.clone();
         let space_id = self.space_id;
-        let job = self
-            .runtime
-            .spawn(async move { client.all_issues(space_id).await });
+        let workspace_id = self.workspace_id;
+        let job = self.runtime.spawn(async move {
+            // A role change may have happened while a note or board was open.
+            let (issues, spaces) =
+                tokio::try_join!(client.all_issues(space_id), client.spaces(workspace_id))?;
+            let space = spaces
+                .iter()
+                .find(|space| space.id == space_id)
+                .ok_or_else(|| ApiError {
+                    code: "forbidden".into(),
+                    message: "Нет доступа к команде.".into(),
+                })?;
+            Ok((issues, space.role.can_write()))
+        });
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
-            let _ = view.update_in(cx, |this, window, cx| this.loaded(result, window, cx));
+            let _ = view.update_in(cx, |this, window, cx| {
+                let issues = result.map(|(issues, can_write)| {
+                    this.can_write = can_write;
+                    issues
+                });
+                this.loaded(issues, window, cx);
+            });
         });
         // Dropping the previous GPUI task cancels delivery of its older snapshot.
         self.state = State::Loading {
@@ -223,6 +242,7 @@ impl Tasks {
                         "forbidden" | "not_found" | "unauthorized"
                     )
                 }) {
+                    self.can_write = false;
                     self.issues.clear();
                 }
                 self.fail("загрузить задачи", error);

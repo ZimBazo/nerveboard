@@ -56,6 +56,12 @@ fn draws_in_board_coordinates_and_erases_the_top_layer(cx: &mut TestAppContext) 
         Root::new(cx.new(|_| Host(view)), window, cx)
     });
     let board = board.unwrap();
+    let (opened, events) = std::sync::mpsc::channel();
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&board, move |_, event: &crate::shell::OpenIssue, _| {
+            opened.send(event.0).unwrap();
+        })
+    });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let canvas = window.find("board-surface").bounds();
@@ -85,6 +91,12 @@ fn draws_in_board_coordinates_and_erases_the_top_layer(cx: &mut TestAppContext) 
         assert!(board.read(cx).tool == Tool::Issue(task_id));
         window.click("board-surface", cx);
         assert_eq!(board.read(cx).visible_shapes().count(), 2);
+        // Placement switched to pan. Dragging the card moves the camera only.
+        window.drag(center, center + shift, cx);
+        window.click("board-surface", cx);
+        window.click("pen", cx);
+        window.click("board-surface", cx);
+        assert_eq!(board.read(cx).visible_shapes().count(), 2);
         window.click("eraser", cx);
         window.click("board-surface", cx);
         assert_eq!(board.read(cx).visible_shapes().count(), 1);
@@ -112,4 +124,5 @@ fn draws_in_board_coordinates_and_erases_the_top_layer(cx: &mut TestAppContext) 
         assert_eq!(board.read(cx).pending.len(), edit_count);
     })
     .unwrap();
+    assert_eq!(events.try_iter().collect::<Vec<_>>(), [task_id, task_id]);
 }

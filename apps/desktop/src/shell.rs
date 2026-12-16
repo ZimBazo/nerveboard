@@ -17,6 +17,8 @@ use crate::{
     ui::*,
 };
 
+pub(crate) struct OpenIssue(pub Uuid);
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
     Notes,
@@ -175,7 +177,7 @@ impl Desktop {
         cx.subscribe_in(
             &editor,
             window,
-            |app, editor, event: &crate::notes::OpenIssue, window, cx| {
+            |app, editor, event: &OpenIssue, window, cx| {
                 if app.editor.as_ref() == Some(editor)
                     && app.section == Section::Notes
                     && app.space.as_ref().map(|s| s.id) == Some(editor.read(cx).page.space_id)
@@ -312,9 +314,20 @@ impl Desktop {
                 }
             }
             Section::Board if self.board.is_none() => {
-                self.board = Some(cx.new(|cx| {
+                let board = cx.new(|cx| {
                     board::Board::new(client.clone(), space.clone(), runtime.clone(), window, cx)
-                }));
+                });
+                cx.subscribe_in(
+                    &board,
+                    window,
+                    |app, board, event: &OpenIssue, window, cx| {
+                        if app.section == Section::Board && app.board.as_ref() == Some(board) {
+                            app.switch(Section::Tasks, Some(event.0), window, cx);
+                        }
+                    },
+                )
+                .detach();
+                self.board = Some(board);
             }
             Section::Board => {
                 if let Some(board) = &self.board {
