@@ -48,7 +48,7 @@ enum Change {
 }
 
 impl Assistant {
-    pub(super) fn new(runtime: &Handle, window: &mut Window, cx: &mut Context<Tools>) -> Self {
+    pub(super) fn new(profile:crate::bot_profile::Profile,runtime: &Handle, window: &mut Window, cx: &mut Context<Tools>) -> Self {
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 7)
@@ -66,14 +66,7 @@ impl Assistant {
             },
         )
         .detach();
-        let task = runtime.spawn_blocking(|| {
-            // Partial settings still need the specific error from NervBot.
-            let configured = SETTINGS.iter().any(|(name, _)| {
-                std::env::var_os(name)
-                    .is_some_and(|value| !value.as_encoded_bytes().trim_ascii().is_empty())
-            });
-            configured.then(NervBot::from_env).transpose()
-        });
+        let task = runtime.spawn_blocking(move ||profile.load());
         Tools::receive(task, window, cx, |this, result, _, _| {
             this.assistant.connection = match result {
                 Ok(Some(bot)) => Connection::Ready(bot),
@@ -193,6 +186,7 @@ impl Tools {
                             row.child(note("Только чтение", cx))
                         }),
                 )
+                .when_some(match &self.assistant.connection { Connection::Ready(bot)=>Some(bot.recipient()), _=>None },|panel,url|panel.child(note(format!("Получатель · {url}"),cx)))
                 .child(note(DISCLOSURE, cx)),
         );
         let count = self
@@ -306,9 +300,9 @@ impl Tools {
                         .gap_2()
                         .when_some(error, |steps, message| steps.child(problem(message.clone(), cx)))
                         .child("1. Создайте API-ключ у провайдера с поддержкой OpenAI Chat Completions.")
-                        .child("2. В терминале задайте три переменные окружения.")
-                        .child(settings(cx))
-                        .child("3. Закройте Nervboard и запустите его из того же терминала."),
+                        .child("2. Откройте Настройки → NervBot, выберите модель и сохраните ключ.")
+                        .child("Для запуска через терминал также доступны переменные окружения.").child(settings(cx))
+                        ,
                 )
             })
     }

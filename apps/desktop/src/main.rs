@@ -1,5 +1,6 @@
 mod auth;
 mod board;
+mod bot_profile;
 mod dialogs;
 mod notes;
 mod people;

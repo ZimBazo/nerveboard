@@ -36,14 +36,14 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    pub(crate) fn new(
+    pub(crate) fn new(profile:crate::bot_profile::Profile,
         client: Client,
         space: Space,
         runtime: Handle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let assistant = Assistant::new(&runtime, window, cx);
+        let assistant = Assistant::new(profile,&runtime, window, cx);
         Self {
             client,
             space,

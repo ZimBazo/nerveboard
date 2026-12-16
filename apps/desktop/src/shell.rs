@@ -336,7 +336,7 @@ impl Desktop {
             }
             Section::Tools if self.tools.is_none() => {
                 self.tools = Some(cx.new(|cx| {
-                    tools::Tools::new(client.clone(), space.clone(), runtime.clone(), window, cx)
+                    tools::Tools::new(crate::bot_profile::Profile::new(client.server_url(), self.user.as_ref().unwrap().id),client.clone(), space.clone(), runtime.clone(), window, cx)
                 }));
             }
             Section::Notes => {

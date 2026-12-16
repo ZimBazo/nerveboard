@@ -2,6 +2,7 @@
 //! Show [`DISCLOSURE`] before collecting a prompt and [`Proposal::summary`] before applying a change.
 
 mod proposal;
+mod setup;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +17,7 @@ use genai::{
 };
 use nerveboard_client::Client;
 use nerveboard_core::{Issue, Space};
-use reqwest::{Url, redirect};
+use reqwest::redirect;
 use serde_json::json;
 
 pub use proposal::Proposal;
@@ -53,17 +54,8 @@ impl NervBot {
         )
     }
 
-    fn new(base_url: &str, model: &str, api_key: &str) -> Result<Self> {
-        let url = Url::parse(base_url.trim()).context("Проверьте NERVBOT_BASE_URL.")?;
-        ensure!(
-            matches!(url.scheme(), "http" | "https")
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none(),
-            "В NERVBOT_BASE_URL нужен базовый адрес HTTP(S) без учётных данных, параметров и фрагмента."
-        );
+    pub fn new(base_url: &str, model: &str, api_key: &str) -> Result<Self> {
+        let url = Self::endpoint(base_url)?;
         let model = model.trim();
         let api_key = api_key.trim();
         ensure!(
@@ -77,7 +69,7 @@ impl NervBot {
 
         // An explicit target bypasses genai's model-based provider and key discovery.
         let target = ServiceTarget {
-            endpoint: Endpoint::from_owned(format!("{}/", url.as_str().trim_end_matches('/'))),
+            endpoint: Endpoint::from_owned(format!("{}/", url)),
             model: ModelIden::new(AdapterKind::OpenAI, model),
             auth: AuthData::from_single(api_key),
         };
