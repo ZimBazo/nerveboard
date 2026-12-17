@@ -261,3 +261,27 @@ fn memory_limit_already_applies_to_start_functions() -> Result<()> {
     assert!(format!("{error:#}").contains("growing memory"), "{error:#}");
     Ok(())
 }
+
+#[test]
+fn discovery_reports_blocked_and_broken_neighbors_and_identifies_changed_code() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().join("report");
+    install(&dir, MANIFEST, REPORT)?;
+    install(&root.path().join("disabled"), "enabled = false", "invalid")?;
+    install(
+        &root.path().join("unknown"),
+        &MANIFEST.replace("issues.read", "issues.write"),
+        REPORT,
+    )?;
+    let scan = crate::discover(root.path())?;
+    assert_eq!(scan.items.len(), 1);
+    assert_eq!(scan.items[0].permissions, ["issues.read"]);
+    assert_eq!(scan.disabled, ["disabled"]);
+    assert_eq!(scan.errors.len(), 1);
+    let before = &scan.items[0].fingerprint;
+    install(&dir, MANIFEST, &format!("{REPORT}\n"))?;
+    assert_ne!(&crate::discover(root.path())?.items[0].fingerprint, before);
+    install(&dir, &format!("{MANIFEST}\n"), REPORT)?;
+    assert_ne!(&crate::discover(root.path())?.items[0].fingerprint, before);
+    Ok(())
+}

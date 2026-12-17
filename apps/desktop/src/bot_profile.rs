@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use nerveboard_nervbot::NervBot;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, io::Write};
 use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -14,8 +14,7 @@ pub struct Config {
     key_id: Uuid,
 }
 
-#[derive(Clone)]
-pub struct Profile(String);
+use crate::profile::Profile;
 
 pub fn environment() -> bool {
     ["NERVBOT_BASE_URL", "NERVBOT_MODEL", "NERVBOT_API_KEY"]
@@ -24,16 +23,6 @@ pub fn environment() -> bool {
 }
 
 impl Profile {
-    pub fn new(server: &str, user: Uuid) -> Self {
-        Self(format!("{:x}", Sha256::digest(format!("{server}\n{user}"))))
-    }
-
-    fn path(&self) -> Result<PathBuf> {
-        Ok(nerveboard_outbox::data_dir()?
-            .join("nervbot-v1")
-            .join(format!("{}.json", self.0)))
-    }
-
     fn account(&self, cfg: &Config) -> String {
         format!(
             "{:x}",
@@ -42,7 +31,7 @@ impl Profile {
     }
 
     pub fn read(&self) -> Result<Option<Config>> {
-        match fs::read(self.path()?) {
+        match fs::read(self.settings_path("nervbot-v1")?) {
             Ok(bytes) => Ok(Some(
                 serde_json::from_slice(&bytes).context("Повреждены настройки NervBot.")?,
             )),
@@ -99,7 +88,7 @@ impl Profile {
         next: Option<Config>,
         key: Option<&str>,
     ) -> Result<()> {
-        let path = self.path()?;
+        let path = self.settings_path("nervbot-v1")?;
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let lock = fs::File::options()
@@ -133,7 +122,7 @@ impl Profile {
             vault::delete(&self.account(old))?;
         }
         if next.is_none() {
-            fs::remove_file(self.path()?)?;
+            fs::remove_file(self.settings_path("nervbot-v1")?)?;
         }
         Ok(())
     }

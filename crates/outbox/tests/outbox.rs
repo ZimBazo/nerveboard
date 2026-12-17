@@ -186,3 +186,32 @@ fn archived_drafts_stay_with_server_and_account_after_restart() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn profile_summary_excludes_other_accounts_servers_and_duplicate_drafts() -> Result<()> {
+    let dir = tempdir()?;
+    let db = Outbox::open(&dir.path().join("outbox.db"))?;
+    let owner = scope();
+    for s in [
+        Scope {
+            server: "https://other.example".into(),
+            ..owner.clone()
+        },
+        Scope {
+            user_id: Uuid::now_v7(),
+            ..owner.clone()
+        },
+        owner.clone(),
+    ] {
+        let ids = [Uuid::now_v7(), Uuid::now_v7()];
+        for id in ids {
+            db.enqueue(&s, id, &[1])?;
+        }
+        let file = db.archive(&s, &ids, "draft")?;
+        db.enqueue(&s, Uuid::now_v7(), &[2])?;
+        let status = db.profile_status(&s.server, s.user_id)?;
+        assert_eq!(status.pending, 1);
+        assert_eq!(status.drafts, [(s.page_id, file)]);
+    }
+    Ok(())
+}

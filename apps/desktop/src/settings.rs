@@ -1,4 +1,5 @@
 mod bot;
+mod local;
 use crate::{Desktop, dialogs::Form, shell::list_item, ui::*};
 use gpui::{prelude::*, *};
 use gpui_kit::{
@@ -16,12 +17,15 @@ enum Tab {
     Connection,
     Teams,
     Bot,
+    Mods,
+    Data,
 }
 
 pub(crate) struct Settings {
     tab: Tab,
     verified: bool,
     bot: bot::Form,
+    local: local::Local,
 }
 
 fn field(id: &'static str, label: &str, value: &str) -> impl IntoElement + use<> {
@@ -42,8 +46,9 @@ impl Desktop {
         let (Some(client), Some(user)) = (&self.client, &self.user) else {
             return;
         };
-        let profile = crate::bot_profile::Profile::new(client.server_url(), user.id);
+        let profile = crate::profile::Profile::new(client.server_url(), user.id);
         self.settings = Some(Settings {
+            local: local::Local::new(profile.clone(), window, cx),
             bot: bot::Form::new(profile, window, cx),
             tab: Tab::Profile,
             verified: false,
@@ -85,11 +90,16 @@ impl Desktop {
         let nav = |id, glyph, title, target| {
             list_item(id, glyph, title, tab == target)
                 .test_support()
-                .on_click(cx.listener(move |app, _, _, cx| {
+                .on_click(cx.listener(move |app, _, window, cx| {
                     if !app.busy
                         && let Some(s) = &mut app.settings
                     {
                         s.tab = target;
+                        match target {
+                            Tab::Mods => app.refresh_mods(None, window, cx),
+                            Tab::Data => app.refresh_data(window, cx),
+                            _ => {}
+                        }
                         app.error = None;
                         cx.notify();
                     }
@@ -143,6 +153,8 @@ impl Desktop {
                 Tab::Connection,
             ))
             .child(nav("settings-bot", Glyph::Bot, "NervBot", Tab::Bot))
+            .child(nav("settings-mods", Glyph::Puzzle, "Мои моды", Tab::Mods))
+            .child(nav("settings-data", Glyph::Folder, "Данные", Tab::Data))
             .when(manage, |this| {
                 this.child(caption("КОМПАНИЯ").mt_3())
                     .child(
@@ -164,6 +176,8 @@ impl Desktop {
             Tab::Connection => "Подключение",
             Tab::Teams => "Команды",
             Tab::Bot => "NervBot",
+            Tab::Mods => "Мои моды",
+            Tab::Data => "Данные",
         };
         let content = column()
             .id("settings-body")
@@ -213,6 +227,8 @@ impl Desktop {
                         }),
                 )
                 .child(caption(switch_hint)),
+            Tab::Mods => content.child(settings.local.mods(self.busy, cx)),
+            Tab::Data => content.child(settings.local.data(self, cx)),
             Tab::Bot => content.gap_2().child(settings.bot.panel(self.busy, cx)),
             Tab::Teams if manage => content
                 .child(caption("Доступные команды компании"))

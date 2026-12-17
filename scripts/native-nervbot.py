@@ -1,9 +1,8 @@
 """Exercise the macOS Keychain with a disposable key and loopback Chat Completions API."""
 import hashlib
 import json
-import shutil
 import subprocess
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 import os
 import sys
 import tempfile
@@ -14,7 +13,8 @@ from importlib import import_module
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-switch = import_module("native-server-switch")
+launcher = import_module("native-bundle")
+switch = launcher.switch
 smoke = switch.smoke
 for name in ("NERVBOT_BASE_URL", "NERVBOT_MODEL", "NERVBOT_API_KEY"):
     os.environ.pop(name, None)
@@ -62,44 +62,6 @@ class Provider(BaseHTTPRequestHandler):
                                                  "finish_reason": "stop"}]})
 
 
-@contextmanager
-def bundle():
-    """Launch a signed test bundle through Launch Services, without shell bot settings."""
-    with tempfile.TemporaryDirectory() as root:
-        app = Path(root) / "Nervboard.app"
-        mac = app / "Contents/MacOS"
-        mac.mkdir(parents=True)
-        shutil.copy2(smoke.CLIENT, mac / smoke.CLIENT.name)
-        info = (smoke.ROOT / "packaging/macos/Info.plist").read_text()
-        (app / "Contents/Info.plist").write_text(info.replace("@VERSION@", "0.1.0"))
-        subprocess.run(["codesign", "--sign", "-", app], check=True)
-        yield app
-
-
-@contextmanager
-def desktop(data, screens, app):
-    if not app:
-        with switch.desktop(data, screens, smoke.PASSWORD) as ui:
-            yield ui
-        return
-    with tempfile.TemporaryDirectory() as pipes:
-        req, res = Path(pipes) / "in", Path(pipes) / "out"
-        os.mkfifo(req)
-        os.mkfifo(res)
-        with os.fdopen(os.open(req, os.O_RDWR), "w") as writer, os.fdopen(os.open(res, os.O_RDWR), "r") as reader:
-            command = ["open", "-n", "-g", "-W", "--stdin", req, "--stdout", res,
-                       "--env", f"NERVEBOARD_DATA_DIR={data}", "--env", "NO_PROXY=127.0.0.1",
-                       "--env", "GPUI_KIT_DRIVER=stdin", "--env", "GPUI_KIT_DRIVER_SIZE=1280x800", app]
-            proc = subprocess.Popen(command)
-            proc.stdin, proc.stdout = writer, reader
-            try:
-                ui = switch.duo.Window(proc, screens, "bundle", smoke.EMAIL, smoke.PASSWORD)
-                yield ui
-            finally:
-                print("quit", file=writer, flush=True)
-                proc.wait(timeout=15)
-
-
 def keychain_account(data):
     path, = (Path(data) / "nervbot-v1").glob("*.json")
     cfg = json.loads(path.read_text())
@@ -128,7 +90,7 @@ def run(address, data, provider, screens, app):
     provider.expected_key = KEY
     url = f"http://127.0.0.1:{provider.server_port}/v1"
     smoke.seed(address)
-    with desktop(data, screens, app) as ui:
+    with launcher.desktop(data, screens, app) as ui:
         switch.select(ui, f"http://{address}")
         ui.login()
         ui.ready("id:editor")
@@ -153,7 +115,7 @@ def run(address, data, provider, screens, app):
     for path in Path(data).rglob("*"):
         if path.is_file() and KEY.encode() in path.read_bytes():
             raise RuntimeError("Key leaked into local profile")
-    with desktop(data, screens, app) as ui:
+    with launcher.desktop(data, screens, app) as ui:
         ui.login()
         ui.ready("id:editor")
         panel(ui)
@@ -202,7 +164,7 @@ if __name__ == "__main__":
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         try:
             with smoke.isolated_server() as address, tempfile.TemporaryDirectory() as data:
-                with (bundle() if "--bundle" in sys.argv else nullcontext()) as app:
+                with (launcher.bundle() if "--bundle" in sys.argv else nullcontext()) as app:
                     try:
                         run(address, data, provider, screens, app)
                     finally:

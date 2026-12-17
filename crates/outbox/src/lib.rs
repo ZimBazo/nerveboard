@@ -45,7 +45,42 @@ pub fn data_dir() -> Result<PathBuf> {
         .context("Could not locate the local Nervboard data directory")
 }
 
+pub struct ProfileStatus {
+    pub pending: i64,
+    pub drafts: Vec<(Uuid, PathBuf)>,
+}
+
 impl Outbox {
+    /// Resolve drafts from the profile index, never by listing shared folders.
+    pub fn profile_status(&self, server: &str, user_id: Uuid) -> Result<ProfileStatus> {
+        let db = self.connection()?;
+        let pending = db.query_row(
+            "SELECT COUNT(*) FROM outbox o LEFT JOIN outbox_recovery r USING(seq)
+            WHERE o.server=?1 AND o.user_id=?2 AND r.seq IS NULL",
+            (server, user_id),
+            |row| row.get(0),
+        )?;
+        let mut stmt=db.prepare("SELECT page_id, draft_id FROM outbox JOIN outbox_recovery USING(seq)
+            WHERE server=?1 AND user_id=?2 AND draft_id IS NOT NULL GROUP BY page_id,draft_id ORDER BY MAX(seq) DESC")?;
+        let rows = stmt.query_map((server, user_id), |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut drafts = Vec::new();
+        for row in rows {
+            let (page_id, id) = row?;
+            let path = self.draft_path(
+                &Scope {
+                    server: server.to_owned(),
+                    user_id,
+                    page_id,
+                },
+                id,
+            );
+            if path.is_file() {
+                drafts.push((page_id, path));
+            }
+        }
+        Ok(ProfileStatus { pending, drafts })
+    }
+
     /// Open or create a local database file and its parent directory.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {

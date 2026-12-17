@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    bot_profile::{self, Config, Profile},
+    bot_profile::{self, Config},
+    profile::Profile,
     shell::Section,
     tools::Tools,
 };

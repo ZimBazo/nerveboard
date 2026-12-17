@@ -338,7 +338,7 @@ impl Desktop {
                 let Some(user) = &self.user else { return };
                 self.tools = Some(cx.new(|cx| {
                     tools::Tools::new(
-                        crate::bot_profile::Profile::new(client.server_url(), user.id),
+                        crate::profile::Profile::new(client.server_url(), user.id),
                         client.clone(),
                         space.clone(),
                         runtime.clone(),

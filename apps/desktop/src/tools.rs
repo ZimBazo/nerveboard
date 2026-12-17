@@ -27,31 +27,35 @@ enum Tab {
 }
 
 pub(crate) struct Tools {
+    profile: crate::profile::Profile,
     client: Client,
     space: Space,
     runtime: Handle,
     tab: Tab,
     assistant: Assistant,
     catalog: Catalog,
+    generation: u64,
 }
 
 impl Tools {
     pub(crate) fn new(
-        profile: crate::bot_profile::Profile,
+        profile: crate::profile::Profile,
         client: Client,
         space: Space,
         runtime: Handle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let assistant = Assistant::new(profile, &runtime, window, cx);
+        let assistant = Assistant::new(profile.clone(), &runtime, window, cx);
         Self {
+            profile,
             client,
             space,
             runtime,
             tab: Tab::NervBot,
             assistant,
             catalog: Catalog::Unloaded,
+            generation: 0,
         }
     }
 

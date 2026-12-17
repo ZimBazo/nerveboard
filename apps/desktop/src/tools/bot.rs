@@ -49,7 +49,7 @@ enum Change {
 
 impl Assistant {
     pub(super) fn new(
-        profile: crate::bot_profile::Profile,
+        profile: crate::profile::Profile,
         runtime: &Handle,
         window: &mut Window,
         cx: &mut Context<Tools>,

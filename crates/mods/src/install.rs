@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, env, fs, io::Read, path::Path};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use wasmtime::{
     Config, Engine, OptLevel,
     component::{Component, Linker},
@@ -69,6 +70,22 @@ pub fn installed() -> Result<Vec<InstalledMod>> {
 }
 
 pub(super) fn load(root: &Path) -> Result<Vec<InstalledMod>> {
+    let mut scan = discover(root)?;
+    if scan.items.is_empty() && !scan.errors.is_empty() {
+        return Err(anyhow!(scan.errors.remove(0)));
+    }
+    Ok(scan.items)
+}
+
+#[derive(Default)]
+pub struct Discovery {
+    pub items: Vec<InstalledMod>,
+    pub disabled: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Validate and compile snapshots without instantiating or running the guest.
+pub fn discover(root: &Path) -> Result<Discovery> {
     let mut dirs = Vec::new();
     for entry in fs::read_dir(root).with_context(|| format!("Cannot list {}", root.display()))? {
         let entry = entry?;
@@ -85,11 +102,10 @@ pub(super) fn load(root: &Path) -> Result<Vec<InstalledMod>> {
         .memory_reservation(MEMORY_BYTES as u64)
         .cranelift_opt_level(OptLevel::None);
     let engine = Engine::new(&config)?;
-    let mut mods = Vec::new();
-    let mut first_error = None;
+    let mut scan = Discovery::default();
     for dir in dirs {
-        match package(&dir, &engine) {
-            Ok(Some(command)) => mods.push(command),
+        match package(&dir, &engine, &mut scan.disabled) {
+            Ok(Some(command)) => scan.items.push(command),
             Ok(None) => (),
             Err(error) => {
                 // Desktop displays the outer error. Avoid echoing the WAT source from
@@ -98,31 +114,39 @@ pub(super) fn load(root: &Path) -> Result<Vec<InstalledMod>> {
                 let reason = message.lines().next().unwrap_or("Invalid package");
                 let error = anyhow!("Cannot load mod {}: {reason:.256}", dir.display());
                 tracing::warn!("{error}");
-                first_error.get_or_insert(error);
+                scan.errors.push(error.to_string());
             }
         }
     }
-    // A broken neighbour must not disable working commands.
-    if mods.is_empty()
-        && let Some(error) = first_error
-    {
-        return Err(error);
-    }
-    Ok(mods)
+    Ok(scan)
 }
 
-fn package(dir: &Path, engine: &Engine) -> Result<Option<InstalledMod>> {
+fn package(
+    dir: &Path,
+    engine: &Engine,
+    disabled: &mut Vec<String>,
+) -> Result<Option<InstalledMod>> {
     let Some(bytes) = read_file(&dir.join("manifest.toml"), MANIFEST_BYTES)? else {
         return Ok(None);
     };
     let mut manifest: Manifest = toml::from_str(std::str::from_utf8(&bytes)?)
         .map_err(|err| anyhow!("Invalid manifest.toml: {}", err.message()))?;
+    let folder = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid package directory")?
+        .to_owned();
     if !manifest.enabled {
+        disabled.push(folder);
         return Ok(None);
     }
     manifest.validate()?;
     let source = read_file(&dir.join(&manifest.component), COMPONENT_BYTES)?
         .with_context(|| format!("Missing {}", manifest.component))?;
+    let mut hash = Sha256::new();
+    hash.update(Sha256::digest(&bytes));
+    hash.update(&source);
+    let fingerprint = format!("{:x}", hash.finalize());
     let component = Component::new(engine, source)?;
     ensure!(
         component.component_type().imports(engine).next().is_none(),
@@ -131,6 +155,9 @@ fn package(dir: &Path, engine: &Engine) -> Result<Option<InstalledMod>> {
     let linker = Linker::new(engine);
     let component = ExtensionPre::new(linker.instantiate_pre(&component)?)?;
     Ok(Some(InstalledMod {
+        folder,
+        fingerprint,
+        permissions: manifest.permissions,
         name: manifest.name,
         description: manifest.description,
         config: manifest.config.into_iter().collect(),

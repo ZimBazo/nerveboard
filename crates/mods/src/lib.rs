@@ -8,7 +8,7 @@ use anyhow::{Result, bail, ensure};
 use nerveboard_core::{Issue, IssueStatus};
 use wasmtime::{Store, StoreLimits, StoreLimitsBuilder};
 
-pub use install::installed;
+pub use install::{Discovery, discover, installed};
 
 mod bindings {
     wasmtime::component::bindgen!({ world: "extension" });
@@ -27,6 +27,9 @@ const FUEL: u64 = 5_000_000;
 pub struct InstalledMod {
     pub name: String,
     pub description: String,
+    pub folder: String,
+    pub permissions: Vec<String>,
+    pub fingerprint: String,
     config: Vec<(String, String)>,
     component: bindings::ExtensionPre<StoreLimits>,
 }

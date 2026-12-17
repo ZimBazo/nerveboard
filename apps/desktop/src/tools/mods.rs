@@ -1,4 +1,4 @@
-use nerveboard_mods::{InstalledMod, installed};
+use nerveboard_mods::InstalledMod;
 
 use super::*;
 
@@ -31,13 +31,27 @@ impl Catalog {
 }
 
 impl Tools {
+    pub(crate) fn invalidate_mods(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.catalog = Catalog::Unloaded;
+        if self.tab == Tab::Mods {
+            self.reload_mods(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn reload_mods(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.catalog.busy() {
             return;
         }
         self.catalog = Catalog::Loading;
-        let task = self.runtime.spawn_blocking(installed);
-        Self::receive(task, window, cx, |this, result, _, _| {
+        let generation = self.generation;
+        let profile = self.profile.clone();
+        let task = self.runtime.spawn_blocking(move || profile.commands());
+        Self::receive(task, window, cx, move |this, result, _, _| {
+            if this.generation != generation {
+                return;
+            }
             this.catalog = match result {
                 Ok(items) => Catalog::Ready {
                     items,
@@ -65,12 +79,32 @@ impl Tools {
         let client = self.client.clone();
         let space_id = self.space.id;
         let runtime = self.runtime.clone();
+        let generation = self.generation;
+        let profile = self.profile.clone();
         let task = self.runtime.spawn(async move {
+            let command = runtime
+                .spawn_blocking(move || {
+                    profile
+                        .commands()?
+                        .into_iter()
+                        .find(|m| {
+                            m.folder == command.folder && m.fingerprint == command.fingerprint
+                        })
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Пакет изменён или отключён. Проверьте разрешения в настройках."
+                            )
+                        })
+                })
+                .await??;
             let mut issues = client.issues(space_id).await?;
             issues.retain(|issue| issue.space_id == space_id);
             runtime.spawn_blocking(move || command.run(&issues)).await?
         });
-        Self::receive(task, window, cx, |this, result, _, _| {
+        Self::receive(task, window, cx, move |this, result, _, _| {
+            if this.generation != generation {
+                return;
+            }
             if let Catalog::Ready {
                 report: Some(report),
                 ..
@@ -167,6 +201,6 @@ impl Tools {
 
 fn setup(cx: &App) -> Div {
     v_flex().gap_2()
-        .child(note("Укажите в NERVEBOARD_MODS_DIR путь к папке с модами и перезапустите Nervboard.", cx))
+        .child(note("Откройте «Настройки → Мои моды», выберите папку и разрешите нужные отчёты.", cx))
         .child(note("В подпапку мода положите manifest.toml с enabled = true и файл report.wasm или report.wat. Нажмите «Обновить каталог».", cx))
 }
