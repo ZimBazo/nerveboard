@@ -48,7 +48,10 @@ impl NervBot {
     pub async fn probe(base: &str, model: &str, key: &str) -> Result<bool> {
         let model = model.trim();
         ensure!(!model.is_empty(), "Укажите модель.");
-        let basic = json!({"model":model,"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":16});
+        // Reasoning tokens also consume the completion budget on OpenRouter.
+        let router = Self::endpoint(base)? == Self::OPENROUTER;
+        let (text_limit, tool_limit) = if router { (512, 512) } else { (16, 64) };
+        let basic = json!({"model":model,"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":text_limit});
         let response = request(base, key, Some(&basic)).await?;
         ensure!(
             response["choices"][0]["message"]["content"]
@@ -56,7 +59,7 @@ impl NervBot {
                 .is_some_and(|s| !s.trim().is_empty()),
             "Модель не вернула текст."
         );
-        let tools = json!({"model":model,"messages":[{"role":"user","content":"Call ping"}],"max_tokens":64,
+        let tools = json!({"model":model,"messages":[{"role":"user","content":"Call ping"}],"max_tokens":tool_limit,
             "tools":[{"type":"function","function":{"name":"ping","description":"Connection test","parameters":{"type":"object","properties":{}}}}]});
         Ok(request(base, key, Some(&tools)).await.is_ok_and(|v| {
             v["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "ping"
@@ -77,7 +80,13 @@ async fn request(base: &str, key: &str, body: Option<&Value>) -> Result<Value> {
     let http = reqwest::Client::builder()
         .tls_backend_rustls()
         .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(
+            if base == NervBot::OPENROUTER && body.is_some() {
+                60
+            } else {
+                15
+            },
+        ))
         .build()?;
     let req = match body {
         None => http.get(format!("{base}/models")),
