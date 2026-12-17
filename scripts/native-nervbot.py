@@ -86,6 +86,41 @@ def check(ui):
     ui.ready('id:bot-result label:"Модель доступна · вызов инструментов подтверждён"')
 
 
+def run_openrouter(address, data, screens, app):
+    url = "https://openrouter.ai/api/v1"
+    smoke.seed(address)
+    with launcher.desktop(data, screens, app) as ui:
+        switch.select(ui, f"http://{address}")
+        ui.login()
+        ui.ready("id:editor")
+        panel(ui)
+        ui.click("bot-openrouter")
+        ui.ready("id:bot-url", url)
+        ui.click("bot-models")
+        choice = ui.element("id:bot-choice-0")["label"]
+        assert "/" in choice
+        ui.capture("openrouter-models")
+        ui.click("bot-choice-0")
+        ui.ready("id:bot-model", choice)
+        ui.click("bot-key")
+        ui.command(f"type {KEY}")
+        ui.click("bot-save")
+        ui.ready('id:bot-result label:"Настройки сохранены"')
+    account = keychain_account(data)
+    assert present(account)
+    with launcher.desktop(data, screens, app) as ui:
+        ui.login()
+        ui.ready("id:editor")
+        panel(ui)
+        ui.ready("id:bot-url", url)
+        ui.ready("id:bot-model", choice)
+        ui.capture("openrouter-restored")
+        ui.click("bot-delete")
+        ui.ready('id:bot-result label:"Ключ удалён"')
+    assert not present(account)
+    print(f"OpenRouter restored {choice}")
+
+
 def run(address, data, provider, screens, app):
     provider.expected_key = KEY
     url = f"http://127.0.0.1:{provider.server_port}/v1"
@@ -166,7 +201,10 @@ if __name__ == "__main__":
             with smoke.isolated_server() as address, tempfile.TemporaryDirectory() as data:
                 with (launcher.bundle() if "--bundle" in sys.argv else nullcontext()) as app:
                     try:
-                        run(address, data, provider, screens, app)
+                        if "--openrouter" in sys.argv:
+                            run_openrouter(address, data, screens, app)
+                        else:
+                            run(address, data, provider, screens, app)
                     finally:
                         # Only the generated test profile can have a record in this temporary directory.
                         if list((Path(data) / "nervbot-v1").glob("*.json")):

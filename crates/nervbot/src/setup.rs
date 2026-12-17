@@ -3,6 +3,8 @@ use reqwest::{StatusCode, Url};
 use serde_json::Value;
 
 impl NervBot {
+    pub const OPENROUTER: &'static str = "https://openrouter.ai/api/v1";
+
     pub fn endpoint(value: &str) -> Result<String> {
         let url = Url::parse(value.trim()).context("Проверьте адрес API.")?;
         let local = matches!(url.host_str(), Some("localhost" | "[::1]"))
@@ -64,9 +66,12 @@ impl NervBot {
 
 async fn request(base: &str, key: &str, body: Option<&Value>) -> Result<Value> {
     let base = NervBot::endpoint(base)?;
+    // OpenRouter publishes its catalogue without authentication. Never attach a
+    // stored token to this request, even if one is available.
+    let public_catalog = body.is_none() && base == NervBot::OPENROUTER;
     let key = key.trim();
     ensure!(
-        !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
+        public_catalog || (!key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())),
         "Проверьте API-ключ."
     );
     let http = reqwest::Client::builder()
@@ -78,7 +83,12 @@ async fn request(base: &str, key: &str, body: Option<&Value>) -> Result<Value> {
         None => http.get(format!("{base}/models")),
         Some(body) => http.post(format!("{base}/chat/completions")).json(body),
     };
-    let response = req.bearer_auth(key).send().await.map_err(|e| {
+    let req = if public_catalog {
+        req
+    } else {
+        req.bearer_auth(key)
+    };
+    let response = req.send().await.map_err(|e| {
         if e.is_timeout() {
             anyhow!("Истекло время ожидания.")
         } else {

@@ -6,7 +6,7 @@ use crate::{
     tools::Tools,
 };
 use gpui_kit::component::{
-    Sizable,
+    Selectable, Sizable,
     input::{Input, InputEvent, InputState},
 };
 use nerveboard_nervbot::NervBot;
@@ -127,30 +127,36 @@ impl Form {
         };
         let presets = [
             ("bot-openai", "OpenAI", OPENAI),
+            ("bot-openrouter", "OpenRouter", NervBot::OPENROUTER),
             ("bot-local", "Локальный", LOCAL),
             ("bot-custom", "Другой API", ""),
         ];
+        let endpoint = url.trim().trim_end_matches('/');
+        let selected = presets
+            .iter()
+            .find(|(_, _, addr)| *addr == endpoint)
+            .map_or("bot-custom", |(id, _, _)| *id);
         column()
             .gap_2()
-            .child(
-                row()
-                    .gap_2()
-                    .child(caption("Провайдер"))
-                    .children(presets.into_iter().map(|(id, label, addr)| {
-                        Button::new(id)
-                            .small()
-                            .label(label)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                if let Some(s) = &app.settings {
+            .child(row().gap_2().flex_wrap().children(presets.into_iter().map(
+                |(id, label, addr)| {
+                    Button::new(id)
+                        .small()
+                        .label(label)
+                        .selected(id == selected)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if let Some(s) = &app.settings {
+                                if s.bot.url.read(cx).value().as_str() != addr {
                                     s.bot
                                         .url
                                         .update(cx, |input, cx| input.set_value(addr, window, cx));
-                                    window.focus(&s.bot.url.focus_handle(cx), cx);
                                 }
-                            }))
-                    })),
-            )
+                                window.focus(&s.bot.url.focus_handle(cx), cx);
+                            }
+                        }))
+                },
+            )))
             .child(caption("Адрес API модели · OpenAI Chat Completions"))
             .child(Input::new(&self.url).id("bot-url").disabled(busy))
             .child(caption(if matches {
@@ -176,6 +182,7 @@ impl Form {
                             let name = model.clone();
                             list_item(("bot-choice", i), Glyph::Bot, model, false)
                                 .test_support()
+                                .aria_label(model.clone())
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     if !app.busy
                                         && let Some(s) = &mut app.settings
@@ -244,6 +251,9 @@ impl Desktop {
             async move {
                 if matches!(action, Action::Models | Action::Check) {
                     let url = NervBot::endpoint(&url)?;
+                    if matches!(action, Action::Models) && url == NervBot::OPENROUTER {
+                        return Ok(Outcome::Models(NervBot::models(&url, "").await?));
+                    }
                     let target = url.clone();
                     let key = tokio::task::spawn_blocking(move || {
                         profile.key(saved.as_ref(), &target, input)

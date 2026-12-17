@@ -441,3 +441,20 @@ async fn discovery_and_probe_keep_workspace_out_of_requests() {
     let error = NervBot::models(&url, "fake").await.unwrap_err().to_string();
     assert_eq!(error, "Провайдер отклонил API-ключ.");
 }
+
+#[tokio::test]
+async fn anonymous_catalog_does_not_allow_anonymous_probes_or_other_endpoints() {
+    for error in [
+        NervBot::probe(NervBot::OPENROUTER, "test", "")
+            .await
+            .unwrap_err(),
+        NervBot::models("https://openrouter.ai/api/v1/other", "")
+            .await
+            .unwrap_err(),
+        NervBot::models("https://api.openai.com/v1", "")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), "Проверьте API-ключ.");
+    }
+}
