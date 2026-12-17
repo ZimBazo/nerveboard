@@ -44,6 +44,17 @@ impl Desktop {
         self.section = section;
     }
 
+    pub(crate) fn access_denied(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(window, cx);
+        self.reload_navigation(
+            self.workspace.as_ref().map(|w| w.id),
+            self.space.as_ref().map(|s| s.id),
+            true,
+            window,
+            cx,
+        );
+    }
+
     pub fn reload(
         &mut self,
         workspace_id: Option<Uuid>,
@@ -51,7 +62,31 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || !self.can_leave(cx) {
+        self.reload_navigation(workspace_id, space_id, false, window, cx);
+    }
+
+    fn can_reload_navigation(&mut self, denied: bool, cx: &mut Context<Self>) -> bool {
+        if self.can_leave(cx) {
+            return true;
+        }
+        if denied {
+            self.fail(
+                "Недостаточно прав. После синхронизации заметки обновите списки.",
+                cx,
+            );
+        }
+        false
+    }
+
+    fn reload_navigation(
+        &mut self,
+        workspace_id: Option<Uuid>,
+        space_id: Option<Uuid>,
+        denied: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || !self.can_reload_navigation(denied, cx) {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -85,15 +120,18 @@ impl Desktop {
                 };
                 Ok((workspaces, workspace, spaces, space, pages))
             },
-            |app, (workspaces, workspace, spaces, space, pages), window, cx| {
+            move |app, (workspaces, workspace, spaces, space, pages), window, cx| {
                 // A keystroke may have arrived while the HTTP request was in flight.
-                if !app.can_leave(cx) {
+                if !app.can_reload_navigation(denied, cx) {
                     return;
                 }
                 app.workspaces = workspaces;
                 app.workspace = workspace;
                 app.spaces = spaces;
                 app.set_space(space, pages, window, cx);
+                if denied {
+                    app.fail("Недостаточно прав. Список команд и роли обновлены.", cx);
+                }
             },
         );
     }
@@ -252,6 +290,21 @@ impl Desktop {
             });
             cx.subscribe_in(&people, window, Self::team_role_changed)
                 .detach();
+            cx.subscribe_in(
+                &people,
+                window,
+                |app, source, _: &people::AccessDenied, window, cx| {
+                    if app.people.as_ref() == Some(source)
+                        && !app.busy
+                        && app.section == Section::People
+                        && app.dialog.is_none()
+                        && app.settings.is_none()
+                    {
+                        app.access_denied(window, cx);
+                    }
+                },
+            )
+            .detach();
             self.people = Some(people);
         }
         self.set_section(Section::People, cx);
@@ -375,7 +428,14 @@ impl Desktop {
                             .mx_4()
                             .mt_2()
                             .gap_1()
-                            .child(div().flex_1().child(warning(error)))
+                            .child(
+                                div().flex_1().child(
+                                    warning(error)
+                                        .id("shell-error")
+                                        .test_support()
+                                        .aria_label(error.to_owned()),
+                                ),
+                            )
                             .child(icon_button("dismiss-error", Glyph::X, "Закрыть").on_click(
                                 cx.listener(|app, _, _, cx| {
                                     app.error = None;

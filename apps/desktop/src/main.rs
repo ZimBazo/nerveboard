@@ -110,6 +110,14 @@ impl Desktop {
                 app.busy = false;
                 match result {
                     Ok(value) => success(app, value, window, cx),
+                    Err(error)
+                        if app.dialog.as_ref().is_some_and(Dialog::manages_access)
+                            && error
+                                .downcast_ref::<ApiError>()
+                                .is_some_and(|e| e.code == "forbidden") =>
+                    {
+                        app.access_denied(window, cx);
+                    }
                     Err(error) => app.fail(describe_error(&error), cx),
                 }
                 cx.notify();

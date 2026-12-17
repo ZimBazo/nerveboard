@@ -1,4 +1,5 @@
 """Shared GPUI driver for signed test bundles launched by macOS."""
+import mmap
 import os
 import shutil
 import subprocess
@@ -14,6 +15,10 @@ smoke = switch.smoke
 @contextmanager
 def bundle():
     """Launch a signed test bundle through Launch Services, with an isolated data directory."""
+    # Packaging replaces the debug executable with one without the stdin driver.
+    with smoke.CLIENT.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        if image.find(b"GPUI_KIT_DRIVER") < 0:
+            raise RuntimeError("Build nerveboard-desktop with --features native-tests before launching the bundle")
     with tempfile.TemporaryDirectory() as root:
         app = Path(root) / "Nervboard.app"
         mac = app / "Contents/MacOS"

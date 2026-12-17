@@ -50,6 +50,10 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    pub(crate) fn manages_access(&self) -> bool {
+        self.form.members() || self.form == Form::Space
+    }
+
     pub(crate) fn update_team_role(&mut self, role: Role) {
         if self.form == Form::SpaceMembers {
             self.actor = role;

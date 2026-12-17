@@ -29,6 +29,9 @@ use uuid::Uuid;
 use self::roster::{Change, Person, Roster, Scope};
 use crate::ui::role_label;
 
+pub(crate) struct AccessDenied;
+impl gpui::EventEmitter<AccessDenied> for People {}
+
 pub(crate) struct TeamRoleChanged {
     pub id: Uuid,
     pub role: Role,
@@ -120,7 +123,15 @@ impl People {
             let _ = view.update(cx, |this, cx| {
                 match result {
                     Ok(value) => success(this, value, cx),
-                    Err(error) => this.failed(&error),
+                    Err(error) => {
+                        this.failed(&error);
+                        if error
+                            .downcast_ref::<ApiError>()
+                            .is_some_and(|api| api.code == "forbidden")
+                        {
+                            cx.emit(AccessDenied);
+                        }
+                    }
                 }
                 cx.notify();
             });
