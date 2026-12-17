@@ -399,3 +399,45 @@ async fn provider_error_keeps_http_status_and_omits_response_body() {
     assert!(err.to_string().contains("401"));
     assert!(!format!("{err:#}").contains("fixture-key"));
 }
+
+#[test]
+fn setup_limits_plain_http_to_loopback() {
+    for url in [
+        "http://localhost:9000/v1",
+        "http://[::1]/v1",
+        "https://ai.example.org/v1",
+    ] {
+        assert!(NervBot::endpoint(url).is_ok());
+    }
+    for url in [
+        "http://localhost.example.org",
+        "http://192.168.1.2",
+        "https://key@example.org",
+        "https://example.org/?key=value",
+    ] {
+        assert!(NervBot::endpoint(url).is_err());
+    }
+}
+
+#[tokio::test]
+async fn discovery_and_probe_keep_workspace_out_of_requests() {
+    let mut provider = Fixture::serve(vec![
+        (200, json!({"data":[{"id":"z"},{"id":"a"},{"id":"a"}]})),
+        (200, json!({"choices":[{"message":{"content":"ok"}}]})),
+        (400, json!({"error":"tools unsupported"})),
+        (401, json!({"error":"private provider details"})),
+    ])
+    .await;
+    let url = format!("{}/v1/", provider.url);
+    assert_eq!(NervBot::models(&url, "fake").await.unwrap(), ["a", "z"]);
+    assert_eq!(provider.next().line, "GET /v1/models HTTP/1.1");
+    assert!(!NervBot::probe(&url, "z", "fake").await.unwrap());
+    for text in ["Reply OK", "Call ping"] {
+        let r = provider.next();
+        assert_eq!(r.body["model"], "z");
+        assert_eq!(r.body["messages"], json!([{"role":"user","content":text}]));
+        assert_eq!(r.authorization, "Bearer fake");
+    }
+    let error = NervBot::models(&url, "fake").await.unwrap_err().to_string();
+    assert_eq!(error, "Провайдер отклонил API-ключ.");
+}

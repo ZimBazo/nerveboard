@@ -60,16 +60,16 @@ impl NervBot {
         let api_key = api_key.trim();
         ensure!(
             !model.is_empty() && !model.contains(char::is_control),
-            "Проверьте NERVBOT_MODEL."
+            "Укажите модель NervBot."
         );
         ensure!(
             !api_key.is_empty() && api_key.bytes().all(|b| b.is_ascii_graphic()),
-            "Проверьте NERVBOT_API_KEY."
+            "Проверьте API-ключ NervBot."
         );
 
         // An explicit target bypasses genai's model-based provider and key discovery.
         let target = ServiceTarget {
-            endpoint: Endpoint::from_owned(format!("{}/", url)),
+            endpoint: Endpoint::from_owned(format!("{url}/")),
             model: ModelIden::new(AdapterKind::OpenAI, model),
             auth: AuthData::from_single(api_key),
         };

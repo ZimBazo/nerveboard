@@ -48,7 +48,12 @@ enum Change {
 }
 
 impl Assistant {
-    pub(super) fn new(profile:crate::bot_profile::Profile,runtime: &Handle, window: &mut Window, cx: &mut Context<Tools>) -> Self {
+    pub(super) fn new(
+        profile: crate::bot_profile::Profile,
+        runtime: &Handle,
+        window: &mut Window,
+        cx: &mut Context<Tools>,
+    ) -> Self {
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 7)
@@ -66,7 +71,7 @@ impl Assistant {
             },
         )
         .detach();
-        let task = runtime.spawn_blocking(move ||profile.load());
+        let task = runtime.spawn_blocking(move || profile.load());
         Tools::receive(task, window, cx, |this, result, _, _| {
             this.assistant.connection = match result {
                 Ok(Some(bot)) => Connection::Ready(bot),
@@ -168,13 +173,13 @@ impl Tools {
     }
 
     pub(super) fn bot_panel(&self, cx: &Context<Self>) -> Div {
-        match &self.assistant.connection {
+        let recipient = match &self.assistant.connection {
             Connection::Checking => return v_flex().items_center().child(Spinner::new().small()),
             Connection::Disconnected { expanded, error } => {
                 return Self::disconnected(*expanded, error.as_ref(), cx);
             }
-            Connection::Ready(_) => {}
-        }
+            Connection::Ready(bot) => bot.recipient(),
+        };
         let mut panel = v_flex().gap_4().child(
             v_flex()
                 .gap_1()
@@ -186,7 +191,7 @@ impl Tools {
                             row.child(note("Только чтение", cx))
                         }),
                 )
-                .when_some(match &self.assistant.connection { Connection::Ready(bot)=>Some(bot.recipient()), _=>None },|panel,url|panel.child(note(format!("Получатель · {url}"),cx)))
+                .child(note(format!("Получатель · {recipient}"), cx))
                 .child(note(DISCLOSURE, cx)),
         );
         let count = self
@@ -259,7 +264,7 @@ impl Tools {
         let description = if error.is_some() {
             "Проверьте настройки провайдера в инструкции по подключению."
         } else {
-            "Чтобы задавать вопросы о задачах, подключите модель со своим API-ключом."
+            "Откройте «Настройки → NervBot», выберите модель и сохраните API-ключ."
         };
         let (label, icon) = if expanded {
             ("Скрыть инструкцию", IconName::ChevronUp)
@@ -301,8 +306,8 @@ impl Tools {
                         .when_some(error, |steps, message| steps.child(problem(message.clone(), cx)))
                         .child("1. Создайте API-ключ у провайдера с поддержкой OpenAI Chat Completions.")
                         .child("2. Откройте Настройки → NervBot, выберите модель и сохраните ключ.")
-                        .child("Для запуска через терминал также доступны переменные окружения.").child(settings(cx))
-                        ,
+                        .child("Для запуска через терминал также доступны переменные окружения.")
+                        .child(settings(cx)),
                 )
             })
     }

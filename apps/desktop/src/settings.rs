@@ -1,3 +1,4 @@
+mod bot;
 use crate::{Desktop, dialogs::Form, shell::list_item, ui::*};
 use gpui::{prelude::*, *};
 use gpui_kit::{
@@ -14,11 +15,13 @@ enum Tab {
     Profile,
     Connection,
     Teams,
+    Bot,
 }
 
 pub(crate) struct Settings {
     tab: Tab,
     verified: bool,
+    bot: bot::Form,
 }
 
 fn field(id: &'static str, label: &str, value: &str) -> impl IntoElement + use<> {
@@ -36,7 +39,12 @@ impl Desktop {
         if self.busy || self.dialog.is_some() {
             return;
         }
+        let (Some(client), Some(user)) = (&self.client, &self.user) else {
+            return;
+        };
+        let profile = crate::bot_profile::Profile::new(client.server_url(), user.id);
         self.settings = Some(Settings {
+            bot: bot::Form::new(profile, window, cx),
             tab: Tab::Profile,
             verified: false,
         });
@@ -134,6 +142,7 @@ impl Desktop {
                 "Подключение",
                 Tab::Connection,
             ))
+            .child(nav("settings-bot", Glyph::Bot, "NervBot", Tab::Bot))
             .when(manage, |this| {
                 this.child(caption("КОМПАНИЯ").mt_3())
                     .child(
@@ -154,6 +163,7 @@ impl Desktop {
             Tab::Profile => "Профиль",
             Tab::Connection => "Подключение",
             Tab::Teams => "Команды",
+            Tab::Bot => "NervBot",
         };
         let content = column()
             .id("settings-body")
@@ -203,6 +213,7 @@ impl Desktop {
                         }),
                 )
                 .child(caption(switch_hint)),
+            Tab::Bot => content.gap_2().child(settings.bot.panel(self.busy, cx)),
             Tab::Teams if manage => content
                 .child(caption("Доступные команды компании"))
                 .children(self.spaces.iter().map(|s| {
@@ -247,7 +258,7 @@ impl Desktop {
             )
             .when_some(self.error.as_deref(), |this, e| this.child(warning(e)))
             .child(body)
-            .when(tab != Tab::Teams, |this| {
+            .when(matches!(tab, Tab::Profile | Tab::Connection), |this| {
                 this.child(
                     row().border_t_1().border_color(rgb(LINE)).pt_3().child(
                         Button::new("settings-logout")
@@ -262,8 +273,8 @@ impl Desktop {
                 )
             });
         let panel = row()
-            .w(px(750.))
-            .h(px(460.))
+            .w(px(800.))
+            .h(px(540.))
             .bg(rgb(PAPER))
             .rounded(px(13.))
             .shadow_lg()
