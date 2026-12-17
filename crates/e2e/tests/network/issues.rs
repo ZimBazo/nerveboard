@@ -35,7 +35,7 @@ async fn concurrent_issue_creation_retries_share_one_task_and_key() -> Result<()
             alice.create_issue_once(space.id, request, &draft),
         )?;
         assert_eq!(retry, first);
-        assert_eq!(bob.issues(space.id).await?, [first.clone()]);
+        assert_eq!(bob.issues(space.id).await?, std::slice::from_ref(&first));
         assert_eq!(first.key, "DEL-1");
 
         let bob_issue = bob.create_issue_once(space.id, request, &draft).await?;
@@ -117,7 +117,7 @@ async fn issue_assignees_are_versioned_members_of_the_same_space() -> Result<()>
             bob_user.display_name
         );
         assert_eq!(bob.issue(issue.id).await?, assigned);
-        assert_eq!(bob.issues(space.id).await?, [assigned.clone()]);
+        assert_eq!(bob.issues(space.id).await?, std::slice::from_ref(&assigned));
         expect_error(
             alice
                 .update_issue(issue.id, &update(issue.version, IssueAssignment::Set(None)))

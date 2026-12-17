@@ -177,7 +177,7 @@ impl Editor {
                 let selection = input.selected_range();
                 let reversed = input.is_selection_reversed();
                 let scroll = input.scroll_offset();
-                let shift = remap_offsets(&value, text);
+                let shift = nerveboard_live::remap_offsets(&value, text);
                 // Kit's set_value is silent, but resets both selection and scroll.
                 input.set_value(text.clone(), window, cx);
                 input.set_selected_range_with_direction(
@@ -473,31 +473,5 @@ impl Render for Editor {
                 this.child(caption(format!("Версия {}", self.state.revision)).pl(px(10.)))
             });
         row().size_full().px(px(50.)).justify_center().child(body)
-    }
-}
-
-// Input selections use byte offsets. Preserve the endpoints in the unchanged
-// prefix and suffix. Keep the caret before a simultaneous insertion at its edge.
-fn remap_offsets(old: &str, new: &str) -> impl Fn(usize) -> usize {
-    let prefix = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    let suffix = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
-    move |offset| {
-        if offset <= prefix {
-            offset
-        } else {
-            new_end + offset.saturating_sub(old_end)
-        }
     }
 }

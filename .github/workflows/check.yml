@@ -44,7 +44,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - name: Lint workspace including GPUI tests
+        run: cargo clippy --locked --workspace --all-targets --features nerveboard-desktop/native-tests -- -D warnings
       # GPUI Kit enables runtime_shaders, so the build only needs the macOS SDK.
       - run: cargo build --locked -p nerveboard-desktop
       - name: Run desktop tests including the headless GPUI board test

@@ -106,7 +106,10 @@ async fn rename_and_archive_update_open_notes_without_changing_their_text() -> R
         assert_eq!(recv(&mut reader).await?, metadata(archived.clone()));
         assert_eq!(recv(&mut writer).await?, metadata(archived.clone()));
         assert!(bob.pages(space.id).await?.is_empty());
-        assert_eq!(bob.all_pages(space.id).await?, [archived.clone()]);
+        assert_eq!(
+            bob.all_pages(space.id).await?,
+            std::slice::from_ref(&archived)
+        );
         assert_eq!(
             bob.page(page.id).await?,
             Snapshot {

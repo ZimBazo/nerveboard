@@ -62,13 +62,13 @@ async fn archived_issue_links_require_current_space_membership() -> Result<()> {
         assert_eq!(bob.issue(issue.id).await?, archived);
         assert!(bob.issues(space.id).await?.is_empty());
         let all = bob.all_issues(space.id).await?;
-        assert_eq!(all, [archived.clone()]);
+        assert_eq!(all, std::slice::from_ref(&archived));
         assert_eq!(
             referenced_issues(&Note::from_snapshot(&before.update)?.text(), &all),
             [&archived]
         );
         assert_eq!(bob.page(page.id).await?, before);
-        assert_eq!(bob.board(space.id).await?, [card.clone()]);
+        assert_eq!(bob.board(space.id).await?, std::slice::from_ref(&card));
         assert_eq!(alice.add_shape(space.id, &card).await?, card);
         expect_error(
             alice.add_shape(space.id, &issue_card(issue.id)).await,

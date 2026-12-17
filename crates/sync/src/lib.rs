@@ -2,6 +2,7 @@
 //! both raw Yjs Update V1 bytes. Only the local replica owns its undo history.
 
 mod diff;
+pub use diff::remap_offsets;
 
 use std::panic::{UnwindSafe, catch_unwind};
 use std::sync::LazyLock;

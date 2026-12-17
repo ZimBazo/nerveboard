@@ -6,18 +6,51 @@ use y_octo::{TextDelta, TextDeltaOp, TextInsert};
 // Match complete Unicode scalars, slice at UTF-8 boundaries and address the
 // Yjs sequence in UTF-16 code units. Newlines are ordinary text in the node.
 pub(super) fn delta(old: &str, new: &str) -> TextDelta {
-    let prefix = common_bytes(old.chars(), new.chars());
     let mut ops = Vec::with_capacity(3);
+    visit_changes(old, new, |tag, part| ops.push(operation(tag, part)));
+    ops
+}
+
+/// Map UTF-8 byte offsets through the same unchanged runs used for edits.
+/// A caret on an insertion boundary stays before the inserted text.
+pub fn remap_offsets(old: &str, new: &str) -> impl Fn(usize) -> usize + use<> {
+    let mut runs = Vec::new();
+    let (mut before, mut after) = (0, 0);
+    let suffix = visit_changes(old, new, |tag, part| match tag {
+        ChangeTag::Equal => {
+            runs.push((before, after, part.len()));
+            before += part.len();
+            after += part.len();
+        }
+        ChangeTag::Insert => after += part.len(),
+        ChangeTag::Delete => before += part.len(),
+    });
+    runs.push((before, after, suffix));
+    move |offset| {
+        if offset == 0 {
+            return 0;
+        }
+        for &(start, target, len) in &runs {
+            if offset <= start + len {
+                return target + offset.saturating_sub(start);
+            }
+        }
+        after
+    }
+}
+
+fn visit_changes(old: &str, new: &str, mut visit: impl FnMut(ChangeTag, &str)) -> usize {
+    let prefix = common_bytes(old.chars(), new.chars());
     if prefix > 0 {
-        ops.push(operation(ChangeTag::Equal, &old[..prefix]));
+        visit(ChangeTag::Equal, &old[..prefix]);
     }
     let (old, new) = (&old[prefix..], &new[prefix..]);
     let suffix = common_bytes(old.chars().rev(), new.chars().rev());
     let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
     if old.is_empty() {
-        ops.push(operation(ChangeTag::Insert, new));
+        visit(ChangeTag::Insert, new);
     } else if new.is_empty() {
-        ops.push(operation(ChangeTag::Delete, old));
+        visit(ChangeTag::Delete, old);
     } else {
         // A paste or multi-cursor edit can change several separate ranges.
         // Preserve unchanged runs between them, bounding work on large rewrites.
@@ -27,11 +60,11 @@ pub(super) fn delta(old: &str, new: &str) -> TextDelta {
         let remap = TextDiffRemapper::from_text_diff(&diff, old, new);
         for op in diff.ops() {
             for (tag, part) in remap.iter_slices(op) {
-                ops.push(operation(tag, part));
+                visit(tag, part);
             }
         }
     }
-    ops
+    suffix
 }
 
 // A V1 varuint takes at most 10 bytes. The commit header, the framing of a
@@ -77,4 +110,15 @@ fn operation(tag: ChangeTag, part: &str) -> TextDeltaOp {
             format: None,
         },
     }
+}
+
+#[test]
+fn selection_between_remote_edits() {
+    let shift = remap_offsets("abCDxy", "a!bCDx?y");
+    assert_eq!(shift(3), 4);
+    assert_eq!((shift(4), shift(2)), (5, 3));
+    let shift = remap_offsets("а🦀б", "яа🦀б!");
+    assert_eq!(shift("а🦀".len()), "яа🦀".len());
+    assert_eq!(remap_offsets("ab", "a!b")(1), 1);
+    assert_eq!(remap_offsets("abc", "")(2), 0);
 }

@@ -10,8 +10,8 @@ use anyhow::{Context, Result, ensure};
 use nerveboard_client::Client;
 use nerveboard_core::{ClientMessage, MAX_UPDATE_BYTES, Page};
 use nerveboard_outbox::Scope;
-pub use nerveboard_sync::Error as EditError;
 use nerveboard_sync::Note;
+pub use nerveboard_sync::{Error as EditError, remap_offsets};
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 

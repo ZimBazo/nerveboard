@@ -192,6 +192,19 @@ def exercise(a, b, snapshot):
     if snapshot() != saved:
         raise RuntimeError("Server snapshot changed while reopening the note")
 
+    # A single remote replacement inserts text on both sides of the caret.
+    b.click("editor")
+    b.command("key cmd-a")
+    b.command("type abCDxy")
+    a.ready(smoke.NOTE_INPUT, "abCDxy")
+    a.at_end()
+    a.command("key left left left")
+    b.command("key cmd-a")
+    b.command("type a!bCDx?y")
+    a.ready(smoke.NOTE_INPUT, "a!bCDx?y")
+    a.command("type Z")
+    synced("12-caret", "a!bCZDx?y")
+
 
 def abort(signum, frame):
     raise RuntimeError("90 second timeout" if signum == signal.SIGALRM else "Terminated")
