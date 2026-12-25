@@ -16,7 +16,7 @@ use links::Links;
 use nerveboard_client::Client;
 use nerveboard_core::Page;
 use nerveboard_live::{LiveNote, LiveState};
-use surface::{BlockSurface, SurfaceChanged};
+use surface::{BlockSurface, GroupAction, SurfaceChanged};
 use tokio::runtime::Handle;
 
 use crate::{shell::OpenIssue, ui::*};
@@ -170,6 +170,83 @@ impl Editor {
         self.surface_changed(cx);
     }
 
+    fn group_commands(&self, cx: &Context<Self>) -> Option<Div> {
+        let surface = self.surface.read(cx);
+        let range = surface.group_range()?;
+        let view = surface.state().blocks.as_ref()?;
+        let displayed = view.displayed;
+        let heading = range.len() == 1
+            && matches!(
+                view.blocks[range.start].kind,
+                nerveboard_live::BlockKind::Heading | nerveboard_live::BlockKind::Heading2
+            );
+        let button = |id: &'static str, label: &'static str, hint: &'static str, action| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .label(label)
+                .tooltip(hint)
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    editor.surface.update(cx, |s, cx| {
+                        if s.state()
+                            .blocks
+                            .as_ref()
+                            .is_some_and(|v| v.displayed == displayed)
+                        {
+                            s.group_action(action, window, cx);
+                        }
+                    });
+                    editor.focus(window, cx);
+                }))
+        };
+        Some(
+            row()
+                .flex_wrap()
+                .gap_1()
+                .child(caption(format!("Выбрано блоков: {}", range.len())))
+                .when(heading, |this| {
+                    this.child(button(
+                        "group-section",
+                        "Весь раздел",
+                        "Выделить раздел (⌘⇧J)",
+                        GroupAction::Section,
+                    ))
+                })
+                .child(button(
+                    "group-copy",
+                    "Копировать",
+                    "Копировать блоки (⌘C)",
+                    GroupAction::Copy,
+                ))
+                .when(self.can_edit() && surface.group_writable(), |this| {
+                    this.child(button(
+                        "group-cut",
+                        "Вырезать",
+                        "Вырезать блоки (⌘X)",
+                        GroupAction::Cut,
+                    ))
+                    .child(button(
+                        "group-paste",
+                        "Вставить ниже",
+                        "Вставить после группы (⌘V)",
+                        GroupAction::Paste,
+                    ))
+                    .child(button(
+                        "group-duplicate",
+                        "Дублировать",
+                        "Дублировать блоки (⌘D)",
+                        GroupAction::Duplicate,
+                    ))
+                    .child(button(
+                        "group-delete",
+                        "Удалить",
+                        "Удалить блоки (Delete)",
+                        GroupAction::Delete,
+                    ))
+                }),
+        )
+    }
+
     fn status(&self, cx: &App) -> Div {
         let surface = self.surface.read(cx);
         let state = surface.state();
@@ -262,17 +339,23 @@ impl Render for Editor {
         let state = surface.state();
         let held = state.held > 0 || self.resolution.awaiting_queue();
         let show_error = !(self.resolution.awaiting_queue() || state.rejection.is_some());
-        let toolbar = row()
-            .w_full()
-            .flex_wrap()
-            .gap_2()
-            .child(self.status(cx))
-            .child(div().flex_1())
-            .child(self.kind_picker(cx))
-            .when(editable, |this| {
-                this.child(self.create_issue_button(cx))
-                    .child(self.link_button(cx))
-                    .child(
+        let group = self.group_commands(cx);
+        let grouped = group.is_some();
+        let toolbar =
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap_2()
+                .child(self.status(cx))
+                .child(div().flex_1())
+                .when_some(group, |this, commands| this.child(commands))
+                .when(!grouped, |this| this.child(self.kind_picker(cx)))
+                .when(editable && !grouped, |this| {
+                    this.child(self.create_issue_button(cx))
+                        .child(self.link_button(cx))
+                })
+                .when(editable, |this| {
+                    this.child(
                         Button::new("undo")
                             .small()
                             .ghost()
@@ -298,8 +381,12 @@ impl Render for Editor {
                         Button::new("block-up")
                             .small()
                             .ghost()
-                            .label("Блок выше")
-                            .tooltip("Переместить текущий блок (⌥↑)")
+                            .label(if grouped {
+                                "Выше"
+                            } else {
+                                "Блок выше"
+                            })
+                            .tooltip("Переместить выше (⌥↑)")
                             .disabled(!up)
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.move_block(false, window, cx)
@@ -309,17 +396,22 @@ impl Render for Editor {
                         Button::new("block-down")
                             .small()
                             .ghost()
-                            .label("Блок ниже")
-                            .tooltip("Переместить текущий блок (⌥↓)")
+                            .label(if grouped {
+                                "Ниже"
+                            } else {
+                                "Блок ниже"
+                            })
+                            .tooltip("Переместить ниже (⌥↓)")
                             .disabled(!down)
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.move_block(true, window, cx)
                             })),
                     )
-            })
-            .when(!editable, |this| this.child(caption("Только чтение")));
+                })
+                .when(!editable, |this| this.child(caption("Только чтение")));
         let body = column().size_full().min_h_0().min_w_0().max_w(px(920.)).gap_3().pt(px(24.)).pb(px(14.))
             .child(toolbar)
+            .when_some(surface.group_error, |this, msg| this.child(warning(msg).id("group-refused").test_support()))
             .when(self.surface.read(cx).kind_refused, |this| this.child(warning("Тип не изменён. Проверьте блок и выберите тип заново.").id("block-kind-refused").test_support()))
             .when(self.surface.read(cx).bold_refused, |this| this.child(warning("Начертание не изменено. Проверьте выделение и доступ к заметке.").id("block-bold-refused").test_support()))
             .when(editable && self.links.picking, |this| this.child(self.picker(cx)))

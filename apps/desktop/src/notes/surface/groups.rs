@@ -1,6 +1,16 @@
 use super::*;
 use nerveboard_live::Block;
 
+#[derive(Clone, Copy)]
+pub(in crate::notes) enum GroupAction {
+    Section,
+    Copy,
+    Cut,
+    Paste,
+    Duplicate,
+    Delete,
+}
+
 /// Keep every ID, including empty rows. A peer insertion between the two
 /// endpoints must never become part of a later structural command.
 pub(super) struct Group {
@@ -18,6 +28,10 @@ impl Group {
 }
 
 impl BlockSurface {
+    pub(in crate::notes) fn group_writable(&self) -> bool {
+        self.input.structural_ready()
+    }
+
     pub(in crate::notes) fn group_range(&self) -> Option<Range<usize>> {
         self.group
             .as_ref()?
@@ -82,6 +96,7 @@ impl BlockSurface {
         self.dragging = false;
         self.preferred_x = None;
         self.reveal = true;
+        self.group_error = None;
         self.bold_refused = false;
         window.notify_text_selection_changed(&self.focus);
         cx.emit(SurfaceChanged);
@@ -165,15 +180,149 @@ impl BlockSurface {
     }
 
     pub(super) fn copy_selection(&self, cx: &mut Context<Self>) {
-        let text = if let Some(view) = &self.state().blocks
+        if let Some(view) = &self.state().blocks
             && let Some(range) = self.group_range()
         {
-            nerveboard_live::recovery::readable_blocks(&view.blocks[range])
+            let blocks = &view.blocks[range];
+            let item = clipboard::encode(blocks).unwrap_or_else(|| {
+                ClipboardItem::new_string(nerveboard_live::recovery::readable_blocks(blocks))
+            });
+            cx.write_to_clipboard(item);
         } else if let Some(text) = self.input.projection.slice(self.input.selected.clone()) {
-            text
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub(super) fn move_destination(&self, down: bool) -> Option<usize> {
+        let range = if self.group.is_some() {
+            self.group_range()?
+        } else {
+            let index = self.row_at_head()?;
+            index..index + 1
+        };
+        if down {
+            (range.end < self.input.projection.rows.len()).then_some(range.end + 1)
+        } else {
+            range.start.checked_sub(1)
+        }
+    }
+
+    pub(super) fn move_group(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(group) = &self.group else { return };
+        let before = self
+            .input
+            .projection
+            .rows
+            .get(index)
+            .map(|(id, _)| id.clone());
+        self.apply_group(
+            BlockCommand::MoveBlocksBefore {
+                blocks: group.ids.clone(),
+                before,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn apply_group(&mut self, command: BlockCommand, window: &Window, cx: &mut Context<Self>) {
+        let Some(view) = &self.state().blocks else {
+            return;
+        };
+        if !self.input.structural_ready() {
+            return;
+        }
+        let paste = matches!(command, BlockCommand::PasteBefore { .. });
+        if self
+            .submit_edit(view.displayed, command, window, cx)
+            .is_err()
+        {
+            self.group_error =
+                Some("Блоки не изменены. Проверьте выделение, размер правки и доступ к заметке.");
+        } else if paste {
+            self.group = None;
+        }
+    }
+
+    fn paste_blocks(&mut self, blocks: Vec<Block>, window: &Window, cx: &mut Context<Self>) {
+        let rows = &self.input.projection.rows;
+        let index = if let Some(range) = self.group_range() {
+            range.end
+        } else if rows.is_empty() {
+            0
+        } else if let Some(head) = self.row_at_head() {
+            head + 1
         } else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let before = rows.get(index).map(|(id, _)| id.clone());
+        self.apply_group(BlockCommand::PasteBefore { blocks, before }, window, cx);
+    }
+
+    pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.structural_ready() {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if let Some(blocks) = clipboard::decode(&item) {
+            self.paste_blocks(blocks, window, cx);
+        } else if let Some(text) = item.text() {
+            if self.group.is_some() {
+                let paragraph = Block {
+                    id: String::new(),
+                    number: None,
+                    kind: BlockKind::Paragraph,
+                    text,
+                    tasks: vec![],
+                    bold: vec![],
+                };
+                self.paste_blocks(vec![paragraph], window, cx);
+            } else {
+                self.replace_text_in_range(None, &text, window, cx);
+            }
+        }
+    }
+
+    pub(in crate::notes) fn group_action(
+        &mut self,
+        action: GroupAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = self.group_range() else {
+            return;
+        };
+        let Some(view) = &self.state().blocks else {
+            return;
+        };
+        let rows = &view.blocks[range];
+        match action {
+            GroupAction::Section => self.choose_section(&SelectSection, window, cx),
+            GroupAction::Copy => self.copy_selection(cx),
+            _ if !self.input.structural_ready() => {}
+            GroupAction::Paste => self.paste(window, cx),
+            GroupAction::Duplicate => self.paste_blocks(rows.to_vec(), window, cx),
+            GroupAction::Cut | GroupAction::Delete => {
+                let blocks = rows.iter().map(|b| b.id.clone()).collect();
+                if matches!(action, GroupAction::Cut) {
+                    // The platform write has no result. Never delete unless we can
+                    // read back exactly what was exported, including empty rows.
+                    let copied = clipboard::encode(rows).is_some_and(|item| {
+                        cx.write_to_clipboard(item.clone());
+                        cx.read_from_clipboard().as_ref() == Some(&item)
+                    });
+                    if !copied {
+                        self.group_error =
+                            Some("Не удалось скопировать блоки. Выделение оставлено на месте.");
+                        cx.emit(SurfaceChanged);
+                        cx.notify();
+                        return;
+                    }
+                }
+                self.apply_group(BlockCommand::Delete { blocks }, window, cx);
+            }
+        }
     }
 }

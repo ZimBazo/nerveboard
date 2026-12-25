@@ -1,6 +1,8 @@
 //! Native note input. LiveNote is the only document owner.
 mod bold;
+mod clipboard;
 mod groups;
+pub(super) use groups::GroupAction;
 mod model;
 mod paint;
 #[cfg(all(test, feature = "native-tests"))]
@@ -22,6 +24,8 @@ actions!(
     [
         Copy,
         Paste,
+        CutBlocks,
+        DuplicateBlocks,
         SelectAll,
         SelectBlock,
         SelectSection,
@@ -62,6 +66,7 @@ pub(crate) struct BlockSurface {
     pressed: Option<(PointerTarget, Point<Pixels>)>,
     pub(super) kind_refused: bool,
     pub(super) bold_refused: bool,
+    pub(super) group_error: Option<&'static str>,
     pub(super) scroll: ScrollHandle,
     reveal: bool,
     preferred_x: Option<Pixels>,
@@ -111,6 +116,8 @@ impl BlockSurface {
         cx.bind_keys([
             KeyBinding::new("cmd-c", Copy, Some("BlockSurface")),
             KeyBinding::new("cmd-v", Paste, Some("BlockSurface")),
+            KeyBinding::new("cmd-x", CutBlocks, Some("BlockSurface")),
+            KeyBinding::new("cmd-d", DuplicateBlocks, Some("BlockSurface")),
             KeyBinding::new("cmd-a", SelectAll, Some("BlockSurface")),
             KeyBinding::new("cmd-shift-l", SelectBlock, Some("BlockSurface")),
             KeyBinding::new("cmd-shift-j", SelectSection, Some("BlockSurface")),
@@ -188,6 +195,7 @@ impl BlockSurface {
             pressed: None,
             kind_refused: false,
             bold_refused: false,
+            group_error: None,
             scroll: ScrollHandle::default(),
             reveal: true,
             preferred_x: None,
@@ -341,7 +349,18 @@ impl BlockSurface {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(self.mutation_ready(), "Ввод недоступен");
+        anyhow::ensure!(self.group.is_none(), "Выбраны целые блоки");
+        self.submit_edit(displayed, command, window, cx)
+    }
+
+    fn submit_edit(
+        &mut self,
+        displayed: DisplayedRevision,
+        command: BlockCommand,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.input.structural_ready(), "Ввод недоступен");
         let result = self
             .live
             .command(displayed, command)
@@ -354,22 +373,7 @@ impl BlockSurface {
     }
 
     pub(crate) fn can_move(&self, down: bool) -> bool {
-        if !self.mutation_ready() {
-            return false;
-        }
-        let Some((id, _)) = self.input.projection.point(self.head()) else {
-            return false;
-        };
-        let rows = &self.input.projection.rows;
-        rows.iter()
-            .position(|(block, _)| *block == id)
-            .is_some_and(|index| {
-                if down {
-                    index + 1 < rows.len()
-                } else {
-                    index > 0
-                }
-            })
+        self.input.structural_ready() && self.move_destination(down).is_some()
     }
 
     pub(crate) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -386,6 +390,11 @@ impl BlockSurface {
 
     pub(crate) fn move_current(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
         if self.group.is_some() {
+            if self.can_move(down)
+                && let Some(index) = self.move_destination(down)
+            {
+                self.move_group(index, window, cx);
+            }
             return;
         }
         self.input.move_current(down, &self.live);
@@ -419,6 +428,7 @@ impl BlockSurface {
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.reconcile_group();
         self.layout.clear(); // Native geometry must never answer for a previous projection.
+        self.group_error = None;
         self.bold_refused = false;
         self.pressed = None;
         self.dragging = false;
@@ -438,6 +448,7 @@ impl BlockSurface {
     ) {
         self.group = None;
         self.cancel_bold_press();
+        self.group_error = None;
         self.bold_refused = false;
         if self.input.select(range, reversed, &self.live).is_ok() {
             self.preferred_x = None;
@@ -500,6 +511,10 @@ impl BlockSurface {
     }
 
     fn delete_text(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.group.is_some() {
+            self.group_action(GroupAction::Delete, window, cx);
+            return;
+        }
         if !self.mutation_ready() || self.input.projection.rows.is_empty() {
             return;
         }
@@ -873,9 +888,13 @@ impl Render for BlockSurface {
                 this.copy_selection(cx);
             }))
             .on_action(cx.listener(|this, _: &Paste, window, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    this.replace_text_in_range(None, &text, window, cx);
-                }
+                this.paste(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CutBlocks, window, cx| {
+                this.group_action(GroupAction::Cut, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DuplicateBlocks, window, cx| {
+                this.group_action(GroupAction::Duplicate, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
                 this.select(0..this.input.projection.len(), false, window, cx)
