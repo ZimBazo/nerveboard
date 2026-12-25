@@ -22,9 +22,9 @@ create = import_module("native-issue-create")
 duo, smoke, links = create.duo, create.smoke, create.links
 
 
-def database():
+def database(scenario="B8.1"):
     if "TEST_DATABASE_URL" not in os.environ:
-        raise RuntimeError("B8.1 requires an explicit TEST_DATABASE_URL")
+        raise RuntimeError(f"{scenario} requires an explicit TEST_DATABASE_URL")
     return smoke.test_database_url()
 
 

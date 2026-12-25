@@ -29,7 +29,7 @@ LINKED = f"{TITLE}\ufffc{NOTE[len(TITLE):]}"
 
 
 @contextmanager
-def dropping_proxy(upstream, offline=None, *, relay=None, concurrent=None):
+def dropping_proxy(upstream, offline=None, *, relay=None, concurrent=None, hold_created=None):
     # Validate before creating a socket or forwarding any request.
     smoke.identity.local_url(f"http://{upstream}")
     endpoint = urlsplit(f"http://{upstream}")
@@ -38,7 +38,7 @@ def dropping_proxy(upstream, offline=None, *, relay=None, concurrent=None):
     attempts = []
     failures = []
     put_lock = threading.Lock()
-    join_handlers = relay is not None or concurrent is not None
+    join_handlers = relay is not None or concurrent is not None or hold_created is not None
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 12 if join_handlers else None
@@ -70,6 +70,13 @@ def dropping_proxy(upstream, offline=None, *, relay=None, concurrent=None):
                 issue = json.loads(data)["id"] if response.status in (200, 201) else None
                 drop = not any(attempt[0] == self.path for attempt in attempts) and response.status == 201
                 attempts.append((self.path, response.status, issue, body))
+                if drop and hold_created is not None:
+                    # Keep even the headers from the original process until it exits.
+                    try:
+                        hold_created()
+                    except Exception as error:
+                        failures.append(error)
+                    return
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
             self.send_header("Content-Length", str(len(data)))
@@ -118,7 +125,7 @@ def dropping_proxy(upstream, offline=None, *, relay=None, concurrent=None):
                 thread.join()
     finally:
         if failures:
-            raise RuntimeError("Concurrent task request failed") from failures[0]
+            raise RuntimeError("Proxied task request failed") from failures[0]
 
 
 def assert_retry(attempts, space_id, issue):

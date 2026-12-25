@@ -197,12 +197,8 @@ def disk_connection(path, profile, wal_copy):
             raise RuntimeError("Readonly SQLite evidence changed the application profile")
 
 
-def disk_evidence(profile, address, user, page, *, writer_closed, wal_copy=None):
-    """Readonly SQLite evidence, only after the caller exited/reaped all writers.
-
-    Outbox bytes stay opaque. The first *recorded rejection* marks the retained
-    tail here; Python does not infer local codec/schema/limit validity or ACKs.
-    """
+def database_path(profile, address, user, page, *, writer_closed):
+    """Validate the single-account profile before any read of the stopped writer's DB."""
     if writer_closed is not True:
         raise RuntimeError("Close and reap every profile writer before immutable SQLite observation")
     server = smoke.identity.local_url("http://" + address)
@@ -215,6 +211,16 @@ def disk_evidence(profile, address, user, page, *, writer_closed, wal_copy=None)
         raise RuntimeError("Missing or redirected owned v1 SQLite profile")
     if list((profile / "notes-v1").iterdir()) != [path.parent]:
         raise RuntimeError("Unexpected second scope in a single-account recovery profile")
+    return path, server
+
+
+def disk_evidence(profile, address, user, page, *, writer_closed, wal_copy=None):
+    """Readonly SQLite evidence, only after the caller exited/reaped all writers.
+
+    Outbox bytes stay opaque. The first *recorded rejection* marks the retained
+    tail here; Python does not infer local codec/schema/limit validity or ACKs.
+    """
+    path, server = database_path(profile, address, user, page, writer_closed=writer_closed)
     with disk_connection(path, profile, wal_copy) as db:
         local = db.execute("SELECT server,user_id,page_id,version,snapshot,draft FROM outbox_local").fetchall()
         rows = db.execute("SELECT o.seq,o.server,o.user_id,o.page_id,o.change_id,o.update_data,r.seq IS NOT NULL "
