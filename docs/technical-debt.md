@@ -4,8 +4,6 @@
 
 ## Модель блочного редактора
 
-- [ ] До приёмки B9 проверить [подсказку ручки](../apps/desktop/src/notes/surface/paint.rs) после перетаскивания. Если указатель остаётся над ручкой, подсказка частично закрывает заголовок и строку со ссылкой под ним. Видно на [снимке владельца в B7.3f](handoff.md#b73f--группы-блоков-в-двух-окнах). После отпускания кнопки обе строки должны читаться без перемещения указателя.
-
 - [x] **FIX B6.4d:** B6.4c blank-space task activation воспроизведён failing persistent-host regression с настоящим zero-advance AppleTextSystem. Bounded marker hit-test отделён от caret placement; actual link/create/assignee **3/3 PASS**, включая reader no-write/roles/revocation и completed-operation restart, без ослабления pointer assertions/timeouts. [Причина/fix/evidence/cleanup](handoff.md#b64d--bounded-task-marker-hit-testing).
 
 - [ ] **B8, lifecycle создания задачи:** in-flight creation restart и полная конкурентная идемпотентность ещё не приняты. Lost-response retry и restart **завершённой** операции в B6.4d не доказывают восстановление незавершённого request/anchor после закрытия процесса. Вернуться в B8: два клиента/реальный сервер, прежний request ID/body, один issue/embed, без восстановления удалённого блока; [границы](editor.md#production-host-b62b).
