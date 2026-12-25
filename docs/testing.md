@@ -15,7 +15,7 @@
 
 В копии `nerveboard_2` используйте только [изолированный контур и команды README](../README.md#первый-запуск-на-macos), синтетические данные и отдельные профили. Указывайте `TEST_DATABASE_URL` явно. Для B7.2f, B7.3f, B8.1, B8.2 и B9.3 это обязательное условие запуска. [Общий модуль](../scripts/native-smoke.py) обращается к `.env.example` только при отсутствии переменной, если сценарий это допускает. Пустое или небезопасное значение вызывает ошибку. Native и E2E отвергают внешний host, нетестовое имя БД и query/fragment до соединения. Только явный loopback-host и имя с суффиксом `_test` не доказывают, что экземпляр БД принадлежит тесту: проверьте проект, том и итоговый Compose config. Не используйте рабочий `DATABASE_URL`, реальные ключи или автоматическую очистку прежних данных. Даже с [test identity](#native-identity-b63a) **не запускайте новые GUI/Keychain-сценарии без отдельного разрешения**. Перед build вновь проверить ≥3 GiB, иначе остановиться без очистки. Caches/runs/profiles/PG/evidence не удалять. Полный `accept-macos.sh` ещё не адаптирован. [Оконные проверки B9.5 и остановка процессов](handoff.md#оконные-сценарии-b95).
 
-Для Python/конфигурации без БД: `python3 -B -m unittest discover -s scripts/tests -v` и `docker compose --env-file .env.example -p nerveboard2 --profile server config`. При недоступном daemon проверка config не заменяет запуск Docker/E2E/GPUI.
+Для проверки Python без БД выполните `python3 -B -m unittest discover -s scripts/tests -v`. Полный набор запускает [генератор пакетов v1](#пакеты-v1-без-сети-b96) через Cargo без сети. Команда `docker compose --env-file .env.example -p nerveboard2 --profile server config --quiet` проверяет конфигурацию без запуска контейнеров.
 
 Подготовленный persistent v1 LiveNote проверяется без PostgreSQL/GUI: `cargo test --offline --locked -p nerveboard-live -p nerveboard-outbox -p nerveboard-sync`. [B3.3 mock-тесты](../crates/live/tests/live/blocks/persistent.rs) используют loopback-порты и явные временные SQLite-профили, не системный профиль или Keychain. Unix-тест настоящей ошибки SQLite-записи требует `python3`: в отдельном дочернем процессе задаёт `RLIMIT_FSIZE=128 КиБ` и игнорирует `SIGXFSZ`, чтобы получить `disk I/O error`, а не заполнить диск/убить тест. Ограничение не меняет родительский процесс; после его завершения проверяется отсутствие обеих половин пары. Это не моделирование отказа питания или накопителя. Прежние B2/recovery/storage/outbox-тесты остаются в общем прогоне; границы приёмки — [editor](editor.md#persistent-block-open-и-transport-b33).
 
@@ -36,6 +36,7 @@
   cargo clippy --offline --locked --workspace --all-targets --features nerveboard-desktop/native-tests -- -D warnings
   cargo clippy --offline --locked --workspace --all-targets --features nerveboard-desktop/native-tests,nerveboard-desktop/isolated-test-identity -- -D warnings
   cargo test --offline --locked --workspace
+  cargo test --offline --locked -p nerveboard-e2e --example block_pushes
   cargo test --offline --locked -p nerveboard-desktop --features native-tests
   cargo test --offline --locked -p nerveboard-desktop --features native-tests,isolated-test-identity
   python3 -B -W always::ResourceWarning -m unittest discover -s scripts/tests -v
@@ -116,12 +117,33 @@ CARGO_INCREMENTAL=0 cargo test --offline --locked -p nerveboard-e2e -- --ignored
 
 Для каждого сценария сверьте журнал, снимки окон и коды выхода. Перезапускайте клиент с тем же профилем только внутри сценария и после завершения предыдущего процесса. В [recovery-before-ack](#перезапуск-до-ack-b64g) первый клиент принудительно завершается до подтверждения. Перед следующим сценарием убедитесь, что процессы завершены, порты сервера и прокси свободны, схемы сняты. Перед остановкой кластера проверьте изоляцию, после неё повторно сверьте процессы, порты и [входные файлы](#автономный-прогон-b91).
 
+### Пакеты v1 без сети B9.6
+
+В корне репозитория проверьте свободное место перед сборкой. Нужны Rust с Cargo и уже загруженные зависимости из `Cargo.lock`. Сервер, БД, Docker, окна и пакет Python `websockets` для этих тестов не требуются.
+
+```bash
+(
+  set -e
+  export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
+  cargo test --offline --locked -p nerveboard-e2e --example block_pushes
+  python3 -B -m unittest discover -s scripts/tests -p test_block_pushes.py -v
+)
+```
+
+[Пример Rust](../crates/e2e/examples/block_pushes.rs) создаёт через `sync::blocks::Editor` сообщения `ClientMessage::Push`. [Общий модуль Python](../scripts/block_pushes.py) вызывает пример через `cargo run --offline --locked` и читает один JSON `block-pushes-v1`. В поле `initial` лежит непустой снимок новой заметки с [общим абзацем `p`](../crates/sync/src/blocks/mod.rs) для ревизии 0. Ожидаемый итоговый снимок каждой страницы получен вызовами `merge_snapshot` с пустого хранилища.
+
+- `team` для [восьми аккаунтов](../scripts/native-pilot-team.py) создаёт 80 независимых вставок. Тест Rust открывает итоговый снимок, проверяет единственность каждой метки и совпадение байтов при обратном порядке с повторами. Сценарий отправляет правки параллельно по восемь за раунд. Порядок в раунде определяет сервер. Все восемь клиентов должны получить одинаковую последовательность из 80 сообщений `applied` со сквозными ревизиями 1–80 и исходными ID и байтами правок.
+- `deployment <UUID>` для [проверки развёртывания](../scripts/check-deployment.py) готовит две страницы. На первой за текстом `Pilot ` идёт встроенная ссылка на UUID созданной задачи. Сценарий сверяет этот UUID с карточкой на доске и снимок ревизии 2 с эталоном. На второй странице в восстановленной копии автор и читатель должны увидеть одну и ту же правку `Restored` ревизии 1.
+
+Тесты Python используют настоящий генератор и имитируют обмен с сервером. [Автономные результаты](handoff.md#автономные-проверки-b96) не подтверждают доставку по сети или восстановление из копии.
+
 ### Что требует отдельной подготовки
 
 Полный [accept-macos.sh](../scripts/accept-macos.sh) пока не запускать. Он проверяет продуктовую упаковку, доступность БД, вызывает [check.sh](../scripts/check.sh) с серверным и сетевым наборами, тестирует desktop с `native-tests`, собирает бинарники, перебирает все 25 файлов `native-*.py` без аргументов и проверяет развёртывание. Скрипт пропускает строгий Clippy, тесты Python и тесты desktop с обеими фичами. Для окон скрипту нужно собирать и сверять свежий пакет через `bash scripts/package-macos.sh --test-identity`, предварительно сохранив прежний пакет, и явно выбирать согласованные сценарии.
 
 - [native-bundle](../scripts/native-bundle.py) содержит вспомогательные функции Launch Services. Запуск файла сам по себе ничего не проверяет. [NervBot](#nervbot-b67b) безусловно отказывает до старта. Для проверки Keychain нужна штатно подписанная тестовая сборка с нужными правами. [Большая отмена](#большая-отмена-b66b) требует отдельного разрешения, аргумента `--oversized-undo`, файла из примера Rust и `websockets` 15.
-- [Восемь аккаунтов](../scripts/native-pilot-team.py) используют WebSocket без окон. В этом сценарии и в [проверке развёртывания](../scripts/check-deployment.py) вручную собраны пакеты для прежнего XmlText (0, 1). Их нужно заменить на блочные v1 с [исходным `roots=["p"]`](../crates/sync/src/blocks/mod.rs). В архиве `git archive` для сборки сервера отсутствует `vendor/y-octo/`, который требует [Dockerfile](../Dockerfile). Путь обновления с `549a41b` пересмотреть с учётом [чистого старта](adr/0004-block-editor.md). Проверки поставки Linux ARM64 с Docker, HTTPS и восстановлением из копии, системных функций macOS и [двух Mac](acceptance-macos.md) остаются отдельными.
+- Для [восьми аккаунтов](../scripts/native-pilot-team.py) с настоящим WebSocket нужны `websockets` 15, `psql`, сервер и изолированная тестовая БД. Окна не нужны. Этот сценарий и проверка развёртывания используют [генератор пакетов](#пакеты-v1-без-сети-b96).
+- Этап развёртывания в `accept-macos.sh` использует прежний образ `549a41b` и пропускает `vendor/y-octo/` в `git archive`. Нужна [пара совместимых образов v1](self-host.md#локальная-проверка-развёртывания). Проверки поставки Linux ARM64 с Docker, HTTPS и восстановлением из копии, системных функций macOS и [двух Mac](acceptance-macos.md) остаются отдельными.
 
 ## Жирное начертание в LiveNote B7.2c
 

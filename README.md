@@ -196,7 +196,11 @@ docker compose --env-file .env.example -p nerveboard2 up -d --wait postgres
 
 ## Проверки для разработчиков
 
-Без PostgreSQL и GUI можно проверить URL, identity, plist, pin/manifest/env/profile/restart, BlockSurface/task UUID и readonly recovery/SQLite evidence contract: `python3 -B -m unittest discover -s scripts/tests -v`. SQLite в этом наборе — только собственные синтетические fixtures, не профили приложения. Syntax без bytecode: `python3 -B -c 'import ast; from pathlib import Path; [ast.parse(p.read_text(), filename=str(p)) for p in Path("scripts").rglob("*.py")]'`. Перед build проверить `df`, при <3 GiB остановиться без очистки. Для [технической приёмки на одном Mac](docs/acceptance-local.md) предусмотрен `bash scripts/accept-macos.sh`: **полный скрипт пока не запускать**. Его этапы упаковки, развёртывания и часть GUI-сценариев ещё не адаптированы. [Ручные проверки](docs/acceptance-local.md#что-осталось-проверить-вручную) вынесены отдельно.
+Перед сборкой проверьте свободное место командой `df -k .`. Если свободно меньше 3 ГиБ, остановитесь без очистки. Для полного набора тестов Python нужны Rust с Cargo и уже загруженные зависимости из `Cargo.lock`. [Генератор пакетов v1](docs/testing.md#пакеты-v1-без-сети-b96) собирается и запускается без сети.
+
+Из корня репозитория выполните `python3 -B -m unittest discover -s scripts/tests -v`. Набор без PostgreSQL и окон проверяет URL, идентичность и манифест сборки, окружение, профили и перезапуск, блоки и UUID задач, пакеты правок и восстановление очереди. Для SQLite используются только синтетические данные тестов. Отдельная проверка синтаксиса без сборки и записи байткода — `python3 -B -c 'import ast; from pathlib import Path; [ast.parse(p.read_text(), filename=str(p)) for p in Path("scripts").rglob("*.py")]'`.
+
+Для [технической приёмки на одном Mac](docs/acceptance-local.md) предусмотрен `bash scripts/accept-macos.sh`. **Полный скрипт пока не запускать.** Сначала требуется [подготовка упаковки, выбора сценариев и развёртывания](docs/testing.md#что-требует-отдельной-подготовки). [Ручные проверки](docs/acceptance-local.md#что-осталось-проверить-вручную) вынесены отдельно.
 
 [Сетевые тесты](crates/e2e/README.md) сами запускают сервер на свободном локальном порту. Они используют отдельную базу `nerveboard_test` из `TEST_DATABASE_URL`. Каждый тест создаёт свою схему и удаляет её после завершения. Выполните команды из корня репозитория.
 
