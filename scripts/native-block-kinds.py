@@ -21,6 +21,7 @@ def document_end(rows):
 
 def observe(ui, rows, *, empty_history=False):
     state = note(ui, [r["text"] for r in rows], ids=[r["id"] for r in rows],
+                 bold=[r["bold"] for r in rows],
                  styles=[(r["kind"], r["number"]) for r in rows],
                  tasks=[(r["id"], at, task) for r in rows for at, task in r["tasks"]])
     if empty_history and (state["can_undo"] or state["can_redo"]):

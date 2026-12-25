@@ -217,9 +217,14 @@ impl BlockSurface {
             .iter()
             .map(|(id, text)| {
                 let block = displayed.get(id.as_str());
+                // Match paint: model offsets cannot address a changed IME or draft row.
+                let bold = block
+                    .filter(|b| b.text == *text)
+                    .map_or(&[][..], |b| b.bold.as_slice());
                 serde_json::json!({
                     "id": id, "text": text, "tasks": block.map(|b| &b.tasks),
                     "kind": block.map(|b| b.kind.encode()), "number": block.and_then(|b| b.number),
+                    "bold": bold,
                 })
             })
             .collect();

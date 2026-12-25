@@ -12,7 +12,7 @@ def task_markers(state):
             for block in state["blocks"] for offset, task in block["tasks"]]
 
 
-def note(ui, texts, *, ids, tasks=(), writable=True, styles=None):
+def note(ui, texts, *, ids, tasks=(), writable=True, styles=None, bold=None):
     """Wait for the exact acknowledged view, including readers with writable=false."""
     if styles is None:
         styles = [("paragraph", None)] * len(texts)
@@ -25,11 +25,12 @@ def note(ui, texts, *, ids, tasks=(), writable=True, styles=None):
                 and [b["text"] for b in state["blocks"]] == list(texts)
                 and [b["id"] for b in state["blocks"]] == list(ids)
                 and [(b["kind"], b["number"]) for b in state["blocks"]] == list(styles)
+                and (bold is None or [b["bold"] for b in state["blocks"]] == bold)
                 and task_markers(state) == list(tasks)):
             return state
         ui.command("wait 100")
     ui.capture("failure-task-observation")
-    raise RuntimeError(f"{ui.name} did not reach the acknowledged text/IDs/kinds/numbers/UUIDs/access state")
+    raise RuntimeError(f"{ui.name} did not reach the acknowledged text/IDs/kinds/numbers/bold/UUIDs/access state")
 
 
 def task_selector(state, task):

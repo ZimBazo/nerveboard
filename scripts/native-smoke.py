@@ -77,7 +77,13 @@ def canonical_uuid(value):
 
 
 def paragraph(text):
-    return dict(id="p", text=text, tasks=[], kind="paragraph", number=None)
+    return dict(id="p", text=text, tasks=[], kind="paragraph", number=None, bold=[])
+
+
+def utf16_boundary(encoded, offset):
+    # The string is valid UTF-16LE. Only the low surrogate can split a scalar.
+    return (type(offset) is int and 0 <= offset <= len(encoded) // 2
+            and (2 * offset == len(encoded) or not 0xDC <= encoded[2 * offset + 1] <= 0xDF))
 
 
 def parse_note_state(element):
@@ -89,9 +95,10 @@ def parse_note_state(element):
         ids = set()
         number = 0
         for block in state["blocks"]:
-            if (set(block) != {"id", "text", "tasks", "kind", "number"}
+            if (set(block) != {"id", "text", "tasks", "kind", "number", "bold"}
                     or not isinstance(block["id"], str) or not block["id"] or block["id"] in ids
-                    or not isinstance(block["text"], str) or not isinstance(block["tasks"], list)):
+                    or not isinstance(block["text"], str) or not isinstance(block["tasks"], list)
+                    or not isinstance(block["bold"], list)):
                 raise ValueError()
             ids.add(block["id"])
             if block["kind"] == "numbered":
@@ -103,8 +110,16 @@ def parse_note_state(element):
                 if (block["kind"] not in ("paragraph", "heading", "heading2", "bulleted", "unchecked", "checked")
                         or block["number"] is not None):
                     raise ValueError()
-            # Markers are embedded UUIDs at UTF-16 positions, not [[issue:...]] tokens.
             text = block["text"].encode("utf-16-le")
+            # The model coalesces adjacent runs. Offsets are local to this block.
+            previous = -1
+            for span in block["bold"]:
+                if (not isinstance(span, dict) or set(span) != {"start", "end"}
+                        or not utf16_boundary(text, span["start"]) or not utf16_boundary(text, span["end"])
+                        or not previous < span["start"] < span["end"]):
+                    raise ValueError()
+                previous = span["end"]
+            # Markers are embedded UUIDs at UTF-16 positions, not [[issue:...]] tokens.
             previous = -1
             for offset, task in block["tasks"]:
                 canonical_uuid(task)
@@ -115,11 +130,9 @@ def parse_note_state(element):
         selection = state["selection"]
         projection = "\n".join(b["text"] for b in state["blocks"]).encode("utf-16-le")
         if (type(selection["reversed"]) is not bool
-                or any(type(selection[k]) is not int for k in ("start", "end"))
-                or not 0 <= selection["start"] <= selection["end"] <= len(projection) // 2):
+                or not all(utf16_boundary(projection, selection[k]) for k in ("start", "end"))
+                or selection["start"] > selection["end"]):
             raise ValueError()
-        for key in ("start", "end"):
-            projection[:2*selection[key]].decode("utf-16-le")  # Reject a split surrogate pair.
         for key in ("ready", "connected", "writable", "unsubmitted", "can_undo", "can_redo"):
             if not isinstance(state[key], bool):
                 raise ValueError()

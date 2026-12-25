@@ -25,7 +25,7 @@ def ui_with(*states):
 
 def numbered():
     state = observation()
-    state["blocks"] = [dict(id=str(i), kind="numbered", number=i, text="", tasks=[]) for i in range(1, 11)]
+    state["blocks"] = [dict(smoke.paragraph(""), id=str(i), kind="numbered", number=i) for i in range(1, 11)]
     return state
 
 
@@ -67,7 +67,7 @@ class BlockKindObservationTests(unittest.TestCase):
     def test_waits_for_ack_and_type_only_change_and_checks_peer_text_order_and_uuid(self):
         state = observation("П!лан🙂")
         state["blocks"][0].update(kind="heading")
-        state["blocks"].append(dict(id="link", text="\ufffc", kind="checked", number=None, tasks=[[0, TASK]]))
+        state["blocks"].append(dict(smoke.paragraph("\ufffc"), id="link", kind="checked", tasks=[[0, TASK]]))
         old = copy.deepcopy(state)
         old["blocks"][-1].update(kind="unchecked")
         ui = ui_with(old, state | dict(pending=1), state)

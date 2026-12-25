@@ -31,7 +31,7 @@ def manifest():
 
 
 def observation(text="", *, ready=True):
-    return {"protocol": "block-surface-v1", "blocks": [dict(id="p", text=text, tasks=[], kind="paragraph", number=None)],
+    return {"protocol": "block-surface-v1", "blocks": [smoke.paragraph(text)],
             "selection": {"start": 0, "end": 0, "reversed": False}, "ready": ready, "connected": True,
             "writable": ready, "pending": 0, "held": 0, "unsubmitted": False, "error": None,
             "can_undo": False, "can_redo": False}

@@ -66,6 +66,12 @@ fn mixed_selection_is_one_change_with_direction_task_and_peer_history(_: &mut Te
             assert_eq!(s.input.selected, 1..7);
             assert_eq!(s.input.reversed, reversed);
             button(window, s, true);
+            let state: serde_json::Value =
+                serde_json::from_str(window.find("block-note-state").label().unwrap()).unwrap();
+            let blocks = &state["blocks"];
+            assert_eq!(blocks[0]["bold"], serde_json::json!([{"start":1,"end":3}]));
+            assert_eq!(blocks[1]["bold"], serde_json::json!([]));
+            assert_eq!(blocks[2]["bold"], serde_json::json!([{"start":0,"end":2}]));
             note.surface.update(cx, |s, cx| {
                 harness.flush(&s.live, &mut s.input);
                 harness.remote(&s.live, false);
