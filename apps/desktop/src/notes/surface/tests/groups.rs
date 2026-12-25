@@ -48,6 +48,14 @@ fn keyboard_selects_sections_by_level_and_extends_through_empty_rows(cx: &mut Te
         note.frame(cx, |window, cx| {
             let s = note.surface.read(cx);
             assert_eq!(s.group_range(), range, "{keys}");
+            let state: serde_json::Value =
+                serde_json::from_str(window.find("block-note-state").label().unwrap()).unwrap();
+            let expected: Vec<_> = s.state().blocks.as_ref().unwrap().blocks
+                [range.clone().unwrap_or_default()]
+            .iter()
+            .map(|b| &b.id)
+            .collect();
+            assert_eq!(state["group"], serde_json::json!(expected));
             assert!(s.focus.is_focused(window));
             assert!(s.input.selected.is_empty());
             assert!(window.try_find("block-bold").is_none());
@@ -58,6 +66,52 @@ fn keyboard_selects_sections_by_level_and_extends_through_empty_rows(cx: &mut Te
         });
     }
     note.frame(cx, |_, cx| harness.no_push(&note.surface.read(cx).live));
+}
+
+#[gpui_kit::test]
+fn peer_move_shifts_only_an_explicit_caret_past_the_copies(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for anchored in [false, true] {
+        let (mut harness, live) = Harness::open_seeded(BlockAccess::ReadWrite, false, |owner| {
+            owner.set_kind("p", Heading)?;
+            owner.insert("p", 0, "План🙂")?;
+            let second = owner.split("p", 6)?.0;
+            owner.insert(&second, 0, "Шаг ")?;
+            owner.insert_task(&second, 4, Uuid::now_v7())?;
+            owner.paste_before(&owner.note().blocks()?, None)?;
+            Ok(())
+        });
+        let note = NoteWindow::open(cx, &harness, live, true);
+        if anchored {
+            note.frame(cx, |window, cx| window.click("block-note-surface", cx));
+            note.keys(cx, "cmd-a left");
+        }
+        note.frame(cx, |window, cx| {
+            note.surface.update(cx, |s, cx| {
+                assert_eq!(s.input.selected, 0..0);
+                assert_eq!(
+                    s.state().blocks.as_ref().unwrap().selection.is_some(),
+                    anchored
+                );
+                let rows = harness.peer.note().blocks().unwrap();
+                let copies = [rows[2].id.as_str(), rows[3].id.as_str()];
+                let update = harness
+                    .peer
+                    .move_blocks_before(&copies, Some("p"))
+                    .unwrap()
+                    .unwrap();
+                harness.apply_remote(&s.live, update);
+                s.poll_live(window, cx);
+                assert_eq!(s.input.selected, if anchored { 13..13 } else { 0..0 });
+                assert!(!s.can_undo() && !s.can_redo());
+                harness.no_push(&s.live);
+            });
+            if anchored {
+                window.press("left", cx);
+                assert_eq!(note.surface.read(cx).input.selected, 12..12);
+            }
+        });
+    }
 }
 
 #[gpui_kit::test]

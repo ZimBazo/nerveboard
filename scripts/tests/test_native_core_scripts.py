@@ -31,7 +31,7 @@ def manifest():
 
 
 def observation(text="", *, ready=True):
-    return {"protocol": "block-surface-v1", "blocks": [smoke.paragraph(text)],
+    return {"protocol": "block-surface-v1", "blocks": [smoke.paragraph(text)], "group": [],
             "selection": {"start": 0, "end": 0, "reversed": False}, "ready": ready, "connected": True,
             "writable": ready, "pending": 0, "held": 0, "unsubmitted": False, "error": None,
             "can_undo": False, "can_redo": False}
@@ -237,6 +237,23 @@ class NativeCoreScriptTests(unittest.TestCase):
             mutate(invalid)
             with self.assertRaises(RuntimeError):
                 smoke.read_note_state({"label": json.dumps(invalid)})
+
+    def test_group_is_a_contiguous_ordered_list_independent_of_text_selection(self):
+        state = observation("а")
+        state["blocks"].extend(dict(smoke.paragraph(""), id=i) for i in ("b", "c"))
+        for group in ([], ["b"], ["p", "b"], ["b", "c"]):
+            value = dict(state, group=group)
+            self.assertEqual(smoke.parse_note_state({"label": json.dumps(value)}), value)
+        for group in (None, "p", ["missing"], ["b", "b"], ["b", "p"], ["p", "c"], ["b", "c", "p"]):
+            with self.subTest(group=group), self.assertRaises(RuntimeError):
+                smoke.parse_note_state({"label": json.dumps(dict(state, group=group))})
+        del state["group"]
+        with self.assertRaises(RuntimeError):
+            smoke.parse_note_state({"label": json.dumps(state)})
+        for changes in (dict(ready=False), dict(unsubmitted=True), dict(selection=dict(start=0, end=1, reversed=False)),
+                        dict(selection=dict(start=0, end=0, reversed=True))):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                smoke.parse_note_state({"label": json.dumps(dict(state, group=["p"], **changes))})
 
     def test_ready_state_does_not_wait_for_enabled_undo_or_use_value_selector(self):
         ui = smoke.Window.__new__(smoke.Window)

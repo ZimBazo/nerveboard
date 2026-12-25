@@ -133,6 +133,15 @@ def parse_note_state(element):
                 or not all(utf16_boundary(projection, selection[k]) for k in ("start", "end"))
                 or selection["start"] > selection["end"]):
             raise ValueError()
+        group = state["group"]
+        if not isinstance(group, list):
+            raise ValueError()
+        if group:
+            order = [block["id"] for block in state["blocks"]]
+            first = order.index(group[0])
+            if (order[first:first + len(group)] != group or selection["start"] != selection["end"]
+                    or selection["reversed"] or state["unsubmitted"] or not state["ready"]):
+                raise ValueError()
         for key in ("ready", "connected", "writable", "unsubmitted", "can_undo", "can_redo"):
             if not isinstance(state[key], bool):
                 raise ValueError()

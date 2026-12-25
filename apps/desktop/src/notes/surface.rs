@@ -246,8 +246,14 @@ impl BlockSurface {
                 })
             })
             .collect();
+        let group: Vec<_> = self
+            .group_range()
+            .into_iter()
+            .flat_map(|range| &self.input.projection.rows[range])
+            .map(|(id, _)| id)
+            .collect();
         serde_json::json!({
-            "protocol": "block-surface-v1", "blocks": blocks,
+            "protocol": "block-surface-v1", "blocks": blocks, "group": group,
             "selection": {"start": self.input.selected.start, "end": self.input.selected.end,
                           "reversed": self.input.reversed},
             "ready": state.ready, "connected": state.connected, "pending": state.pending,
