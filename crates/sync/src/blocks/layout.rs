@@ -233,13 +233,42 @@ impl Layout {
     }
 
     pub(super) fn movement(&self, block: &str, before: Option<&str>) -> Result<Any, Error> {
-        let parts = self.visible_parts(block).ok_or(Error::InvalidUpdate)?;
-        if before.is_some_and(|id| id == block || self.visible_parts(id).is_none()) {
+        let range = self.move_range(&[block], before)?;
+        Ok(self.move_record(range, before))
+    }
+
+    pub(super) fn move_range(
+        &self,
+        blocks: &[&str],
+        before: Option<&str>,
+    ) -> Result<Range<usize>, Error> {
+        let first = *blocks.first().ok_or(Error::InvalidUpdate)?;
+        let start = self
+            .blocks
+            .iter()
+            .position(|parts| parts[0] == first)
+            .ok_or(Error::InvalidUpdate)?;
+        let range = start..start + blocks.len();
+        let rows = self.blocks.get(range.clone()).ok_or(Error::InvalidUpdate)?;
+        // Check every head, including the interior of the selected range.
+        // A stale group must never pick up an intervening block.
+        if !rows
+            .iter()
+            .map(|parts| parts[0].as_str())
+            .eq(blocks.iter().copied())
+            || before.is_some_and(|id| blocks.contains(&id) || self.visible_parts(id).is_none())
+        {
             return Err(Error::InvalidUpdate);
         }
+        Ok(range)
+    }
+
+    pub(super) fn move_record(&self, range: Range<usize>, before: Option<&str>) -> Any {
         let mut record = vec![before.map_or(Any::Null, Any::from)];
-        record.extend(self.ranges(parts));
-        Ok(Any::Array(record))
+        for parts in &self.blocks[range] {
+            record.extend(self.ranges(parts));
+        }
+        Any::Array(record)
     }
 
     // Bind the trailing edge, so a later split keeps the join on the tail.

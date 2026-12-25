@@ -21,7 +21,7 @@ no-write/no-broadcast refusal, dedup original revision/conflict и гонка pa
 не адаптирует runtime-текст. Ссылки — embedded task UUID, не текстовые токены.
 Отрицательная B4-фикстура — неизменные байты корректного Yjs V1 Y.Text `default`,
 намеренно не соответствующего блочной схеме; legacy constructor не используется.
-Офлайн **3 passed / 16 ignored**; runtime B5.2b на PG18.7: **16 passed / 0 failed**,
+На этапе B5.2b офлайн **3 passed / 16 ignored**; runtime B5.2b на PG18.7: **16 passed / 0 failed**,
 серверный ownership-тест — **1 passed**. Исторический B5.2 на PG14 дал 16 migration failures
 до assertions (`ON DELETE SET NULL (assignee_id)` в `0006`); PG14 не поддержан этим прогоном.
 Для PG18 скачаны trusted Homebrew bottles с checksum и извлечены только в `target`,
@@ -58,7 +58,8 @@ GPUI-caller, но сам не запускает GUI. Явные `Scope` и вр
 insert/split/move против peer input, персональные undo/redo обоих авторов,
 переключение страницы и reopen без истории. Сравниваются полные блоки
 (ID/порядок/текст/tasks/kind/bold), revision, pending/held/error и пустая очередь.
-Чтобы запустить только его с уже заданной переменной `TEST_DATABASE_URL`,
+Второй [сценарий LiveNote](tests/network/live.rs) проверяет копирование и перенос двух блоков с заголовком, жирным текстом и настоящей ссылкой на задачу. После чужого ввода, двух отмен, двух повторов и открытия обоих профилей заново проверяются полные блоки, пустые очереди и единственность задачи.
+Чтобы запустить эти сценарии с уже заданной переменной `TEST_DATABASE_URL`,
 выполните `cargo test -p nerveboard-e2e live:: -- --ignored`.
 
 В `offline_edit_survives_restart` клиент открывает заметку через локальный TCP-прокси.

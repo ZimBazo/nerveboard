@@ -1,3 +1,5 @@
+mod paste;
+
 use super::history::{Commit, Session};
 use super::{Anchor, Bias, Kind, Note, Point, Selection, check_update_size, format};
 use crate::Error;
@@ -154,11 +156,7 @@ impl Editor {
         self.commit(self.selection.clone(), None, |s| {
             tracked(s, |s| {
                 for (source, at, len) in spans {
-                    let target = TypeIdentity::Root(source.clone()).into();
-                    let record = format::encode_bold(*at..at + len, enabled, |i, assoc| {
-                        s.create_relative_position(&target, i, assoc)
-                    })?;
-                    append(s, &format!("{}{source}", format::BOLD), record)?;
+                    append_bold(s, source, *at..at + len, enabled)?;
                 }
                 Ok(())
             })
@@ -301,6 +299,22 @@ impl Editor {
         self.append("moves", vec![movement])
     }
 
+    /// Move consecutive visible blocks in display order as one v1 record.
+    /// Dropping at the existing successor preserves both history stacks.
+    pub fn move_blocks_before(
+        &mut self,
+        blocks: &[&str],
+        before: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let layout = self.note.layout()?;
+        let range = layout.move_range(blocks, before)?;
+        if layout.blocks.get(range.end).map(|parts| parts[0].as_str()) == before {
+            return Ok(None);
+        }
+        let movement = layout.move_record(range, before);
+        self.append("moves", vec![movement]).map(Some)
+    }
+
     pub fn join_previous(&mut self, right: &str) -> Result<Vec<u8>, Error> {
         self.join(right, self.selection.clone())
     }
@@ -365,6 +379,19 @@ impl Editor {
 
 fn append_kind(s: &mut Session, block: &str, kind: Kind) -> Result<(), Error> {
     append(s, &format!("{}{block}", format::KIND), kind.encode().into())
+}
+
+fn append_bold(
+    s: &mut Session,
+    source: &str,
+    range: Range<u64>,
+    enabled: bool,
+) -> Result<(), Error> {
+    let target = TypeIdentity::Root(source.to_owned()).into();
+    let record = format::encode_bold(range, enabled, |i, assoc| {
+        s.create_relative_position(&target, i, assoc)
+    })?;
+    append(s, &format!("{}{source}", format::BOLD), record)
 }
 
 fn append(s: &mut Session, array: &str, record: Any) -> Result<(), Error> {

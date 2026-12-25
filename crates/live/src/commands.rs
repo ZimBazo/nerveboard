@@ -85,6 +85,15 @@ pub enum BlockCommand {
         block: String,
         before: Option<String>,
     },
+    /// Copy visible content into fresh blocks, without importing IDs or numbering.
+    PasteBefore {
+        blocks: Vec<Block>,
+        before: Option<String>,
+    },
+    MoveBlocksBefore {
+        blocks: Vec<String>,
+        before: Option<String>,
+    },
     Undo,
     Redo,
 }
@@ -271,6 +280,13 @@ impl BlockEditor {
             BlockCommand::MoveBefore { block, before } => {
                 Some(editor.move_before(&block, before.as_deref())?)
             }
+            BlockCommand::PasteBefore { blocks, before } => {
+                Some(editor.paste_before(&blocks, before.as_deref())?)
+            }
+            BlockCommand::MoveBlocksBefore { blocks, before } => editor.move_blocks_before(
+                &blocks.iter().map(String::as_str).collect::<Vec<_>>(),
+                before.as_deref(),
+            )?,
             BlockCommand::Undo => editor.undo()?,
             BlockCommand::Redo => editor.redo()?,
         })
@@ -424,6 +440,14 @@ mod tests {
             },
             BlockCommand::MoveBefore {
                 block: "p".into(),
+                before: None,
+            },
+            BlockCommand::PasteBefore {
+                blocks: initial.blocks.to_vec(),
+                before: None,
+            },
+            BlockCommand::MoveBlocksBefore {
+                blocks: vec!["p".into()],
                 before: None,
             },
             BlockCommand::Undo,

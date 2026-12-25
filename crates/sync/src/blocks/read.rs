@@ -8,7 +8,7 @@ use uuid::Uuid;
 use y_octo::{Any, Doc, Value};
 
 /// One visible block. All offsets are UTF-16 units in the displayed text.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub id: String,
     pub kind: Kind,
