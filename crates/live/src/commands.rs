@@ -46,6 +46,11 @@ pub enum BlockCommand {
         at: Anchor,
         task: Uuid,
     },
+    InsertCreatedTask {
+        at: Anchor,
+        task: Uuid,
+        creation: nerveboard_outbox::IssueCreation,
+    },
     Replace {
         selection: Selection,
         text: String,
@@ -244,7 +249,8 @@ impl BlockEditor {
             BlockCommand::Insert { at, text } => editor
                 .replace_selection(&Selection::caret(at), &text)?
                 .map(|(_, bytes)| bytes),
-            BlockCommand::InsertTask { at, task } => {
+            BlockCommand::InsertTask { at, task }
+            | BlockCommand::InsertCreatedTask { at, task, .. } => {
                 let ((block, offset), _) = editor.selection_points(&Selection::caret(at))?;
                 Some(editor.insert_task(&block, offset, task)?)
             }

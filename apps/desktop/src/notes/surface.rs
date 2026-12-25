@@ -105,6 +105,7 @@ impl EventEmitter<crate::shell::OpenIssue> for BlockSurface {}
 pub(crate) struct TaskTarget {
     displayed: DisplayedRevision,
     at: BlockAnchor,
+    pub(super) point: (String, u64),
 }
 
 impl BlockSurface {
@@ -319,18 +320,46 @@ impl BlockSurface {
 
     /// Attach after the selection, preserving its source text.
     pub(crate) fn task_target(&self) -> anyhow::Result<TaskTarget> {
-        anyhow::ensure!(self.mutation_ready(), "Ввод недоступен");
-        let displayed = self.state().blocks.as_ref().unwrap().displayed;
         let point = self
             .input
             .projection
             .point(self.input.selected.end)
             .ok_or_else(|| anyhow::anyhow!("Поставьте курсор в существующий блок"))?;
+        self.task_target_at(point)
+    }
+
+    pub(super) fn task_target_at(&self, point: (String, u64)) -> anyhow::Result<TaskTarget> {
+        anyhow::ensure!(self.mutation_ready(), "Ввод недоступен");
+        let displayed = self.state().blocks.as_ref().unwrap().displayed;
         let at = self
             .live
-            .block_selection(displayed, point.clone(), point)?
+            .block_selection(displayed, point.clone(), point.clone())?
             .head;
-        Ok(TaskTarget { displayed, at })
+        Ok(TaskTarget {
+            displayed,
+            at,
+            point,
+        })
+    }
+
+    pub(super) fn insert_created_task(
+        &mut self,
+        target: TaskTarget,
+        task: Uuid,
+        creation: nerveboard_outbox::IssueCreation,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.submit_target(
+            target.displayed,
+            BlockCommand::InsertCreatedTask {
+                at: target.at,
+                task,
+                creation,
+            },
+            window,
+            cx,
+        )
     }
 
     pub(crate) fn insert_task(

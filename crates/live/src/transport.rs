@@ -152,7 +152,7 @@ impl Connection<'_> {
         let Some(storage) = self.storage else {
             return Ok(RestoredDraft::default());
         };
-        let local = storage.restore().await?;
+        let local = storage.restore_page(Some(snapshot.page.space_id)).await?;
         if !local.changes.is_empty() && local.snapshot.is_none() {
             self.held = local.changes.len();
             self.blocked = Some(

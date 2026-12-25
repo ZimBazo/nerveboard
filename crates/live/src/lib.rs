@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use nerveboard_client::Client;
 use nerveboard_core::{ClientMessage, Page};
 pub use nerveboard_outbox::RejectionDecision;
-use nerveboard_outbox::{LocalState, Scope, StoredChange};
+use nerveboard_outbox::{IssueCreation, LocalState, Scope, StoredChange};
 pub use nerveboard_sync::Error as EditError;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
@@ -210,6 +210,61 @@ impl LiveNote {
         ))
     }
 
+    /// One handoff after the first authorized snapshot and FIFO restore.
+    pub fn take_issue_creation(&self) -> Option<IssueCreation> {
+        let editor = self.editor.borrow();
+        let page = editor.state.page.as_ref()?;
+        if !editor.state.ready
+            || page.archived
+            || *editor.document.access.borrow() != BlockAccess::ReadWrite
+        {
+            return None;
+        }
+        self.storage
+            .as_ref()?
+            .take_issue_creation()
+            .filter(|c| c.space_id == page.space_id)
+    }
+
+    /// Queue the write synchronously. No PUT until the receipt is successful.
+    pub fn prepare_issue_creation(
+        &self,
+        request: IssueCreation,
+        retry: bool,
+    ) -> Result<impl Future<Output = Result<()>> + Send + use<>> {
+        let state = self.state();
+        let access = self.editor.borrow().document.access.subscribe();
+        ensure!(
+            state.ready
+                && *access.borrow() == BlockAccess::ReadWrite
+                && state
+                    .page
+                    .is_some_and(|page| page.space_id == request.space_id && !page.archived),
+            "Task creation is unavailable"
+        );
+        let receipt = self
+            .storage
+            .as_ref()
+            .map(|s| s.prepare_issue_creation(request, retry));
+        Ok(async move {
+            if let Some(receipt) = receipt {
+                receipt.await?;
+            }
+            ensure!(
+                matches!(access.has_changed(), Ok(false)),
+                "Note closed or permissions changed"
+            );
+            Ok(())
+        })
+    }
+
+    /// An archived task or a previously synchronized link needs no new packet.
+    pub fn finish_issue_creation(&self, request: IssueCreation) {
+        if let Some(storage) = &self.storage {
+            storage.finish_issue_creation(request);
+        }
+    }
+
     /// Create relative endpoints against exactly the state the caller displayed.
     /// Queued events are consumed first, so unseen input produces StaleSelection.
     pub fn block_selection(
@@ -247,6 +302,23 @@ impl LiveNote {
             "Note is archived"
         );
         editor.document.check_revision(displayed, version)?;
+        let creation = if let BlockCommand::InsertCreatedTask { task, creation, .. } = &command {
+            ensure!(
+                editor
+                    .state
+                    .page
+                    .as_ref()
+                    .is_some_and(|page| page.space_id == creation.space_id)
+                    && editor.state.blocks.as_ref().is_some_and(|view| !view
+                        .blocks
+                        .iter()
+                        .any(|block| block.tasks.iter().any(|(_, id)| id == task))),
+                "Task already linked or belongs to another team"
+            );
+            Some(creation.clone())
+        } else {
+            None
+        };
         let update = editor.document.command(command)?;
         if let Some(update) = update {
             let push = ClientMessage::Push {
@@ -254,7 +326,11 @@ impl LiveNote {
                 update,
             };
             if let Some(storage) = &self.storage {
-                storage.enqueue(push, editor.document.editor()?.note().snapshot()?);
+                storage.enqueue_change(
+                    push,
+                    editor.document.editor()?.note().snapshot()?,
+                    creation,
+                );
             } else {
                 self.outgoing.send(push)?;
             }

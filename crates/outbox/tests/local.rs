@@ -1,7 +1,7 @@
 use std::{env, process};
 
 use anyhow::Result;
-use nerveboard_outbox::{Outbox, Scope};
+use nerveboard_outbox::{IssueCreation, Outbox, Scope};
 use rusqlite::Connection;
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -12,6 +12,115 @@ fn scope() -> Scope {
         user_id: Uuid::from_u128(1),
         page_id: Uuid::from_u128(2),
     }
+}
+
+#[test]
+fn issue_request_is_scoped_immutable_and_cannot_be_revived_by_a_stale_editor() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("notes.sqlite3");
+    let db = Outbox::open(&path)?;
+    let scope = scope();
+    let request = IssueCreation {
+        space_id: Uuid::now_v7(),
+        request_id: Uuid::now_v7(),
+        payload: "synthetic request".into(),
+    };
+    db.prepare_issue_creation(&scope, &request, false)?;
+    let second = Outbox::open(&path)?;
+    for foreign in [
+        Scope {
+            server: "https://other.example".into(),
+            ..scope.clone()
+        },
+        Scope {
+            user_id: Uuid::now_v7(),
+            ..scope.clone()
+        },
+        Scope {
+            page_id: Uuid::now_v7(),
+            ..scope.clone()
+        },
+    ] {
+        assert!(second.issue_creation(&foreign, request.space_id)?.is_none());
+    }
+    assert!(second.issue_creation(&scope, Uuid::now_v7())?.is_none());
+    assert!(
+        Outbox::open(&dir.path().join("other.sqlite3"))?
+            .issue_creation(&scope, request.space_id)?
+            .is_none()
+    );
+    for other in [
+        IssueCreation {
+            request_id: Uuid::now_v7(),
+            ..request.clone()
+        },
+        IssueCreation {
+            payload: "changed".into(),
+            ..request.clone()
+        },
+    ] {
+        assert!(
+            second
+                .prepare_issue_creation(&scope, &other, false)
+                .is_err()
+        );
+        assert!(second.prepare_issue_creation(&scope, &other, true).is_err());
+        assert!(second.finish_issue_creation(&scope, &other).is_err());
+    }
+    second.prepare_issue_creation(&scope, &request, true)?;
+    second.finish_issue_creation(&scope, &request)?;
+    assert!(db.prepare_issue_creation(&scope, &request, true).is_err());
+    assert!(db.issue_creation(&scope, request.space_id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn only_the_exact_link_enqueue_consumes_the_request_and_rolls_back_as_a_unit() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("notes.sqlite3");
+    let db = Outbox::open(&path)?;
+    let scope = scope();
+    let request = IssueCreation {
+        space_id: Uuid::now_v7(),
+        request_id: Uuid::now_v7(),
+        payload: "synthetic".into(),
+    };
+    db.prepare_issue_creation(&scope, &request, false)?;
+    let previous = Uuid::now_v7();
+    let version = db.enqueue_with_snapshot(&scope, previous, &[1], &[1], None)?;
+    db.ack(&scope, previous)?;
+    let before = db.restore_local(&scope)?;
+    let link = Uuid::now_v7();
+    let enqueue =
+        |request| db.enqueue_change(&scope, link, &[2], &[1, 2], Some(version), Some(request));
+    let stale = IssueCreation {
+        request_id: Uuid::now_v7(),
+        ..request.clone()
+    };
+    assert!(enqueue(&stale).is_err());
+    assert_eq!(db.restore_local(&scope)?, before);
+    let fault = Connection::open(&path)?;
+    fault.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE ON outbox_local
+                         BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+    )?;
+    assert!(enqueue(&request).is_err());
+    assert_eq!(db.restore_local(&scope)?, before);
+    assert_eq!(
+        db.issue_creation(&scope, request.space_id)?.as_ref(),
+        Some(&request)
+    );
+    fault.execute_batch("DROP TRIGGER interrupt")?;
+    enqueue(&request)?;
+    let reopened = Outbox::open(&path)?;
+    assert!(reopened.issue_creation(&scope, request.space_id)?.is_none());
+    let after = reopened.restore_local(&scope)?;
+    assert_eq!(after.changes.len(), 1);
+    assert_eq!(after.changes[0].id, link);
+    assert_eq!(after.snapshot.unwrap().bytes, [1, 2]);
+    reopened.ack(&scope, link)?;
+    assert!(reopened.issue_creation(&scope, request.space_id)?.is_none());
+    Ok(())
 }
 
 #[test]

@@ -60,6 +60,7 @@ impl Editor {
             let writable = self.can_edit();
             self.surface
                 .update(cx, |surface, cx| surface.set_writable(writable, cx));
+            self.restore_creation(cx);
             cx.emit(PageChanged(self.page.clone()));
             cx.notify();
         }
@@ -76,7 +77,7 @@ impl Editor {
     ) -> Self {
         let surface = Self::subscribe_surface(live, editable && !page.archived, window, cx);
         let state = surface.read(cx).state().clone();
-        Self {
+        let mut editor = Self {
             page,
             editable,
             state,
@@ -86,7 +87,9 @@ impl Editor {
             session: None,
             resolution: rejection::Resolution::new(cx),
             waiting_to_leave: false,
-        }
+        };
+        editor.restore_creation(cx);
+        editor
     }
 
     fn subscribe_surface(
@@ -125,7 +128,8 @@ impl Editor {
             self.waiting_to_leave = false;
         }
         self.preview_links(cx);
-        self.finish_created_link();
+        self.restore_creation(cx);
+        self.finish_created_link(cx);
         cx.notify();
     }
 

@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use nerveboard_core::ClientMessage;
-use nerveboard_outbox::{LocalState, Outbox, RejectionDecision, Scope};
+use nerveboard_outbox::{IssueCreation, LocalState, Outbox, RejectionDecision, Scope};
 use tokio::sync::{mpsc::UnboundedSender, oneshot, watch};
 use uuid::Uuid;
 
@@ -32,6 +32,7 @@ pub struct BlockStorage {
     path: Arc<PathBuf>,
     // Outer None means restore has not completed. Only the FIFO writer mutates it.
     version: Arc<Mutex<Option<Option<Uuid>>>>,
+    recovered_creation: Arc<Mutex<Option<IssueCreation>>>,
 }
 
 impl BlockStorage {
@@ -56,6 +57,7 @@ impl BlockStorage {
             database: Arc::new(Mutex::new(None)),
             path: Arc::new(path),
             version: Arc::new(Mutex::new(None)),
+            recovered_creation: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -99,10 +101,18 @@ impl BlockStorage {
     /// Also acts as a FIFO barrier: all earlier enqueues finish before this read,
     /// even if their editor/storage handle has already been dropped.
     pub async fn restore(&self) -> Result<LocalState> {
+        self.restore_page(None).await
+    }
+
+    pub(super) async fn restore_page(&self, space_id: Option<Uuid>) -> Result<LocalState> {
         let (tx, rx) = oneshot::channel();
         let version = self.version.clone();
+        let creation = self.recovered_creation.clone();
         self.submit(move |db, scope| {
             let state = db.restore_local(scope)?;
+            if let Some(space_id) = space_id {
+                *creation.lock().unwrap() = db.issue_creation(scope, space_id)?;
+            }
             *version.lock().unwrap() = Some(state.snapshot.as_ref().map(|s| s.version));
             let _ = tx.send(state);
             Ok(())
@@ -110,9 +120,39 @@ impl BlockStorage {
         rx.await.context("Opening local block outbox")
     }
 
+    pub(super) fn take_issue_creation(&self) -> Option<IssueCreation> {
+        self.recovered_creation.lock().unwrap().take()
+    }
+
+    pub(super) fn prepare_issue_creation(
+        &self,
+        request: IssueCreation,
+        retry: bool,
+    ) -> impl Future<Output = Result<()>> + use<> {
+        let (tx, rx) = oneshot::channel();
+        self.submit(move |db, scope| {
+            let _ = tx.send(db.prepare_issue_creation(scope, &request, retry));
+            Ok(())
+        });
+        async move { rx.await.context("Saving task request")? }
+    }
+
+    pub(super) fn finish_issue_creation(&self, request: IssueCreation) {
+        self.submit(move |db, scope| db.finish_issue_creation(scope, &request));
+    }
+
     /// Send to the transport channel ONLY after the atomic disk commit succeeds.
     /// On failure later dependent jobs stop too; observe failed() for the reason.
     pub fn enqueue(&self, push: ClientMessage, snapshot: Vec<u8>) {
+        self.enqueue_change(push, snapshot, None);
+    }
+
+    pub(super) fn enqueue_change(
+        &self,
+        push: ClientMessage,
+        snapshot: Vec<u8>,
+        creation: Option<IssueCreation>,
+    ) {
         let version = self.version.clone();
         let outgoing = self.outgoing.clone();
         self.submit(move |db, scope| {
@@ -123,7 +163,14 @@ impl BlockStorage {
                 ref update,
             } = push;
             let next = db
-                .enqueue_with_snapshot(scope, change_id, update, &snapshot, expected)
+                .enqueue_change(
+                    scope,
+                    change_id,
+                    update,
+                    &snapshot,
+                    expected,
+                    creation.as_ref(),
+                )
                 .context("Saving block change and local snapshot")?;
             *version = Some(Some(next));
             let _ = outgoing.send(push);

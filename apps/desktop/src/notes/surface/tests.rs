@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod bold;
+mod creation;
 mod groups;
 mod handles;
 mod kind;
@@ -31,6 +32,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 struct Harness {
     runtime: Runtime,
+    listener: TcpListener,
     socket: Socket,
     peer: Editor,
     profile: Option<tempfile::TempDir>,
@@ -70,7 +72,7 @@ impl Harness {
     ) -> (Self, LiveNote) {
         let profile = persistent.then(|| tempfile::tempdir().unwrap());
         let runtime = Runtime::new().unwrap();
-        let (socket, peer, live, scope, path) = runtime
+        let (listener, socket, peer, live, scope, path) = runtime
             .block_on(async {
                 let mut peer = Editor::new(Note::new()?, 42)?;
                 seed(&mut peer)?;
@@ -125,12 +127,13 @@ impl Harness {
                 )
                 .await?;
                 wait(&live, |state| state.ready).await;
-                anyhow::Ok((socket, peer, live, scope, path))
+                anyhow::Ok((listener, socket, peer, live, scope, path))
             })
             .unwrap();
         (
             Self {
                 runtime,
+                listener,
                 socket,
                 peer,
                 profile,
@@ -368,6 +371,10 @@ impl Drop for IssueMock {
 
 impl IssueMock {
     fn new(lose_first_response: bool) -> Self {
+        Self::with_archive(lose_first_response, false)
+    }
+
+    fn with_archive(lose_first_response: bool, archived: bool) -> Self {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let issue = nerveboard_core::Issue {
             id: Uuid::now_v7(),
@@ -379,7 +386,7 @@ impl IssueMock {
             due_date: None,
             assignee: None,
             version: 1,
-            archived: false,
+            archived,
         };
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         // GPUI's deterministic scheduler must only be woken on its test thread.

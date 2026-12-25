@@ -4,22 +4,35 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 use nerveboard_core::{ApiError, CreateIssue, Issue, IssueStatus, MAX_ISSUE_TITLE_CHARS};
+use nerveboard_outbox::IssueCreation;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::Editor;
+use super::{super::surface::TaskTarget, Editor};
 
 #[derive(Default)]
 pub(super) struct Creation {
     pending: Option<Pending>,
     sending: bool,
+    reopen: bool,
     pub(super) message: Option<String>,
 }
 
 struct Pending {
-    request_id: Uuid,
-    title: String,
-    target: super::super::surface::TaskTarget,
+    creation: IssueCreation,
+    request: SavedRequest,
+    target: Option<TaskTarget>,
     issue: Option<Issue>,
+    queued: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedRequest {
+    input: CreateIssue,
+    block_id: String,
+    offset: u64,
+    // A server revision alone cannot identify a view with local edits.
+    revision: Option<i64>,
 }
 
 impl super::Links {
@@ -34,6 +47,34 @@ impl super::Links {
 }
 
 impl Editor {
+    pub(in crate::notes) fn restore_creation(&mut self, cx: &Context<Self>) {
+        if !self.can_edit() {
+            return;
+        }
+        let Some(creation) = self.surface.read(cx).live.take_issue_creation() else {
+            return;
+        };
+        // A refusal review can reopen the surface under the same host.
+        if creation.space_id != self.page.space_id || self.links.creation.pending.is_some() {
+            return;
+        }
+        let Ok(request) = serde_json::from_str(&creation.payload) else {
+            self.links.creation.reopen = true;
+            self.links.creation.message =
+                Some("Не удалось прочитать сохранённый запрос задачи.".into());
+            return;
+        };
+        self.links.creation.pending = Some(Pending {
+            creation,
+            request,
+            target: None,
+            issue: None,
+            queued: false,
+        });
+        self.links.creation.message =
+            Some("Создание задачи не подтверждено. Нажмите «Повторить создание».".into());
+    }
+
     pub(in crate::notes) fn creation_actions(&self, cx: &Context<Self>) -> Option<Div> {
         let issue = self.links.creation.pending.as_ref()?.issue.as_ref()?;
         let id = issue.id;
@@ -61,13 +102,15 @@ impl Editor {
 
     pub(in crate::notes) fn create_issue_button(&self, cx: &Context<Self>) -> Button {
         let creation = &self.links.creation;
-        let link_in_input = creation
-            .pending
-            .as_ref()
-            .and_then(|pending| pending.issue.as_ref())
-            .is_some_and(|issue| self.task_ids().contains(&issue.id));
-        let saving = link_in_input;
+        let saving = creation.pending.as_ref().is_some_and(|pending| {
+            pending.queued
+                || pending
+                    .issue
+                    .as_ref()
+                    .is_some_and(|issue| self.task_ids().contains(&issue.id))
+        });
         let label = match (creation.sending, saving, creation.pending.as_ref()) {
+            _ if creation.reopen => "Откройте заметку заново",
             (true, _, _) => "Создаём задачу…",
             (_, true, _) => "Сохраняем ссылку…",
             (_, _, Some(pending)) if pending.issue.is_some() => "Вставить ссылку",
@@ -79,7 +122,12 @@ impl Editor {
             .ghost()
             .label(label)
             .tooltip("Создать задачу из выделенного текста")
-            .disabled(!self.surface.read(cx).mutation_ready() || creation.sending || saving)
+            .disabled(
+                !self.surface.read(cx).mutation_ready()
+                    || creation.sending
+                    || creation.reopen
+                    || saving,
+            )
             .on_click(
                 cx.listener(|editor, _, window, cx| editor.create_issue_from_selection(window, cx)),
             )
@@ -93,6 +141,17 @@ impl Editor {
         if !self.can_edit()
             || !self.state.ready
             || self.links.creation.sending
+            || self.links.creation.reopen
+            || self
+                .links
+                .creation
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.queued)
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| !session.current(&self.page, &self.links.client, cx))
             || !self.surface.read(cx).mutation_ready()
         {
             return;
@@ -111,8 +170,9 @@ impl Editor {
             };
             return self.insert_created_link(target, window, cx);
         }
-        if self.links.creation.pending.is_none() {
-            let surface = self.surface.read(cx);
+        let surface = self.surface.read(cx);
+        let retry = self.links.creation.pending.is_some();
+        if !retry {
             let title = selected_title(&surface.selected_text());
             if title.is_empty() {
                 self.links.creation.message = Some("Выделите текст для названия задачи.".into());
@@ -124,30 +184,70 @@ impl Editor {
                 cx.notify();
                 return;
             };
+            let request = SavedRequest {
+                input: CreateIssue {
+                    title,
+                    status: IssueStatus::Todo,
+                    start_date: None,
+                    due_date: None,
+                    assignee_id: None,
+                },
+                block_id: target.point.0.clone(),
+                offset: target.point.1,
+                revision: (surface.state().pending == 0).then_some(surface.state().revision),
+            };
+            let Ok(payload) = serde_json::to_string(&request) else {
+                self.links.creation.message = Some("Не удалось подготовить запрос задачи.".into());
+                cx.notify();
+                return;
+            };
             self.links.creation.pending = Some(Pending {
-                request_id: Uuid::now_v7(),
-                title,
-                target,
+                creation: IssueCreation {
+                    space_id: self.page.space_id,
+                    request_id: Uuid::now_v7(),
+                    payload,
+                },
+                request,
+                target: Some(target),
                 issue: None,
+                queued: false,
             });
         }
         let pending = self.links.creation.pending.as_ref().unwrap();
-        let (space, request) = (self.page.space_id, pending.request_id);
-        let input = CreateIssue {
-            title: pending.title.clone(),
-            status: IssueStatus::Todo,
-            start_date: None,
-            due_date: None,
-            assignee_id: None,
+        // Rebuild an anchor only on explicit retry, against the displayed view
+        // at that click. A later edit or selection still invalidates it.
+        let target = pending.target.clone().or_else(|| {
+            let saved = &pending.request;
+            let state = surface.state();
+            if state.pending != 0 || saved.revision != Some(state.revision) {
+                return None;
+            }
+            surface
+                .task_target_at((saved.block_id.clone(), saved.offset))
+                .ok()
+        });
+        let (space, request) = (pending.creation.space_id, pending.creation.request_id);
+        let input = pending.request.input.clone();
+        let Ok(receipt) = surface
+            .live
+            .prepare_issue_creation(pending.creation.clone(), retry)
+        else {
+            if !retry {
+                self.links.creation.pending = None;
+            }
+            self.links.creation.message =
+                Some("Проверьте доступ к заметке и повторите создание задачи.".into());
+            cx.notify();
+            return;
         };
         self.links.picking = false;
         self.links.creation.sending = true;
         self.links.creation.message = None;
         let client = self.links.client.clone();
-        let job = self
-            .links
-            .runtime
-            .spawn(async move { client.create_issue_once(space, request, &input).await });
+        let job = self.links.runtime.spawn(async move {
+            receipt.await?;
+            anyhow::Ok(client.create_issue_once(space, request, &input).await)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = job
                 .await
@@ -155,27 +255,60 @@ impl Editor {
                 .and_then(|result| result);
             let _ = this.update_in(cx, |editor, window, cx| {
                 editor.links.creation.sending = false;
+                cx.notify();
+                let Ok(result) = result else {
+                    editor.links.creation.pending = None;
+                    editor.links.creation.reopen = true;
+                    editor.links.creation.message = Some(
+                        "Не удалось подтвердить локальную запись запроса. Откройте заметку заново."
+                            .into(),
+                    );
+                    return;
+                };
+                if !editor.can_edit()
+                    || editor
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| !s.current(&editor.page, &editor.links.client, cx))
+                {
+                    return;
+                }
                 match result {
-                    Ok(issue) => editor.issue_created(issue, window, cx),
+                    Ok(issue) => editor.issue_created(issue, target, window, cx),
                     Err(error) => {
                         editor.links.creation.message = Some(creation_error(&error).into());
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
         cx.notify();
     }
 
-    fn issue_created(&mut self, issue: Issue, window: &mut Window, cx: &mut Context<Self>) {
+    fn issue_created(
+        &mut self,
+        issue: Issue,
+        target: Option<TaskTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if issue.space_id != self.page.space_id {
             self.links.creation.message =
                 Some("Сервер вернул задачу другого пространства; ссылка не вставлена.".into());
             return;
         }
-        let pending = self.links.creation.pending.as_mut().unwrap();
-        let target = pending.target.clone();
+        if issue.archived {
+            let pending = self.links.creation.pending.take().unwrap();
+            self.surface
+                .read(cx)
+                .live
+                .finish_issue_creation(pending.creation);
+            self.links.creation.message = Some(format!(
+                "Задача {} в архиве. Ссылка не вставлена.",
+                issue.key
+            ));
+            return;
+        }
         self.links.creation.message = Some(format!(
             "Задача {} создана. Поставьте курсор в нужное место и нажмите «Вставить ссылку».",
             issue.key
@@ -185,54 +318,63 @@ impl Editor {
             .retain(|existing| existing.id != issue.id);
         self.links.visible.push(issue.clone());
         self.links.reload_after_fetch = self.links.loading;
-        pending.issue = Some(issue);
-        self.insert_created_link(target, window, cx);
+        self.links.creation.pending.as_mut().unwrap().issue = Some(issue);
+        self.surface_changed(cx);
+        if let Some(target) = target {
+            self.insert_created_link(target, window, cx);
+        }
     }
 
     fn insert_created_link(
         &mut self,
-        target: super::super::surface::TaskTarget,
+        target: TaskTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(issue) = self
-            .links
-            .creation
-            .pending
-            .as_ref()
-            .and_then(|pending| pending.issue.as_ref())
-        else {
+        let Some(pending) = self.links.creation.pending.as_ref() else {
+            return;
+        };
+        let Some(issue) = &pending.issue else {
             return;
         };
         let id = issue.id;
-        if self.task_ids().contains(&id) {
-            return self.surface_changed(cx);
-        }
-        if !self.can_edit() {
+        if !self.can_edit() || pending.queued || self.task_ids().contains(&id) {
             return;
         }
+        let creation = pending.creation.clone();
         if self
             .surface
             .update(cx, |surface, cx| {
-                surface.insert_task(target, id, window, cx)
+                surface.insert_created_task(target, id, creation, window, cx)
             })
             .is_ok()
         {
+            self.links.creation.pending.as_mut().unwrap().queued = true;
             self.links.creation.message = None;
             self.focus(window, cx);
             self.surface_changed(cx);
         }
     }
 
-    pub(in crate::notes) fn finish_created_link(&mut self) {
-        let issue = self
-            .links
-            .creation
-            .pending
+    pub(in crate::notes) fn finish_created_link(&mut self, cx: &Context<Self>) {
+        let Some(pending) = &self.links.creation.pending else {
+            return;
+        };
+        if !self.state.ready || self.state.pending != 0 {
+            return;
+        }
+        if pending.queued {
+            // Undo can already have removed the link. The FIFO owns both edits.
+            self.links.creation = Creation::default();
+        } else if pending
+            .issue
             .as_ref()
-            .and_then(|pending| pending.issue.as_ref());
-        if self.state.pending == 0 && issue.is_some_and(|issue| self.task_ids().contains(&issue.id))
+            .is_some_and(|issue| self.task_ids().contains(&issue.id))
         {
+            self.surface
+                .read(cx)
+                .live
+                .finish_issue_creation(pending.creation.clone());
             self.links.creation = Creation::default();
         }
     }

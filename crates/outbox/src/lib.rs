@@ -22,6 +22,15 @@ pub struct Scope {
     pub page_id: Uuid,
 }
 
+/// One pending task request per scoped note and team. The creator owns the
+/// payload format. Neither credentials nor a server response belong here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueCreation {
+    pub space_id: Uuid,
+    pub request_id: Uuid,
+    pub payload: String,
+}
+
 /// Clones share one SQLite connection. Other processes may open the same file.
 #[derive(Clone)]
 pub struct Outbox {
@@ -126,11 +135,79 @@ impl Outbox {
                  snapshot BLOB NOT NULL,
                  draft TEXT,
                  PRIMARY KEY (server, user_id, page_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS outbox_issue_creation (
+                 server TEXT NOT NULL,
+                 user_id BLOB NOT NULL,
+                 page_id BLOB NOT NULL,
+                 space_id BLOB NOT NULL,
+                 request_id BLOB NOT NULL,
+                 payload TEXT NOT NULL,
+                 PRIMARY KEY (server, user_id, page_id, space_id)
              ) STRICT;",
         )?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
         })
+    }
+
+    pub fn issue_creation(&self, scope: &Scope, space_id: Uuid) -> Result<Option<IssueCreation>> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT request_id,payload FROM outbox_issue_creation
+             WHERE server=?1 AND user_id=?2 AND page_id=?3 AND space_id=?4",
+                (&scope.server, scope.user_id, scope.page_id, space_id),
+                |row| {
+                    Ok(IssueCreation {
+                        space_id,
+                        request_id: row.get(0)?,
+                        payload: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Never overwrite another editor's intent. A retry checks the original row
+    /// without recreating one already consumed by a concurrent insertion.
+    pub fn prepare_issue_creation(
+        &self,
+        scope: &Scope,
+        request: &IssueCreation,
+        retry: bool,
+    ) -> Result<()> {
+        if retry {
+            ensure!(
+                self.issue_creation(scope, request.space_id)?.as_ref() == Some(request),
+                "Task request changed; reopen the note"
+            );
+        } else {
+            self.connection()?.execute(
+                "INSERT INTO outbox_issue_creation (server,user_id,page_id,space_id,request_id,payload)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
+                (&scope.server, scope.user_id, scope.page_id, request.space_id, request.request_id, &request.payload),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn finish_issue_creation(&self, scope: &Scope, request: &IssueCreation) -> Result<()> {
+        Self::remove_issue_creation(&*self.connection()?, scope, request)
+    }
+
+    fn remove_issue_creation(
+        db: &Connection,
+        scope: &Scope,
+        request: &IssueCreation,
+    ) -> Result<()> {
+        let removed = db.execute(
+            "DELETE FROM outbox_issue_creation
+             WHERE server=?1 AND user_id=?2 AND page_id=?3 AND space_id=?4 AND request_id=?5 AND payload=?6",
+            (&scope.server, scope.user_id, scope.page_id, request.space_id, request.request_id, &request.payload),
+        )?;
+        ensure!(removed == 1, "Task request changed; reopen the note");
+        Ok(())
     }
 
     fn insert_change(
@@ -180,6 +257,20 @@ impl Outbox {
         snapshot: &[u8],
         expected: Option<Uuid>,
     ) -> Result<Uuid> {
+        self.enqueue_change(scope, change_id, update, snapshot, expected, None)
+    }
+
+    /// Transfer ownership to the exact link packet atomically. After a crash
+    /// either the request can be retried or the FIFO owns delivery, never both.
+    pub fn enqueue_change(
+        &self,
+        scope: &Scope,
+        change_id: Uuid,
+        update: &[u8],
+        snapshot: &[u8],
+        expected: Option<Uuid>,
+        creation: Option<&IssueCreation>,
+    ) -> Result<Uuid> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = Self::local_version(&tx, scope)?;
@@ -203,6 +294,9 @@ impl Outbox {
                 "Retry would replace the local snapshot"
             );
             return Ok(current.version);
+        }
+        if let Some(request) = creation {
+            Self::remove_issue_creation(&tx, scope, request)?;
         }
         let version = Uuid::now_v7();
         tx.execute(
