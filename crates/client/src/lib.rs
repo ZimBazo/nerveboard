@@ -74,6 +74,16 @@ impl Client {
         &self.server
     }
 
+    /// Only clones of the same login may share pending UI operations.
+    pub fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.server, &other.server)
+            && match (&self.token, &other.token) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     /// Probe the public health endpoint without attaching the session token.
     pub async fn health(&self) -> Result<()> {
         let response = self

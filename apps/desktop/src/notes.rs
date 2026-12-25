@@ -1,21 +1,25 @@
+mod kind;
 mod links;
-
-use std::time::Duration;
+mod rejection;
+pub(crate) mod surface;
 
 use gpui::{prelude::*, *};
-use gpui_kit::TestSupportExt;
-use gpui_kit::component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
-    input::{InputEvent, InputToken, Redo, Textarea, TextareaState, Undo},
+use gpui_kit::{
+    TestSupportExt,
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        menu::PopupMenu,
+    },
 };
 use links::Links;
 use nerveboard_client::Client;
-use nerveboard_core::{MAX_UPDATE_BYTES, Page};
-use nerveboard_live::{Draft, EditError, LiveNote, LiveState, UndoDraft};
+use nerveboard_core::Page;
+use nerveboard_live::{LiveNote, LiveState};
+use surface::{BlockSurface, SurfaceChanged};
 use tokio::runtime::Handle;
 
-use crate::ui::*;
+use crate::{shell::OpenIssue, ui::*};
 
 #[derive(Clone)]
 pub struct PageChanged(pub Page);
@@ -28,16 +32,17 @@ pub enum PageAction {
 }
 impl EventEmitter<PageAction> for Editor {}
 
+/// Host owns metadata and task presentation, not document text or another LiveNote.
 pub struct Editor {
     pub page: Page,
     editable: bool,
-    live: LiveNote,
     state: LiveState,
     links: Links,
-    input: Entity<TextareaState>,
-    edit_error: Option<String>,
+    surface: Entity<BlockSurface>,
+    kind_menu: Option<Entity<PopupMenu>>,
+    pub(crate) session: Option<crate::shell::NoteSession>,
+    resolution: rejection::Resolution,
     waiting_to_leave: bool,
-    _updates: Task<()>,
 }
 
 impl Editor {
@@ -46,9 +51,15 @@ impl Editor {
     }
 
     pub fn set_metadata(&mut self, page: &Page, cx: &mut Context<Self>) {
+        if page.id != self.page.id || page.space_id != self.page.space_id {
+            return;
+        }
         if self.page.title != page.title || self.page.archived != page.archived {
             self.page.title.clone_from(&page.title);
             self.page.archived = page.archived;
+            let writable = self.can_edit();
+            self.surface
+                .update(cx, |surface, cx| surface.set_writable(writable, cx));
             cx.emit(PageChanged(self.page.clone()));
             cx.notify();
         }
@@ -63,66 +74,73 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder(if editable {
-                "Начните писать…"
-            } else {
-                "Здесь пока нет текста."
-            })
-        });
-        cx.subscribe_in(
-            &input,
-            window,
-            |editor, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change)
-                    || (matches!(event, InputEvent::Blur) && editor.edit_error.is_none())
-                {
-                    editor.sync(window, cx);
-                }
-            },
-        )
-        .detach();
-        let updates = cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
-                if this
-                    .update_in(cx, |editor, window, cx| {
-                        if editor.live.version() != editor.state.version
-                            && (editor.edit_error.is_none()
-                                || editor.input.read(cx).value().as_ref() == editor.state.text)
-                        {
-                            editor.sync(window, cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let surface = Self::subscribe_surface(live, editable && !page.archived, window, cx);
+        let state = surface.read(cx).state().clone();
         Self {
             page,
             editable,
-            live,
-            state: LiveState::default(),
+            state,
             links: Links::new(client, runtime),
-            input,
-            edit_error: None,
+            surface,
+            kind_menu: None,
+            session: None,
+            resolution: rejection::Resolution::new(cx),
             waiting_to_leave: false,
-            _updates: updates,
         }
     }
 
+    fn subscribe_surface(
+        live: LiveNote,
+        writable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BlockSurface> {
+        let surface = cx.new(|cx| BlockSurface::new(live, writable, window, cx));
+        cx.subscribe(&surface, |editor, source, _: &SurfaceChanged, cx| {
+            if source == editor.surface {
+                editor.surface_changed(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&surface, |editor, source, event: &OpenIssue, cx| {
+            if source == editor.surface {
+                cx.emit(OpenIssue(event.0));
+            }
+        })
+        .detach();
+        surface
+    }
+
+    fn surface_changed(&mut self, cx: &mut Context<Self>) {
+        let next = self.surface.read(cx).state().clone();
+        let metadata_changed = next.page != self.state.page;
+        self.resolution.observe(&next);
+        self.state = next;
+        // A local host metadata response may beat the WebSocket metadata. Do
+        // not undo it merely because selection/status emitted another event.
+        if metadata_changed && let Some(page) = self.state.page.clone() {
+            self.set_metadata(&page, cx);
+        }
+        if !self.unsaved(cx) {
+            self.waiting_to_leave = false;
+        }
+        self.preview_links(cx);
+        self.finish_created_link();
+        cx.notify();
+    }
+
     fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.input.focus_handle(cx), cx);
+        window.focus(&self.surface.focus_handle(cx), cx);
     }
 
     fn unsaved(&self, cx: &App) -> bool {
-        self.state.pending > 0
-            || self.input.read(cx).is_composing()
-            || self.input.read(cx).value().as_ref() != self.state.text
+        // Read the current child state, not a deferred host notification.
+        let surface = self.surface.read(cx);
+        self.resolution.awaiting_queue()
+            || surface.state().pending > 0
+            || surface.state().held > 0
+            || surface.has_unsubmitted_input()
+            || self.links.creation_in_flight()
     }
 
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
@@ -133,171 +151,40 @@ impl Editor {
         !self.waiting_to_leave
     }
 
-    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.input.read(cx);
-        if input.is_composing() {
-            return;
-        }
-        let value = input.value();
-        // state() drains the network queue. Submit what the user typed against the
-        // last *displayed* replica before reading it, even if a tick beats Change.
-        if self.can_edit()
-            && self.state.ready
-            && value.as_ref() != self.state.text
-            && let Err(error) = self.live.edit(value.to_string())
-        {
-            self.edit_error = Some(
-                if matches!(
-                    error.downcast_ref::<EditError>(),
-                    Some(EditError::UpdateTooLarge { .. })
-                ) {
-                    format!(
-                        "Изменение больше {} КиБ. Текст остался в редакторе. Сократите его или скопируйте и вставьте по частям.",
-                        MAX_UPDATE_BYTES / 1024
-                    )
-                } else {
-                    format!(
-                        "Правка не отправлена. Скопируйте текст перед возвратом к заметке. {error}"
-                    )
-                },
-            );
-            cx.notify();
-            return;
-        }
-        self.edit_error = None;
-        let next = self.live.state();
-        if let Some(page) = &next.page {
-            self.set_metadata(page, cx);
-        }
-        let text_changed = next.text != self.state.text;
-        self.state = next;
-        let text = &self.state.text;
-        if value.as_ref() != text {
-            self.input.update(cx, |input, cx| {
-                let selection = input.selected_range();
-                let reversed = input.is_selection_reversed();
-                let scroll = input.scroll_offset();
-                let shift = nerveboard_live::remap_offsets(&value, text);
-                // Kit's set_value is silent, but resets both selection and scroll.
-                input.set_value(text.clone(), window, cx);
-                input.set_selected_range_with_direction(
-                    shift(selection.start)..shift(selection.end),
-                    reversed,
-                    cx,
-                );
-                input.set_scroll_offset(scroll, cx);
-            });
-        }
-        if self.state.pending == 0 {
-            self.waiting_to_leave = false;
-        }
-        if text_changed {
-            self.preview_links(cx);
-        }
-        self.finish_created_link();
-        cx.notify();
-    }
-
-    fn recover_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).is_composing() {
-            return;
-        }
-        // Only revert the unsubmitted input. Earlier pending edits stay in LiveNote.
-        self.input.update(cx, |input, cx| {
-            input.set_value(self.state.text.clone(), window, cx)
-        });
-        self.sync(window, cx);
-        self.preview_links(cx);
-        self.focus(window, cx);
-    }
-
-    fn recovery_actions(&self, cx: &Context<Self>) -> Div {
-        row()
-            .gap_2()
-            .child(
-                Button::new("copy-local-note")
-                    .small()
-                    .label("Скопировать текст")
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            editor.input.read(cx).value().to_string(),
-                        ));
-                    })),
-            )
-            .child(
-                Button::new("revert-local-note")
-                    .small()
-                    .label("Отменить неотправленную правку")
-                    .on_click(cx.listener(|editor, _, window, cx| {
-                        editor.recover_input(window, cx);
-                    })),
-            )
-    }
-
-    fn saved_draft(&self, draft: &Draft) -> Div {
-        let draft = draft.clone();
-        let (message, action) = match draft {
-            Draft::File(_) => (
-                "Часть правок сохранена в локальном черновике. Можно вставить текст по частям в новую заметку.",
-                "Показать черновик в папке",
-            ),
-            Draft::Text(_) => (
-                "Скопируйте локальный текст, чтобы сохранить его отдельно.",
-                "Скопировать черновик",
-            ),
-        };
-        row().gap_2().child(div().flex_1().child(message)).child(
-            Button::new("local-draft").small().label(action).on_click(
-                move |_, _, cx| match &draft {
-                    Draft::File(path) => cx.reveal_path(path),
-                    Draft::Text(text) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
-                    }
-                },
-            ),
-        )
-    }
-
-    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_edit()
-            || !self.state.ready
-            || self.input.read(cx).is_composing()
-            || self.edit_error.is_some()
-        {
-            return;
-        }
-        self.sync(window, cx);
-        if self.edit_error.is_some() {
-            return;
-        }
-        match self.live.undo() {
-            Ok(()) => self.sync(window, cx),
-            Err(error) => {
-                self.edit_error = Some(match error.downcast::<UndoDraft>() {
-                    Ok(UndoDraft(text)) => {
-                        // set_value is silent. Only a new user edit may submit this text.
-                        self.input
-                            .update(cx, |input, cx| input.set_value(text, window, cx));
-                        self.preview_links(cx);
-                        format!(
-                            "Отмена больше {} КиБ. Текст восстановлен только в редакторе. Скопируйте его перед возвратом к заметке.",
-                            MAX_UPDATE_BYTES / 1024
-                        )
-                    }
-                    Err(error) => format!("Не удалось отменить правку. {error}"),
-                });
-                cx.notify();
+    fn history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.surface.update(cx, |surface, cx| {
+            if redo {
+                surface.redo(window, cx)
+            } else {
+                surface.undo(window, cx)
             }
-        }
+        });
         self.focus(window, cx);
+        self.surface_changed(cx);
     }
 
-    fn status(&self) -> Div {
-        let state = &self.state;
-        let (color, label) = if self.edit_error.is_some() {
-            (ERROR, "Правка не отправлена".to_owned())
-        } else if !state.ready && state.error.is_none() {
-            (MUTED, "Подключение…".to_string())
+    fn move_block(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.surface
+            .update(cx, |surface, cx| surface.move_current(down, window, cx));
+        self.focus(window, cx);
+        self.surface_changed(cx);
+    }
+
+    fn status(&self, cx: &App) -> Div {
+        let surface = self.surface.read(cx);
+        let state = surface.state();
+        let (color, label) = if surface.has_unsubmitted_input() {
+            (
+                0x99600e,
+                "UI-ввод не сохранён · черновик только в памяти".into(),
+            )
+        } else if state.held > 0 {
+            (
+                ERROR,
+                format!("Правки удержаны: {} из {}", state.held, state.pending),
+            )
+        } else if !state.ready {
+            (MUTED, "Ввод недоступен · подключение/остановка".into())
         } else if !state.connected {
             (
                 0x99600e,
@@ -306,172 +193,165 @@ impl Editor {
         } else if state.pending > 0 {
             (MUTED, format!("Сохранение… ({})", state.pending))
         } else {
-            (OK, "Синхронизировано".to_string())
+            (OK, "Синхронизировано".into())
         };
-        row()
-            .gap_2()
-            .text_size(px(12.))
-            .text_color(rgb(color))
-            .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
-            .child(label)
-    }
-
-    fn warning_message(&self) -> Option<&str> {
-        if let Some(error) = &self.edit_error {
-            return Some(error);
-        }
-        if self.waiting_to_leave {
-            return Some("Перед выходом дождитесь синхронизации правок.");
-        }
-        let error = self.state.error.as_deref()?;
-        Some(if error.starts_with("page_archived") {
-            "Заметка в архиве. Неотправленные правки сохраняются в черновик."
-        } else if error.starts_with("invalid_update") || error.starts_with("page_full") {
-            "Сервер отклонил правку. Восстанавливаем заметку и сохраняем локальный черновик."
-        } else if error.starts_with("forbidden") || error.contains("403") {
-            "Доступ к заметке закрыт. Уточните права у администратора."
-        } else if error.starts_with("unauthorized") || error.contains("401") {
-            "Срок действия сеанса истёк. Войдите в аккаунт заново."
-        } else if self.state.ready {
-            "Можно продолжать писать. Правки отправятся после восстановления связи."
-        } else {
-            "Не удалось открыть заметку. Проверьте подключение к серверу."
-        })
+        let details = format!(
+            "{} · {} · очередь {} · удержано {} · draft: {}",
+            if state.ready {
+                "Готов"
+            } else {
+                "Не готов"
+            },
+            if state.connected {
+                "Есть связь"
+            } else {
+                "Нет связи"
+            },
+            state.pending,
+            state.held,
+            if state.draft_durable {
+                "на диске"
+            } else if state.draft.is_some() {
+                "в памяти"
+            } else {
+                "нет"
+            }
+        );
+        column()
+            .gap_1()
+            .child(
+                caption(label.clone())
+                    .id("note-sync-status")
+                    .test_support()
+                    .aria_label(label)
+                    .text_color(rgb(color)),
+            )
+            .child(
+                caption(details.clone())
+                    .id("note-live-state")
+                    .test_support()
+                    .aria_label(details),
+            )
     }
 }
 
 impl Focusable for Editor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
+        self.surface.focus_handle(cx)
     }
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = self.state.ready;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editable = self.can_edit();
+        if !self.surface.read(cx).mutation_ready()
+            && let Some(menu) = self.kind_menu.take()
+            && menu.focus_handle(cx).is_focused(window)
+        {
+            self.focus(window, cx);
+        }
+        let surface = self.surface.read(cx);
+        let (undo, redo, up, down) = (
+            surface.can_undo(),
+            surface.can_redo(),
+            surface.can_move(false),
+            surface.can_move(true),
+        );
+        let scroll = surface.scroll.clone();
+        let ui_draft = surface.has_unsubmitted_input();
+        let state = surface.state();
+        let held = state.held > 0 || self.resolution.awaiting_queue();
+        let show_error = !(self.resolution.awaiting_queue() || state.rejection.is_some());
         let toolbar = row()
             .w_full()
-            .pl(px(10.))
-            .gap_3()
-            .child(self.status())
+            .flex_wrap()
+            .gap_2()
+            .child(self.status(cx))
             .child(div().flex_1())
+            .child(self.kind_picker(cx))
             .when(editable, |this| {
                 this.child(self.create_issue_button(cx))
                     .child(self.link_button(cx))
-            })
-            .when(editable, |this| {
-                this.child(
-                    Button::new("undo")
-                        .small()
-                        .ghost()
-                        .icon(icon(Glyph::Undo2, 16.))
-                        .label("Отменить")
-                        .tooltip("Отменить свою правку (⌘Z)")
-                        .disabled(!ready)
-                        .on_click(cx.listener(|editor, _, window, cx| editor.undo(window, cx))),
-                )
+                    .child(
+                        Button::new("undo")
+                            .small()
+                            .ghost()
+                            .label("Отменить")
+                            .tooltip("Отменить свою правку (⌘Z)")
+                            .disabled(!undo)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.history(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("redo")
+                            .small()
+                            .ghost()
+                            .label("Повторить")
+                            .tooltip("Повторить свою правку (⌘⇧Z)")
+                            .disabled(!redo)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.history(true, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("block-up")
+                            .small()
+                            .ghost()
+                            .label("Блок выше")
+                            .tooltip("Переместить текущий блок (⌥↑)")
+                            .disabled(!up)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.move_block(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("block-down")
+                            .small()
+                            .ghost()
+                            .label("Блок ниже")
+                            .tooltip("Переместить текущий блок (⌥↓)")
+                            .disabled(!down)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.move_block(true, window, cx)
+                            })),
+                    )
             })
             .when(!editable, |this| this.child(caption("Только чтение")));
-        let body = column()
-            .size_full()
-            .max_w(px(810.))
-            .gap_3()
-            .pt(px(34.))
-            .pb(px(14.))
+        let body = column().size_full().min_h_0().min_w_0().max_w(px(920.)).gap_3().pt(px(24.)).pb(px(14.))
             .child(toolbar)
-            .when(editable && self.links.picking, |this| {
-                this.child(self.picker(cx))
-            })
-            .when_some(self.issue_creation_message(), |this, msg| {
-                this.child(warning(msg))
-            })
-            .when_some(self.warning_message(), |this, msg| this.child(warning(msg)))
-            .when(self.edit_error.is_some(), |this| {
-                this.child(self.recovery_actions(cx))
-            })
-            .when_some(self.state.draft.as_ref(), |this, draft| {
-                this.child(self.saved_draft(draft))
-            })
-            .child(
-                row()
-                    .mt_3()
-                    .pl(px(10.))
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("note-title")
-                            .test_support()
-                            .aria_label(self.page.title.clone())
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(px(31.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.page.title.clone()),
-                    )
-                    .when(self.page.archived, |heading| {
-                        heading.child(caption("В архиве").id("note-archived").test_support())
-                    })
-                    .when(editable, |heading| {
-                        heading
-                            .child(
-                                Button::new("note-rename")
-                                    .small()
-                                    .ghost()
-                                    .label("Переименовать")
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(PageAction::Rename)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("note-archive")
-                                    .small()
-                                    .ghost()
-                                    .label("В архив")
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(PageAction::Archive)),
-                                    ),
-                            )
-                    }),
-            )
-            .child(
-                div()
-                    .id("editor")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .capture_action(cx.listener(|editor, _: &Undo, window, cx| {
-                        cx.stop_propagation();
-                        editor.undo(window, cx);
-                    }))
-                    .capture_action(|_: &Redo, _, cx| cx.stop_propagation())
-                    .child(
-                        Textarea::new(&self.input)
-                            .token(|token, _, _| {
-                                InputToken::new(token)
-                                    .icon(Glyph::SquareCheck)
-                                    .text_size(px(14.))
-                                    .cursor_pointer()
-                                    .when(!token.is_selected(), |this| {
-                                        this.bg(rgb(TINT))
-                                            .border_color(rgb(TINT))
-                                            .text_color(rgb(ACCENT))
-                                    })
-                            })
-                            .on_token_click(cx.listener(Self::open_link))
-                            .appearance(false)
-                            .bordered(false)
-                            .aria_label("Текст заметки")
-                            .h(relative(1.))
-                            .text_size(px(17.))
-                            .line_height(px(27.))
-                            .readonly(!ready || !editable),
-                    ),
-            )
-            .when(ready, |this| {
-                this.child(caption(format!("Версия {}", self.state.revision)).pl(px(10.)))
-            });
-        row().size_full().px(px(50.)).justify_center().child(body)
+            .when(self.surface.read(cx).kind_refused, |this| this.child(warning("Тип не изменён. Проверьте блок и выберите тип заново.").id("block-kind-refused").test_support()))
+            .when(self.surface.read(cx).bold_refused, |this| this.child(warning("Начертание не изменено. Проверьте выделение и доступ к заметке.").id("block-bold-refused").test_support()))
+            .when(editable && self.links.picking, |this| this.child(self.picker(cx)))
+            .when_some(self.issue_creation_message(), |this, msg| this.child(warning(msg)))
+            .when_some(self.creation_actions(cx), |this, actions| this.child(actions))
+            .when(self.waiting_to_leave, |this| this.child(warning("Перед уходом завершите ввод и дождитесь подтверждения правок. Для удержанной очереди выберите действие.")))
+            .when_some(state.error.as_ref().filter(|_| show_error), |this, error| this.child(warning(error)))
+            .when(ui_draft, |this| this.child(row().flex_wrap().gap_2().child(caption("UI-черновик (IME/непринятый ввод) только в памяти; это не черновик LiveNote."))
+                .child(Button::new("copy-ui-draft").small().label("Скопировать UI-черновик").on_click(cx.listener(|editor, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(editor.surface.read(cx).copy_text()));
+                })))
+                .child(Button::new("reset-ui-draft").small().label("Вернуться к заметке").on_click(cx.listener(|editor, _, window, cx| {
+                    editor.surface.update(cx, |surface, cx| surface.reset_input(window, cx));
+                })))))
+            .when_some(self.draft_panel(cx), |this, panel| this.child(panel))
+            .child(row().gap_2()
+                .child(div().id("note-title").test_support().aria_label(self.page.title.clone()).min_w_0().flex_1().text_size(px(31.)).font_weight(FontWeight::BOLD).child(self.page.title.clone()))
+                .when(self.page.archived, |this| this.child(caption("В архиве").id("note-archived").test_support()))
+                .when(editable, |this| this
+                    .child(Button::new("note-rename").small().ghost().label("Переименовать").on_click(cx.listener(|editor, _, _, cx| { if editor.can_edit() { cx.emit(PageAction::Rename); } })))
+                    .child(Button::new("note-archive").small().ghost().label("В архив").on_click(cx.listener(|editor, _, _, cx| { if editor.can_edit() { cx.emit(PageAction::Archive); } })))))
+            .child(div().id("editor").test_support().aria_label("Текст заметки").flex_1().min_h_0().when(held, |this| this.min_h(px(72.))).w_full().overflow_y_scroll().track_scroll(&scroll)
+                .on_action(cx.listener(|editor, _: &kind::ChooseKind, window, cx| editor.open_kind_menu(window, cx)))
+                .child(self.surface.clone()))
+            .child(self.linked_issues(cx))
+            .when(state.ready, |this| this.child(caption(format!("Версия {}", state.revision))))
+            .id("note-body").when(held, |this| this.overflow_y_scroll());
+        row()
+            .size_full()
+            .min_h_0()
+            .px(px(24.))
+            .justify_center()
+            .child(body)
     }
 }

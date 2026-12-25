@@ -1,27 +1,22 @@
 #!/usr/bin/env python3
 """Switch two independent servers in one desktop profile, then restart GPUI."""
 import sys
-import tempfile
 import uuid
-from contextlib import contextmanager
 from importlib import import_module
-from pathlib import Path
 
 sys.dont_write_bytecode = True
+from native_task_observation import note
+
 duo = import_module("native-duo")
 smoke = duo.smoke
 
 
-@contextmanager
-def desktop(data, screens, password):
-    with smoke.child(smoke.CLIENT, NERVEBOARD_DATA_DIR=data, NERVEBOARD_SERVER_URL="",
-                     GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1280x800",
-                     NO_PROXY="127.0.0.1", no_proxy="127.0.0.1") as proc:
-        ui = duo.Window(proc, screens, "pilot", smoke.EMAIL, password)
-        yield ui
-        ui.command("quit")
-        if proc.wait(timeout=4):
-            raise RuntimeError("Desktop failed to quit")
+def check_saved(profile, expected):
+    # Evidence only: the isolated client must always start with an explicit URL.
+    smoke.identity.local_url(expected)
+    path = smoke.identity.profile_path(profile) / "server-url"
+    if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1 or path.read_text() != expected:
+        raise RuntimeError("Unexpected saved server in the synthetic profile")
 
 
 def check_collapsed(ui):
@@ -30,7 +25,21 @@ def check_collapsed(ui):
         raise RuntimeError("Server address visible on sign-in")
 
 
+def check_start(ui, url, *, capture=False):
+    check_collapsed(ui)
+    ui.ready("id:login-email", "")
+    if capture:
+        ui.capture("login")
+    ui.click("connection-settings")
+    ui.ready("id:login-server", url)
+    if capture:
+        ui.capture("explicit-server-b")
+    ui.click("connection-settings")
+    check_collapsed(ui)
+
+
 def select(ui, url, previous=None):
+    smoke.identity.local_url(url)
     check_collapsed(ui)
     ui.click("connection-settings")
     if previous:
@@ -43,33 +52,51 @@ def select(ui, url, previous=None):
     check_collapsed(ui)
 
 
+def opened_note(ui, text=""):
+    state = note(ui, [text], ids=["p"])
+    if state["can_undo"] or state["can_redo"]:
+        raise RuntimeError("A reopened note must start with empty history")
+
+
 def write_note(ui, text, snapshot):
-    ui.ready("id:undo")
-    ui.ready(smoke.NOTE_INPUT, "")
+    opened_note(ui)
+    initial = snapshot()
     ui.append(text)
-    ui.ready(smoke.NOTE_INPUT, text)
-    for _ in range(50):
-        saved = snapshot()
-        if saved["update"]:
-            return saved
-        ui.command("wait 100")
-    raise RuntimeError("Note was not saved")
+    note(ui, [text], ids=["p"])
+    saved = snapshot()
+    if (initial["page"]["revision"] != 0 or not initial["update"]
+            or saved["page"]["id"] != initial["page"]["id"] or saved["page"]["revision"] != len(text)
+            or not saved["update"] or saved["update"] == initial["update"]):
+        raise RuntimeError("Expected a new acknowledged snapshot for this server's note")
+    return saved
 
 
-def settings_logout(ui, url, role):
+def settings_logout(ui, url, role, *, folder=None):
     ui.click("settings")
     ui.ready(f'id:profile-email label:"{ui.email}"')
     ui.ready(f'id:profile-role label:"{role}"')
     for action in ("settings-people", "settings-teams"):
         if bool(ui.command(f"find id:{action}")["count"]) != (role in ("Владелец", "Администратор")):
             raise RuntimeError(f"Unexpected {action} for {role}")
-    ui.capture("profile-" + role)
+    phase = role if folder is None else folder.name
+    ui.capture("profile-" + phase)
     if role in ("Владелец", "Администратор"):
         ui.click("settings-teams")
         ui.ready("id:settings-new-team")
         ui.click("settings-close")
         ui.click("settings")
         ui.ready("id:profile-email")
+    # Each account starts with no mod settings, even the same email on B.
+    ui.click("settings-mods")
+    ui.ready("id:mods-refresh")
+    ui.ready("id:mods-path", "")
+    if folder is not None:
+        folder.mkdir()
+        ui.fill("mods-path", str(folder))
+        ui.click("mods-apply")
+        # The typed path already matches while a busy catalog still blocks navigation.
+        ui.ready("id:mods-refresh")
+        ui.ready("id:mods-path", str(folder))
     ui.click("settings-connection")
     ui.ready(f'id:settings-server label:"{url}"')
     ui.ready(f'id:connection-email label:"{ui.email}"')
@@ -77,27 +104,37 @@ def settings_logout(ui, url, role):
         raise RuntimeError("Previous session check leaked into profile")
     ui.click("check-connection")
     ui.ready("id:connection-ok")
-    ui.capture("connection")
-    logout(ui, "settings-logout")
+    ui.capture("connection-" + phase)
+    ui.click("settings-logout")
+    ui.ready("id:login-email", "")
+    ui.ready("id:auth-mode")
 
 
-def logout(ui, button="logout"):
-    # The server snapshot can precede the editor's acknowledgement.
-    for _ in range(40):
-        ui.click(button)
-        ui.command("wait 150")
-        if ui.command("find id:login-email")["count"]:
-            ui.ready("id:login-email", "")
-            ui.ready("id:auth-mode")
-            return
-    raise RuntimeError("Editor did not finish syncing")
+def check_reopened(ui, url, text, folder):
+    ui.login()
+    opened_note(ui, text)
+    check_saved(ui.profile, url)
+    ui.click("settings")
+    ui.click("settings-mods")
+    ui.ready("id:mods-refresh")
+    ui.ready("id:mods-path", str(folder))
+    ui.capture("reopened-" + folder.name)
+    ui.click("settings-close")
+
+
+def check_no_editor(ui):
+    if ui.command("find id:editor")["count"] or ui.command("find id:block-note-surface")["count"]:
+        raise RuntimeError("A private note was exposed outside its account")
 
 
 def main():
-    screens = Path("target/screens/server-switch") / uuid.uuid4().hex[:8]
-    with smoke.isolated_server() as a, smoke.isolated_server() as b, tempfile.TemporaryDirectory() as data:
-        first, second = f"http://{a}", f"http://{b}"
-        password_a = smoke.PASSWORD
+    with duo.pinned_client() as binary, smoke.isolated_server() as a, smoke.isolated_server() as b:
+        run = binary.parent.parent
+        screens = run / "screens"
+        first, second = (smoke.identity.local_url(f"http://{address}") for address in (a, b))
+        if first == second:
+            raise RuntimeError("Two distinct isolated servers required")
+        password_a, password_b = smoke.PASSWORD, uuid.uuid4().hex
         api, space, page = smoke.seed_page(a)
         def snapshot_a():
             return api(f"pages/{page['id']}")
@@ -107,52 +144,49 @@ def main():
             email = f"{role}@example.test"
             api("auth/register", display_name=role, email=email, password=password_a)
             api(f"workspaces/{space['workspace_id']}/members", email=email, role=role)
-        smoke.PASSWORD = uuid.uuid4().hex
-        snapshot_b = smoke.seed(b)
-        setting = Path(data) / "server-url"
-        with desktop(data, screens, password_a) as ui:
-            select(ui, first)
+        snapshot_b = smoke.seed(b, password=password_b)
+        with duo.window(binary, a, screens, "pilot", smoke.EMAIL, password_a) as ui:
+            profile = ui.profile
+            check_start(ui, first)
             ui.login()
             saved_a = write_note(ui, "Только А", snapshot_a)
-            settings_logout(ui, first, "Владелец")
+            check_saved(profile, first)
+            settings_logout(ui, first, "Владелец", folder=run / "mods-a")
             for role, label in accounts.items():
                 ui.email = f"{role}@example.test"
                 ui.login()
                 ui.ready("id:settings")
                 ui.ready("id:nav-people")
-                if ui.command("find id:editor")["count"]:
-                    raise RuntimeError("Previous account's private editor remained open")
+                check_no_editor(ui)
                 settings_logout(ui, first, label)
             ui.email = smoke.EMAIL
+            ui.fill("login-password", password_a)
             select(ui, second, first)
-            ui.login()
+            ui.fill("login-email", ui.email)
+            ui.click("login-submit")
+            ui.ready('id:login-error label:"Введите пароль."')
+            ui.fill("login-password", password_a)
+            ui.click("login-submit")
             ui.ready('id:login-error label:"Проверьте почту и пароль или войдите заново."')
-            if setting.read_text() != first or ui.command("find id:editor")["count"]:
-                raise RuntimeError("Failed sign-in changed the profile or exposed an editor")
+            check_saved(profile, first)
+            check_no_editor(ui)
+            ui.password = password_b
             ui.click("login-password")
             ui.command("key cmd-a")
-            ui.command(f"type {smoke.PASSWORD}")
+            ui.command(f"type {password_b}")
             ui.click("login-submit")
             saved_b = write_note(ui, "Только Б", snapshot_b)
-            settings_logout(ui, second, "Владелец")
-            if setting.read_text() != second or snapshot_a() != saved_a:
-                raise RuntimeError("Server A changed or server B was not remembered")
-        with desktop(data, screens, smoke.PASSWORD) as ui:
-            check_collapsed(ui)
-            ui.ready("id:login-email", "")
-            ui.capture("login")
-            ui.click("connection-settings")
-            ui.ready("id:login-server", second)
-            ui.capture("remembered")
-            ui.click("connection-settings")
-            check_collapsed(ui)
-            ui.login()
-            ui.ready(smoke.NOTE_INPUT, "Только Б")
-            logout(ui)
-            select(ui, first)
+            settings_logout(ui, second, "Владелец", folder=run / "mods-b")
+            if snapshot_a() != saved_a or saved_a["page"]["id"] == saved_b["page"]["id"]:
+                raise RuntimeError("Expected distinct notes and an unchanged server A")
+        check_saved(profile, second)
+        with duo.window(binary, b, screens, "pilot", smoke.EMAIL, password_b, profile=profile) as ui:
+            check_start(ui, second, capture=True)
+            check_reopened(ui, second, "Только Б", run / "mods-b")
+            ui.logout()
+            select(ui, first, second)
             ui.password = password_a
-            ui.login()
-            ui.ready(smoke.NOTE_INPUT, "Только А")
+            check_reopened(ui, first, "Только А", run / "mods-a")
             if snapshot_a() != saved_a or snapshot_b() != saved_b:
                 raise RuntimeError("Switching changed a note")
     print(f"Native server switch passed, screenshots in {screens}")

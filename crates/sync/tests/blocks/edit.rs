@@ -2,6 +2,9 @@ use super::super::assert_replicas;
 use super::{Bias, Point, Replica, Selection, point, seed, undo_local};
 use y_octo::SessionTxOrigin;
 
+#[path = "limits.rs"]
+mod limits;
+
 impl Replica {
     // Empty replacement deletes the selection. Preserve source fragments so
     // concurrent insertions into a fully selected paragraph stay visible.
@@ -18,39 +21,23 @@ impl Replica {
             return Some(update);
         }
         let layout = self.layout();
-        let blocks = &layout.blocks;
-        let locate = |(id, offset): Point| {
-            (
-                blocks.iter().position(|parts| parts[0] == id).unwrap(),
-                offset,
-            )
-        };
-        let mut ends = [locate(anchor), locate(head)];
-        ends.sort();
-        let [(first, start), (last, end)] = ends;
-
-        let selected = &blocks[first..=last];
-        let cuts = layout.selected_ranges(selected, start, end);
-        let block = blocks[first][0].clone();
-        let (target, at) = layout.position(&block, start, Bias::Before);
-        let joins: Vec<_> = selected
-            .windows(2)
-            .map(|pair| layout.join(&pair[0], &pair[1][0]))
-            .collect();
+        let edit = layout.replacement(anchor, head).unwrap();
+        let (target, at) = edit.target;
+        let (block, start) = edit.start;
         self.cached = None;
         self.doc.begin_tx(SessionTxOrigin::Tracked).unwrap();
         // Insert against the original boundary before deleting its neighbors.
         if !text.is_empty() {
             self.doc.text_insert_root(&target, at, text).unwrap();
         }
-        for (source, mut offset, len) in cuts {
+        for (source, mut offset, len) in edit.cuts {
             if source == target && offset >= at {
                 offset += inserted;
             }
             self.doc.text_remove_root(&source, offset, len).unwrap();
         }
-        for join in joins {
-            self.append(self.joins.clone(), &join);
+        for join in edit.joins {
+            self.append(self.joins.clone(), join);
         }
         let update = self.doc.commit_tx().unwrap()?.update;
         self.finish_edit(selection, &block, start + inserted);
@@ -76,42 +63,6 @@ impl Replica {
 
     fn assert_cursor(&mut self, id: &str, offset: u64) {
         self.assert_selection(point(id, offset), point(id, offset));
-    }
-}
-
-impl super::super::Layout {
-    fn selected_ranges(
-        &self,
-        selected: &[Vec<String>],
-        start: u64,
-        end: u64,
-    ) -> Vec<(String, u64, u64)> {
-        let mut cuts = Vec::new();
-        for (i, parts) in selected.iter().enumerate() {
-            let mut base = 0;
-            for id in parts {
-                let part = &self.parts[id];
-                let len = part.len();
-                let from = if i == 0 {
-                    start.saturating_sub(base)
-                } else {
-                    0
-                };
-                let to = if i + 1 == selected.len() {
-                    end.saturating_sub(base).min(len)
-                } else {
-                    len
-                };
-                if from < to {
-                    cuts.push((part.source.clone(), part.start + from, to - from));
-                }
-                base += len;
-            }
-        }
-
-        // Two moved fragments can share a source in reverse display order.
-        cuts.sort_by_key(|(_, offset, _)| std::cmp::Reverse(*offset));
-        cuts
     }
 }
 
@@ -308,4 +259,85 @@ fn typing_at_a_caret_reuses_the_layout_and_preserves_history() {
     a.redo().unwrap();
     a.assert_cursor("ab", 3);
     a.assert_blocks(&[("ab", "a🚲b"), ("cd", "cd")]);
+}
+
+#[test]
+fn task_link_is_one_unit_and_survives_personal_undo() -> Result<(), nerveboard_sync::Error> {
+    let mut a = Replica::new_note(2);
+    let mut b = Replica::new_note(3);
+    b.try_apply(&a.insert("p", 0, "🚲б"))?;
+    let task = uuid::Uuid::now_v7();
+    b.try_apply(&a.insert_task("p", 2, task))?;
+    let range = Selection {
+        anchor: a.anchor("p", 2, Bias::After),
+        head: a.anchor("p", 3, Bias::Before),
+    };
+    let edit = a.replace_selection(range, "").unwrap();
+    let typed = b.insert("p", 0, "а");
+    b.assert_cached_layout();
+    a.try_apply(&typed)?;
+    b.try_apply(&edit)?;
+    assert_replicas(&mut a, &mut b, &[("p", "а🚲б")]);
+    b.try_apply(&a.undo().unwrap())?;
+    for peer in [&mut a, &mut b] {
+        peer.assert_blocks(&[("p", "а🚲\u{fffc}б")]);
+        assert_eq!(peer.layout().parts["p"].tasks, [(3, task)]);
+        let mut copy = Replica::try_open(5, &peer.snapshot())?;
+        assert_eq!(copy.layout().parts["p"].tasks, [(3, task)]);
+    }
+    b.try_apply(&a.redo().unwrap())?;
+    assert_replicas(&mut a, &mut b, &[("p", "а🚲б")]);
+    Ok(())
+}
+
+#[test]
+fn undo_removing_bold_text() -> Result<(), nerveboard_sync::Error> {
+    use super::super::{Kind, content::check};
+    let mut a = Replica::new_note(2);
+    let mut b = Replica::new_note(3);
+    b.try_apply(&a.insert("p", 0, "abc"))?;
+    b.try_apply(&a.set_bold("p", 1..2, true).unwrap())?;
+    let range = Selection {
+        anchor: a.anchor("p", 1, Bias::After),
+        head: a.anchor("p", 2, Bias::Before),
+    };
+    b.try_apply(&a.replace_selection(range, "").unwrap())?;
+    check(&mut a, &mut b, &[("p", Kind::Paragraph, "ac", &[], &[])]);
+    b.try_apply(&a.undo().unwrap())?;
+    check(
+        &mut a,
+        &mut b,
+        &[("p", Kind::Paragraph, "abc", &[], &[(1, 2)])],
+    );
+    b.try_apply(&a.redo().unwrap())?;
+    a.try_apply(&b.insert("p", 1, "я"))?;
+    check(
+        &mut a,
+        &mut b,
+        &[("p", Kind::Paragraph, "aяc", &[], &[(1, 2)])],
+    );
+    Ok(())
+}
+
+#[test]
+fn typing_at_a_deleted_format_anchor_matches_a_fresh_snapshot() -> Result<(), nerveboard_sync::Error>
+{
+    let mut a = Replica::new_note(2);
+    a.insert("p", 0, "abcd");
+    a.set_bold("p", 2..3, true).unwrap();
+    let mut b = Replica::try_open(3, &a.snapshot())?;
+    let range = Selection {
+        anchor: a.anchor("p", 1, Bias::After),
+        head: a.anchor("p", 2, Bias::Before),
+    };
+    b.try_apply(&a.replace_selection(range, "").unwrap())?;
+    assert_eq!(a.content("p"), b.content("p"));
+    let left = a.insert("p", 1, "я");
+    let right = b.insert("p", 1, "🚲");
+    a.try_apply(&right)?;
+    b.try_apply(&left)?;
+    let expected = Replica::try_open(4, &a.snapshot())?.content("p");
+    assert_eq!(a.content("p"), expected);
+    assert_eq!(b.content("p"), expected);
+    Ok(())
 }

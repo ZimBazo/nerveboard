@@ -2,6 +2,7 @@ mod auth;
 mod board;
 mod bot_profile;
 mod dialogs;
+mod identity;
 mod mod_profile;
 mod notes;
 mod people;
@@ -26,6 +27,8 @@ use ui::*;
 actions!(nerveboard, [Close, Quit]);
 
 pub(crate) struct Desktop {
+    #[cfg(test)]
+    test_data_dir: Option<std::path::PathBuf>,
     pub(crate) runtime: Handle,
     pub(crate) space: Option<Space>,
     pub(crate) client: Option<Client>,
@@ -55,6 +58,8 @@ impl Desktop {
             weak.update(cx, |app, cx| app.can_leave(cx)).unwrap_or(true)
         });
         Self {
+            #[cfg(test)]
+            test_data_dir: None,
             runtime,
             client: None,
             auth: Auth::new(auth::initial_server(), window, cx),
@@ -186,6 +191,16 @@ impl Render for Desktop {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A side-effect-free build handshake, before GPUI, profiles, runtime or Keychain.
+    if std::env::args().nth(1).as_deref() == Some("--print-build-identity") {
+        println!("{}", identity::manifest());
+        return Ok(());
+    }
+    identity::startup()?;
+    #[cfg(all(target_os = "macos", feature = "isolated-test-identity"))]
+    if bot_profile::vault::startup()? {
+        return Ok(());
+    }
     let runtime = Runtime::new()?;
     let handle = runtime.handle().clone();
     gpui_kit::application()
@@ -198,7 +213,14 @@ fn main() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-q", Quit, None),
             ]);
             cx.set_menus([
-                Menu::new("Nervboard").items([MenuItem::action("Завершить Nervboard", Quit)]),
+                Menu::new(identity::APP_NAME).items([MenuItem::action(
+                    if identity::ISOLATED {
+                        "Завершить тестовое приложение"
+                    } else {
+                        "Завершить Nervboard"
+                    },
+                    Quit,
+                )]),
                 Menu::new("Файл").items([MenuItem::action("Закрыть окно", Close)]),
                 Menu::new("Правка").items([
                     MenuItem::action("Отменить", Undo),
@@ -226,7 +248,7 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("Nervboard");
+                window.set_window_title(identity::APP_NAME);
                 cx.new(|cx| Desktop::new(handle, window, cx))
             })
             .detach_and_log_err(cx);

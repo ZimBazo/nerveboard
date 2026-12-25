@@ -1,12 +1,48 @@
 use anyhow::{Result, bail};
-use nerveboard_core::{AddMember, CreateIssue, IssueStatus, Role, UpdateIssue};
-use nerveboard_links::{referenced_issues, token};
-use nerveboard_sync::Note;
+use nerveboard_client::Client;
+use nerveboard_core::{AddMember, CreateIssue, IssueStatus, Role, Snapshot, UpdateIssue};
+use nerveboard_live::BlockAccess;
+use nerveboard_outbox::Outbox;
+use nerveboard_sync::blocks::{Block, Editor, Kind, Note};
 use nerveboard_whiteboard::ShapeKind;
+use uuid::Uuid;
 
 use super::{
-    expect_error, issues::issue_card, login, pages::write_note, register, shared_space, with_server,
+    expect_error, issues::issue_card, live, login, pages, register, shared_space, with_server,
 };
+
+async fn write_tasks(client: &Client, page: Uuid, tasks: &[Uuid]) -> Result<()> {
+    let (mut socket, snapshot) = pages::open(client, page).await?;
+    let mut editor = Editor::new(Note::from_snapshot(&snapshot.update)?, 1)?;
+    for (at, task) in tasks.iter().enumerate() {
+        let change = pages::push(editor.insert_task("p", at as u64, *task)?);
+        socket.send(&change).await?;
+        assert_eq!(
+            pages::applied(&mut socket, snapshot.page.revision + at as i64 + 1).await?,
+            change
+        );
+    }
+    Ok(())
+}
+
+fn assert_tasks(snapshot: &Snapshot, tasks: &[Uuid]) -> Result<()> {
+    assert_eq!(
+        Note::from_snapshot(&snapshot.update)?.blocks()?,
+        [Block {
+            id: "p".into(),
+            kind: Kind::Paragraph,
+            number: None,
+            text: "\u{fffc}".repeat(tasks.len()),
+            tasks: tasks
+                .iter()
+                .enumerate()
+                .map(|(at, id)| (at as u64, *id))
+                .collect(),
+            bold: vec![],
+        }]
+    );
+    Ok(())
+}
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL via TEST_DATABASE_URL"]
@@ -40,8 +76,26 @@ async fn archived_issue_links_require_current_space_membership() -> Result<()> {
         let card = issue_card(issue.id);
         alice.add_shape(space.id, &card).await?;
         let page = alice.create_page(space.id, "Plan").await?;
-        write_note(&alice, page.id, &token(issue.id)).await?;
+        write_tasks(&alice, page.id, &[issue.id]).await?;
         let before = bob.page(page.id).await?;
+        assert_tasks(&before, &[issue.id])?;
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("reader.sqlite3");
+        let scope = live::scope(&bob, page.id).await?;
+        let reader = live::open(bob.clone(), &scope, &path, BlockAccess::ReadOnly);
+        let [displayed] = live::wait_for([&reader], [1]).await?;
+        assert_eq!(
+            displayed.blocks.as_ref().unwrap().blocks.as_ref(),
+            Note::from_snapshot(&before.update)?.blocks()?
+        );
+        assert!(live::insert(&reader, "p", 0, "forbidden").is_err());
+        assert_eq!(reader.state(), displayed);
+        assert!(
+            Outbox::open(&path)?
+                .restore_local(&scope)?
+                .changes
+                .is_empty()
+        );
         assert_eq!(bob.issue(issue.id).await?, issue);
         expect_error(
             bob.archive_issue(issue.id, issue.version).await,
@@ -63,11 +117,15 @@ async fn archived_issue_links_require_current_space_membership() -> Result<()> {
         assert!(bob.issues(space.id).await?.is_empty());
         let all = bob.all_issues(space.id).await?;
         assert_eq!(all, std::slice::from_ref(&archived));
-        assert_eq!(
-            referenced_issues(&Note::from_snapshot(&before.update)?.text(), &all),
-            [&archived]
-        );
+        let linked = Note::from_snapshot(&before.update)?
+            .block("p")?
+            .unwrap()
+            .tasks[0]
+            .1;
+        assert_eq!(linked, archived.id);
+        assert_eq!(all.iter().find(|task| task.id == linked), Some(&archived));
         assert_eq!(bob.page(page.id).await?, before);
+        assert_eq!(reader.state().blocks, displayed.blocks);
         assert_eq!(bob.board(space.id).await?, std::slice::from_ref(&card));
         assert_eq!(alice.add_shape(space.id, &card).await?, card);
         expect_error(
@@ -89,6 +147,7 @@ async fn archived_issue_links_require_current_space_membership() -> Result<()> {
 
         expect_error(outsider.issue(issue.id).await, "not_found");
         expect_error(outsider.all_issues(space.id).await, "forbidden");
+        drop(reader);
         alice.remove_space_member(space.id, bob_id).await?;
         expect_error(bob.issue(issue.id).await, "not_found");
         expect_error(bob.all_issues(space.id).await, "forbidden");
@@ -117,7 +176,7 @@ async fn card_and_note_resolve_rescheduled_issue_after_restart() -> Result<()> {
         let card = issue_card(issue.id);
         assert_eq!(alice.add_shape(space.id, &card).await?, card);
 
-        // The reader can see both tokens but only one issue in this space.
+        // Both embedded UUIDs are visible, but only one task is accessible.
         let private = alice.create_space(space.workspace_id, "Private").await?;
         let hidden = alice
             .create_issue(
@@ -129,16 +188,12 @@ async fn card_and_note_resolve_rescheduled_issue_after_restart() -> Result<()> {
             )
             .await?;
         let page = alice.create_page(space.id, "Plan").await?;
-        let links = format!("{} {}", token(issue.id), token(hidden.id));
-        write_note(&alice, page.id, &links).await?;
+        write_tasks(&alice, page.id, &[issue.id, hidden.id]).await?;
         let before = bob.page(page.id).await?;
         assert_eq!(before.page.id, page.id);
-        assert_eq!(before.page.revision, 1);
-        assert_eq!(Note::from_snapshot(&before.update)?.text(), links);
-        assert_eq!(
-            referenced_issues(&links, &bob.issues(space.id).await?),
-            [&issue]
-        );
+        assert_eq!(before.page.revision, 2);
+        assert_tasks(&before, &[issue.id, hidden.id])?;
+        assert_eq!(bob.issues(space.id).await?, std::slice::from_ref(&issue));
 
         let edit = UpdateIssue {
             title: issue.title.clone(),
@@ -173,13 +228,18 @@ async fn card_and_note_resolve_rescheduled_issue_after_restart() -> Result<()> {
         assert_eq!(target, updated);
         let after = reader.page(page.id).await?;
         assert_eq!(after, before);
-        let text = Note::from_snapshot(&after.update)?.text();
-        assert_eq!(
-            text,
-            format!("[[issue:{}]] [[issue:{}]]", target.id, hidden.id)
-        );
+        assert_tasks(&after, &[target.id, hidden.id])?;
+        let links = Note::from_snapshot(&after.update)?
+            .block("p")?
+            .unwrap()
+            .tasks;
+        assert_eq!(links[0].1, issue_id);
         let visible = reader.issues(space.id).await?;
-        assert_eq!(referenced_issues(&text, &visible), [&target]);
+        assert_eq!(
+            visible.iter().find(|task| task.id == links[0].1),
+            Some(&target)
+        );
+        assert!(!visible.iter().any(|task| task.id == links[1].1));
         expect_error(reader.issue(hidden.id).await, "not_found");
         Ok(())
     })

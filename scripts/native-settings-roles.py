@@ -2,14 +2,11 @@
 import http.client
 import json
 import sys
-import tempfile
-import uuid
 from importlib import import_module
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-launcher = import_module("native-bundle")
-smoke = launcher.smoke
+connection = import_module("native-server-switch")
+duo, smoke = connection.duo, connection.smoke
 EMAIL = "admin@example.test"
 DENIED = 'id:shell-error label:"Недостаточно прав. Список команд и роли обновлены."'
 
@@ -35,6 +32,7 @@ def absent(ui, *ids):
 def profile(ui, company, role, team, admin=False):
     ui.ready("id:logout")
     ui.click("settings")
+    ui.ready(f'id:profile-email label:"{EMAIL}"')
     ui.ready(f'id:profile-company label:"{company}"')
     ui.ready(f'id:profile-role label:"{role}"')
     ui.ready(f'id:profile-team label:"{team}"')
@@ -82,10 +80,11 @@ def exercise(ui, address, api, first):
     expect_denied(address, token, f"spaces/{second['id']}/members", email=guest, role="member")
     expect_denied(address, token, f"{b}/members/{target}", method="PATCH", role="admin")
 
-    launcher.switch.select(ui, f"http://{address}")
-    ui.email = EMAIL
+    server = f"http://{address}"
+    connection.check_start(ui, server)
     ui.login()
-    ui.ready("id:editor")
+    connection.opened_note(ui)
+    connection.check_saved(ui.profile, server)
     profile(ui, "Студия", "Участник", "Запуск · Администратор")
     ui.capture("team")
     ui.click("settings-close")
@@ -95,7 +94,8 @@ def exercise(ui, address, api, first):
     ui.fill("member-email", guest)
     ui.click("member-submit")
     ui.ready("id:member-email", "")
-    assert any(m["user"]["email"] == guest for m in api(f"{team}/members"))
+    if not any(m["user"]["email"] == guest for m in api(f"{team}/members")):
+        raise RuntimeError("Team administrator could not add a company member")
     ui.click("close-dialog")
     ui.click("space-1")
     profile(ui, "Студия", "Участник", "Соседняя · Участник")
@@ -112,12 +112,14 @@ def exercise(ui, address, api, first):
     ui.click("create-submit")
     ui.ready(DENIED)
     ui.ready("id:logout")
-    assert api(f"{b}/spaces") == [second]
+    if api(f"{b}/spaces") != [second]:
+        raise RuntimeError("Revoked company administrator changed the team list")
     absent(ui, "create-name", "workspace-team")
     ui.capture("revoked")
     profile(ui, "Вторая", "Участник", "Дизайн · Участник")
     ui.click("settings-close")
     switch(ui, 0)
+    connection.opened_note(ui)
     ui.ready("id:team")
     ui.click("team")
     ui.ready("id:member-submit")
@@ -127,7 +129,8 @@ def exercise(ui, address, api, first):
     ui.ready(DENIED)
     ui.ready("id:logout")
     absent(ui, "member-email", "team")
-    assert all(m["user"]["email"] != other for m in api(f"{team}/members"))
+    if any(m["user"]["email"] == other for m in api(f"{team}/members")):
+        raise RuntimeError("Revoked team administrator added a member")
     profile(ui, "Студия", "Участник", "Запуск · Участник")
     ui.click("settings-close")
     api(f"{b}/members/{admin}", method="PATCH", role="admin")
@@ -135,23 +138,27 @@ def exercise(ui, address, api, first):
     profile(ui, "Вторая", "Администратор", "Дизайн · Участник", True)
     ui.click("settings-people")
     ui.click(f"people-actions-{target}")
-    ui.ready('label:"Читатель"')
-    ui.command('click label:"Читатель"')
+    ui.click_selector('label:"Читатель"')
     ui.ready('label:"Изменить роль"')
     ui.capture("before-confirmation")
     api(f"{b}/members/{admin}", method="PATCH", role="member")
     ui.command('click label:"Изменить роль"')
     ui.ready(DENIED)
-    assert next(m["role"] for m in api(f"{b}/members") if m["user"]["id"] == target) == "member"
+    if [m["role"] for m in api(f"{b}/members") if m["user"]["id"] == target] != ["member"]:
+        raise RuntimeError("Revoked company administrator changed the target role")
     absent(ui, "workspace-team", f"people-actions-{target}")
     profile(ui, "Вторая", "Участник", "Дизайн · Участник")
 
 
-if __name__ == "__main__":
-    screens = smoke.ROOT / "target/screens/settings-roles" / uuid.uuid4().hex[:8]
-    print(screens, flush=True)
-    with launcher.bundle() as app, smoke.isolated_server() as address, tempfile.TemporaryDirectory() as data:
+def main():
+    with duo.pinned_client() as binary, smoke.isolated_server() as address:
+        screens = binary.parent.parent / "screens"
+        smoke.identity.local_url(f"http://{address}")
         api, first, _ = smoke.seed_page(address)
-        with launcher.desktop(data, screens, app) as ui:
+        with duo.window(binary, address, screens, "admin", EMAIL, smoke.PASSWORD) as ui:
             exercise(ui, address, api, first)
-    print("Native settings role checks passed")
+    print(f"Native settings role checks passed, screenshots in {screens}")
+
+
+if __name__ == "__main__":
+    main()

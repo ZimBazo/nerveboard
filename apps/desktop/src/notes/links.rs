@@ -6,12 +6,10 @@ use gpui_kit::{
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
-        input::{InlineToken, InlineTokenClickEvent, InputContent},
     },
 };
 use nerveboard_client::Client;
 use nerveboard_core::Issue;
-use nerveboard_links::{referenced_issues, token};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
@@ -24,8 +22,8 @@ use crate::{
 impl EventEmitter<OpenIssue> for Editor {}
 
 pub(super) struct Links {
-    client: Client,
-    runtime: Handle,
+    pub(super) client: Client,
+    pub(super) runtime: Handle,
     visible: Vec<Issue>,
     loading: bool,
     loaded: bool,
@@ -33,9 +31,17 @@ pub(super) struct Links {
     pub(super) picking: bool,
     error: Option<String>,
     creation: creation::Creation,
+    target: Option<super::surface::TaskTarget>,
+    #[cfg(all(test, feature = "native-tests"))]
+    test_ids: Vec<Uuid>,
 }
 
 impl Links {
+    pub(super) fn close_picker(&mut self) {
+        self.picking = false;
+        self.target = None;
+    }
+
     pub(super) fn new(client: Client, runtime: Handle) -> Self {
         Self {
             client,
@@ -47,18 +53,11 @@ impl Links {
             picking: false,
             error: None,
             creation: creation::Creation::default(),
+            target: None,
+            #[cfg(all(test, feature = "native-tests"))]
+            test_ids: vec![],
         }
     }
-}
-
-fn issue_token(issue: &Issue) -> InlineToken {
-    let archive = if issue.archived {
-        " · В архиве"
-    } else {
-        ""
-    };
-    InlineToken::new(issue.id.to_string(), token(issue.id))
-        .with_label(format!("{}  {}{archive}", issue.key, issue.title))
 }
 
 impl Editor {
@@ -66,24 +65,21 @@ impl Editor {
     pub(crate) fn preview_test_link(
         &mut self,
         issue: Issue,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<super::TextareaState> {
-        self.state.ready = true;
-        self.state.text = token(issue.id);
+    ) {
+        // Presentation fixture only. Production insertion is covered with a
+        // real v1 LiveNote/socket in surface tests, never a legacy token.
+        self.links.test_ids = vec![issue.id];
         self.links.visible = vec![issue];
         self.links.loaded = true;
-        self.input.update(cx, |input, cx| {
-            input.set_value(self.state.text.clone(), window, cx)
-        });
         self.preview_links(cx);
         cx.notify();
-        self.input.clone()
     }
 
     pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
         self.links.picking = false;
-        if self.state.text.contains("[[issue:") {
+        if !self.task_ids().is_empty() {
             self.fetch_issues(cx);
         }
     }
@@ -126,62 +122,85 @@ impl Editor {
         .detach();
     }
 
-    // Only IDs enter the shared text. Rebuild presentation from the reader's own space query.
+    // Only embedded UUIDs enter CRDT. Presentation comes from this reader's query.
     pub(super) fn preview_links(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value();
-        if !text.contains("[[issue:") || self.input.read(cx).is_composing() {
-            return;
+        if !self.task_ids().is_empty() && !self.links.loaded && !self.links.loading {
+            self.fetch_issues(cx);
         }
-        if !self.links.loaded {
-            return self.fetch_issues(cx);
-        }
-        let mut content = InputContent::new(text.clone());
-        for issue in referenced_issues(&text, &self.links.visible) {
-            let link = issue_token(issue);
-            for (offset, value) in text.match_indices(link.text().as_ref()) {
-                let Ok(next) = content.with_token(offset..offset + value.len(), link.clone())
-                else {
-                    return;
-                };
-                content = next;
-            }
-        }
-        // Kit declines to retokenize when the caret is in the middle of a pasted reference.
-        self.input.update(cx, |input, cx| {
-            let _ = input.set_tokens(content, cx);
-        });
     }
 
-    pub(super) fn open_link(
-        &mut self,
-        event: &InlineTokenClickEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Ok(id) = Uuid::parse_str(event.token().id())
-            && self.links.visible.iter().any(|issue| issue.id == id)
-        {
-            cx.emit(OpenIssue(id));
-        }
+    pub(super) fn task_ids(&self) -> Vec<Uuid> {
+        let ids = self
+            .state
+            .blocks
+            .as_ref()
+            .into_iter()
+            .flat_map(|state| state.blocks.iter())
+            .flat_map(|block| block.tasks.iter().map(|(_, id)| *id));
+        #[cfg(all(test, feature = "native-tests"))]
+        let ids = ids.chain(self.links.test_ids.iter().copied());
+        ids.collect()
+    }
+
+    pub(super) fn linked_issues(&self, cx: &Context<Self>) -> Div {
+        let ids = self.task_ids();
+        row()
+            .flex_wrap()
+            .gap_2()
+            .children(ids.iter().enumerate().map(|(index, id)| {
+                let id = *id;
+                let issue = self.links.visible.iter().find(|issue| issue.id == id);
+                let label = issue.map_or_else(
+                    || format!("Задача {id}"),
+                    |issue| {
+                        format!(
+                            "{}  {}{}",
+                            issue.key,
+                            issue.title,
+                            if issue.archived {
+                                " · В архиве"
+                            } else {
+                                ""
+                            }
+                        )
+                    },
+                );
+                Button::new(("note-task", index))
+                    .small()
+                    .label(label)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenIssue(id))))
+            }))
     }
 
     fn insert_issue(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit() || !self.state.ready || !self.links.picking {
             return;
         }
-        let Some(issue) = self.links.visible.iter().find(|issue| issue.id == id) else {
+        if !self
+            .links
+            .visible
+            .iter()
+            .any(|issue| issue.id == id && !issue.archived)
+        {
+            return;
+        }
+        let Some(target) = self.links.target.clone() else {
             return;
         };
-        let link = issue_token(issue);
-        let result = self
-            .input
-            .update(cx, |input, cx| input.replace_with_token(link, window, cx));
+        let result = self.surface.update(cx, |surface, cx| {
+            surface.insert_task(target, id, window, cx)
+        });
         if result.is_ok() {
             self.links.picking = false;
+            self.links.target = None;
             self.focus(window, cx);
-            self.sync(window, cx);
+            self.surface_changed(cx);
         } else {
-            self.links.error = Some("Поставьте курсор в текст и попробуйте снова.".into());
+            self.links.picking = false;
+            self.links.creation.message = Some(
+                "Место вставки изменилось. Поставьте курсор и заново нажмите «Связать задачу»."
+                    .into(),
+            );
         }
         cx.notify();
     }
@@ -190,12 +209,21 @@ impl Editor {
         Button::new("link-issue")
             .small()
             .ghost()
-            .disabled(!self.state.ready)
+            .disabled(!self.surface.read(cx).mutation_ready())
             .icon(icon(Glyph::Link2, 16.))
             .label("Связать задачу")
             .on_click(cx.listener(|editor, _, _, cx| {
                 editor.links.picking = !editor.links.picking;
                 if editor.links.picking {
+                    match editor.surface.read(cx).task_target() {
+                        Ok(target) => editor.links.target = Some(target),
+                        Err(_) => {
+                            editor.links.picking = false;
+                            editor.links.creation.message = Some("Диапазон изменился. Поставьте курсор в блок и снова нажмите «Связать задачу».".into());
+                            cx.notify();
+                            return;
+                        }
+                    }
                     editor.fetch_issues(cx);
                 }
                 cx.notify();

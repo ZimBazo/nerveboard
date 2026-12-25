@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::data_dir;
 use crate::{
     mod_profile::{Catalog, override_dir},
     profile::Profile,
@@ -7,14 +8,14 @@ use gpui_kit::component::{
     Sizable,
     input::{Input, InputState},
 };
-use nerveboard_outbox::{Outbox, ProfileStatus, data_dir};
+use nerveboard_outbox::{BlockProfileStatus, Outbox};
 use std::path::PathBuf;
 
 pub(super) struct Local {
     profile: Profile,
     path: Entity<InputState>,
     catalog: Option<Catalog>,
-    data: Option<ProfileStatus>,
+    data: Option<BlockProfileStatus>,
 }
 
 impl Local {
@@ -205,8 +206,8 @@ impl Local {
                     "Личные черновики",
                     &data.drafts.len().to_string(),
                 ))
-                .children(data.drafts.iter().enumerate().map(|(i, (page, path))| {
-                    let path = path.clone();
+                .children(data.drafts.iter().enumerate().map(|(i, (page, text))| {
+                    let text = text.clone();
                     let title = app
                         .pages
                         .iter()
@@ -221,17 +222,17 @@ impl Local {
                                 .flex_1()
                                 .child(div().truncate().child(title))
                                 .child(
-                                    caption(
-                                        path.file_name().unwrap().to_string_lossy().into_owned(),
-                                    )
-                                    .truncate(),
+                                    caption("Черновик LiveNote · SQLite notes-v1".to_owned())
+                                        .truncate(),
                                 ),
                         )
                         .child(
                             Button::new(("draft-reveal", i))
                                 .small()
-                                .label("Показать файл")
-                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                                .label("Скопировать черновик")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                }),
                         )
                 }))
             })
@@ -318,7 +319,8 @@ impl Desktop {
             cx,
             async move {
                 tokio::task::spawn_blocking(move || {
-                    Outbox::at_default_path()?.profile_status(&server, id)
+                    let path = Profile::new(&server, id).note_outbox_path()?;
+                    Outbox::open(&path)?.block_profile_status(&server, id)
                 })
                 .await?
             },

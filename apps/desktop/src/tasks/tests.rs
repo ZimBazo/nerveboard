@@ -36,10 +36,15 @@ fn with_note(
         role,
     };
     let linked = issue(space.id, "План встречи");
+    let data = tempfile::Builder::new()
+        .prefix("task-host-")
+        .tempdir_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .unwrap();
     let mut desktop = None;
     let handle = cx.open_window(size(px(1240.), px(800.)), |window, cx| {
         let view = cx.new(|cx| {
             let mut app = Desktop::new(runtime.handle().clone(), window, cx);
+            app.test_data_dir = Some(data.path().join("client-a"));
             app.user = Some(User {
                 id: Uuid::now_v7(),
                 email: "test@example.org".into(),
@@ -66,14 +71,11 @@ fn with_note(
 fn follow(app: &Entity<Desktop>, issue: &Issue, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         let note = app.read(cx).editor.clone().unwrap();
-        let input = note.update(cx, |editor, cx| {
+        note.update(cx, |editor, cx| {
             editor.preview_test_link(issue.clone(), window, cx)
         });
         window.render_frame(cx);
-        let input = input.read(cx);
-        let token = input.range_to_bounds(&(0..input.value().len())).unwrap();
-        let offset = token.center() - window.find("editor").bounds().origin;
-        window.click_at("editor", offset, cx);
+        window.click(("note-task", 0usize), cx);
     });
 }
 

@@ -1,13 +1,28 @@
-//! Block layout experiment. Only trusted test fixtures use this schema.
-#[path = "blocks/layout.rs"]
+//! Block layout experiment. Named fixtures use open/apply directly.
+//! The candidate wire format is checked by try_open/try_apply in schema.
+#[path = "blocks/content.rs"]
+mod content;
+// Extend the private read model with the prototype's editing operations.
+#[path = "../src/blocks/layout.rs"]
 mod layout;
+#[path = "blocks/layout.rs"]
+mod layout_edit;
+use content::Kind;
+use nerveboard_sync::{
+    Error,
+    blocks::{Block, format},
+};
+#[path = "blocks/schema.rs"]
+mod schema;
 use layout::{Fragment, Layout};
 
 use y_octo::{
-    Any, DocOptions, DocSession, SessionReadValue, SessionTxOrigin, SessionValue, TextDeltaOp,
-    TextInsert, TypeTarget, UndoStack, UndoStackId, YTypeKind,
+    Any, DocOptions, DocSession, SessionReadValue, SessionTxOrigin, SessionValue, StateVector,
+    TextDeltaOp, TypeIdentity, TypeTarget, UndoStack, UndoStackId, YTypeKind,
 };
 
+#[path = "../src/blocks/selection.rs"]
+mod positions;
 #[path = "blocks/redo.rs"]
 mod redo;
 #[path = "blocks/regressions.rs"]
@@ -16,12 +31,14 @@ mod regressions;
 mod selection;
 #[path = "blocks/stress.rs"]
 mod stress;
-use selection::{Bias, Selection};
+use positions::{Bias, Selection};
 
 struct Replica {
     doc: DocSession<(Selection, Selection)>,
     selection: Option<Selection>,
     cached: Option<Layout>,
+    verified: Option<schema::Verified>,
+    bold_cache: std::collections::HashMap<String, content::Bold>,
     roots: TypeTarget,
     splits: TypeTarget,
     moves: TypeTarget,
@@ -44,12 +61,21 @@ impl Replica {
             doc,
             selection: None,
             cached: None,
+            verified: None,
+            bold_cache: Default::default(),
             roots,
             splits,
             moves,
             joins,
             deletions,
         }
+    }
+
+    // Client zero gives independent authors the same initial paragraph.
+    fn new_note(client: u64) -> Self {
+        let mut initial = Self::new(0);
+        initial.create("p");
+        Self::open(client, &initial.snapshot())
     }
 
     fn open(client: u64, snapshot: &[u8]) -> Self {
@@ -59,8 +85,40 @@ impl Replica {
     }
 
     fn apply(&mut self, update: &[u8]) {
-        self.cached = None;
-        self.doc.apply_update_v1(update).unwrap();
+        let before = (!self.bold_cache.is_empty()).then(|| self.state());
+        let commits = self.doc.apply_update_v1(update).unwrap();
+        let Some(mut layout) = self.cached.take() else {
+            return;
+        };
+        for change in commits.into_iter().flat_map(|commit| commit.changed) {
+            let TypeIdentity::Root(source) = change.identity else {
+                return;
+            };
+            if let Some(id) = source.strip_prefix(content::BOLD) {
+                self.bold_cache.remove(id);
+            }
+            if content::is_style(&source) {
+                continue;
+            }
+            if !layout.parts.contains_key(&source) {
+                return;
+            }
+            if let Some(state) = &before {
+                self.update_remote_bold(&source, state);
+            }
+            // A split marker may arrive separately from its active break.
+            // Reuse the order only if the entire chain of boundaries matches.
+            for part in self.fragments(&source) {
+                let Some(old) = layout.parts.get_mut(&part.id) else {
+                    return;
+                };
+                if old.end != part.end {
+                    return;
+                }
+                *old = part;
+            }
+        }
+        self.cached = Some(layout);
     }
 
     fn undo(&mut self) -> Option<Vec<u8>> {
@@ -94,43 +152,73 @@ impl Replica {
         self.doc.read_text_string(&target.into()).unwrap()
     }
 
-    fn strings(&self, target: &TypeTarget) -> Vec<String> {
+    fn values(&self, target: &TypeTarget) -> Vec<Any> {
         self.doc
             .read_array(target)
             .unwrap()
             .into_iter()
             .map(|item| {
-                let SessionReadValue::Any(Any::String(value)) = item else {
-                    panic!("expected a string")
+                let SessionReadValue::Any(value) = item else {
+                    panic!("expected a value")
                 };
                 value
             })
             .collect()
     }
 
-    fn append(&mut self, array: TypeTarget, value: &str) -> Option<Vec<u8>> {
-        self.cached = None;
+    fn strings(&self, target: &TypeTarget) -> Vec<String> {
+        self.values(target)
+            .into_iter()
+            .map(|v| String::try_from(v).unwrap())
+            .collect()
+    }
+
+    fn state(&self) -> StateVector {
+        StateVector::decode_v1(self.doc.encode_state_vector_v1().unwrap()).unwrap()
+    }
+
+    fn next_id(&self) -> String {
+        let client = self.doc.client();
+        schema::id(client, self.state().get(&client))
+    }
+
+    // y-octo treats an outer array as a batch. Keep each record atomic.
+    fn record(value: Any) -> SessionValue {
+        SessionValue::Any(Any::Array(vec![value]))
+    }
+
+    fn append(&mut self, array: TypeTarget, value: impl Into<Any>) -> Option<Vec<u8>> {
+        if !matches!(&array, TypeTarget::Identity(TypeIdentity::Root(name)) if content::is_style(name))
+        {
+            self.cached = None;
+        }
         self.doc
-            .array_push(&array, vec![SessionValue::Any(value.into())])
+            .array_push(&array, vec![Self::record(value.into())])
             .unwrap()
             .map(|c| c.update)
     }
 
-    fn create(&mut self, id: &str) -> Vec<u8> {
-        self.append(self.roots.clone(), id).unwrap()
+    // A source must outlive the undo history of its first author.
+    fn create(&mut self, id: &str) {
+        self.doc.begin_tx(SessionTxOrigin::Untracked).unwrap();
+        self.append(self.roots.clone(), id);
+        self.doc.commit_tx().unwrap();
     }
 
-    fn type_in_empty_note(&mut self, id: &str, text: &str) -> Vec<u8> {
+    fn type_after_deletion(&mut self, text: &str) -> (String, Vec<u8>) {
         assert!(self.layout().blocks.is_empty());
-        self.doc.ensure_root(id, YTypeKind::Text).unwrap();
-        self.doc.begin_tx(SessionTxOrigin::Tracked).unwrap();
-        self.append(self.roots.clone(), id);
-        self.doc.text_insert_root(id, 0, text).unwrap();
-        self.doc.commit_tx().unwrap().unwrap().update
+        let id = self.next_id();
+        // Only the text belongs to the author's undo stack. Send both
+        // transactions together, just like the marker and break in split.
+        let before = self.doc.encode_state_vector_v1().unwrap();
+        self.create(&id);
+        self.insert(&id, 0, text);
+        (id, self.doc.encode_diff_v1(&before).unwrap())
     }
 
     fn layout(&mut self) -> &Layout {
         if self.cached.is_none() {
+            self.bold_cache.clear();
             self.cached = Some(self.build_layout());
         }
         self.cached.as_ref().unwrap()
@@ -138,42 +226,37 @@ impl Replica {
 
     // The text owns the order of all its boundaries, including nested cuts.
     // Reading the source once also gives the offsets for editing and selection.
-    fn build_layout(&mut self) -> Layout {
-        let mut fragments = Vec::new();
-        for source in self.strings(&self.roots) {
-            let target = self
-                .doc
-                .ensure_root(&source, YTypeKind::Text)
-                .unwrap()
-                .into();
-            let mut part = Fragment::new(&source, &source, 0);
-            for op in self.doc.read_text_delta(&target).unwrap() {
+    fn fragments(&mut self, source: &str) -> Vec<Fragment> {
+        let target = self
+            .doc
+            .ensure_root(source, YTypeKind::Text)
+            .unwrap()
+            .into();
+        let delta = self.doc.read_text_delta(&target).unwrap();
+        Fragment::read(
+            source,
+            delta.into_iter().map(|op| {
                 let TextDeltaOp::Insert { insert, .. } = op else {
                     panic!("expected insert")
                 };
-                match insert {
-                    TextInsert::Text(text) => part.text.push_str(&text),
-                    TextInsert::Embed(values) => {
-                        for value in values {
-                            let Any::String(id) = value else {
-                                panic!("expected fragment ID")
-                            };
-                            let start = part.start + part.len() + 1;
-                            part.end = id.clone();
-                            fragments.push(part);
-                            part = Fragment::new(&id, &source, start);
-                        }
-                    }
-                }
-            }
-            fragments.push(part);
-        }
+                insert
+            }),
+        )
+        .unwrap()
+    }
+
+    fn build_layout(&mut self) -> Layout {
+        let fragments = self
+            .strings(&self.roots)
+            .into_iter()
+            .flat_map(|source| self.fragments(&source))
+            .collect();
         Layout::build(
             fragments,
             self.strings(&self.splits),
-            self.strings(&self.moves),
-            self.strings(&self.deletions),
-            self.strings(&self.joins),
+            self.values(&self.moves),
+            self.values(&self.deletions),
+            self.values(&self.joins),
         )
     }
 
@@ -186,19 +269,17 @@ impl Replica {
     }
 
     fn move_before(&mut self, block: &str, before: Option<&str>) -> Vec<u8> {
-        let layout = self.layout();
-        let mut movement = vec![before.unwrap_or_default().to_owned()];
-        movement.extend(layout.ranges(block));
-        self.append(self.moves.clone(), &movement.join(","))
-            .unwrap()
+        let movement = self.layout().movement(block, before).unwrap();
+        self.append(self.moves.clone(), movement).unwrap()
     }
 
     fn delete(&mut self, ids: &[&str]) -> Vec<u8> {
-        let layout = self.layout();
-        let ranges: Vec<_> = ids
-            .iter()
-            .flat_map(|id| layout.ranges(id))
-            .map(|range| SessionValue::Any(range.into()))
+        let ranges = self
+            .layout()
+            .deletions(ids)
+            .unwrap()
+            .into_iter()
+            .map(Self::record)
             .collect();
         self.cached = None;
         self.doc
@@ -208,11 +289,19 @@ impl Replica {
             .update
     }
 
+    fn split_block(&mut self, block: &str, at: u64) -> (String, Vec<u8>) {
+        let right = self.next_id();
+        let update = self.split(block, at, &right);
+        (right, update)
+    }
+
+    // Named cuts also let tests construct invalid or colliding updates.
     fn split(&mut self, block: &str, at: u64, right: &str) -> Vec<u8> {
         let layout = self.layout();
         assert!(!layout.parts.contains_key(right));
         let (source, offset) = layout.position(block, at, Bias::Before);
-        let target = y_octo::TypeIdentity::Root(source).into();
+        let target = TypeIdentity::Root(source).into();
+        let checkbox = matches!(self.kind(block), Kind::Checkbox(_));
         // Keep the address even after undo: another peer may already have
         // used it to delimit a deletion. Only the displayed break is undoable.
         let before = self.doc.encode_state_vector_v1().unwrap();
@@ -221,19 +310,18 @@ impl Replica {
             .text_insert_embed(&target, offset, right.into())
             .unwrap();
         self.doc.commit_tx().unwrap();
+        self.doc.begin_tx(SessionTxOrigin::Tracked).unwrap();
         self.append(self.splits.clone(), right);
+        if checkbox {
+            self.set_kind(right, Kind::Checkbox(false));
+        }
+        self.doc.commit_tx().unwrap();
         self.doc.encode_diff_v1(&before).unwrap()
     }
 
     fn join_previous(&mut self, right: &str) -> Vec<u8> {
-        let layout = self.layout();
-        let pair = layout
-            .blocks
-            .windows(2)
-            .find(|pair| pair[1][0] == right)
-            .unwrap();
-        let join = layout.join(&pair[0], right);
-        self.append(self.joins.clone(), &join).unwrap()
+        let join = self.layout().join_previous(right).unwrap();
+        self.append(self.joins.clone(), join).unwrap()
     }
 
     fn assert_cached_layout(&mut self) {
@@ -264,6 +352,7 @@ impl Replica {
             .text_insert_root(&source, offset, text)
             .unwrap()
             .unwrap();
+        self.insert_bold(&source, offset as usize, text.encode_utf16().count());
         self.cached
             .as_mut()
             .unwrap()
@@ -915,7 +1004,7 @@ fn concurrent_join_does_not_delete_the_other_side() {
 }
 
 #[test]
-fn delete_joined_group_and_type_in_empty_note() {
+fn delete_joined_group_and_type_after_deletion() {
     let mut a = Replica::open(2, &seed(&["a", "b", "c"]));
     a.join_previous("b");
     let mut b = Replica::open(3, &a.snapshot());
@@ -924,14 +1013,15 @@ fn delete_joined_group_and_type_in_empty_note() {
     a.apply(&other);
     b.apply(&deleted);
     assert_replicas(&mut a, &mut b, &[]);
-    a.apply(&b.type_in_empty_note("fresh", "Я"));
-    assert_replicas(&mut a, &mut b, &[("fresh", "Я")]);
+    let (fresh, input) = b.type_after_deletion("Я");
+    a.apply(&input);
+    assert_replicas(&mut a, &mut b, &[(&fresh, "Я")]);
     undo_local(&mut a, &mut b);
-    assert_replicas(&mut a, &mut b, &[("a", "ab"), ("fresh", "Я")]);
+    assert_replicas(&mut a, &mut b, &[("a", "ab"), (&fresh, "Я")]);
     undo_local(&mut b, &mut a);
-    assert_replicas(&mut a, &mut b, &[("a", "ab")]);
+    assert_replicas(&mut a, &mut b, &[("a", "ab"), (&fresh, "")]);
     undo_local(&mut b, &mut a);
-    assert_replicas(&mut a, &mut b, &[("a", "ab"), ("c", "c")]);
+    assert_replicas(&mut a, &mut b, &[("a", "ab"), ("c", "c"), (&fresh, "")]);
 }
 
 #[test]

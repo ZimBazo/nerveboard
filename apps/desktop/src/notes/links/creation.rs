@@ -4,7 +4,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 use nerveboard_core::{CreateIssue, Issue, IssueStatus, MAX_ISSUE_TITLE_CHARS};
-use nerveboard_links::token;
 use uuid::Uuid;
 
 use super::Editor;
@@ -13,26 +12,61 @@ use super::Editor;
 pub(super) struct Creation {
     pending: Option<Pending>,
     sending: bool,
-    message: Option<String>,
+    pub(super) message: Option<String>,
 }
 
 struct Pending {
     request_id: Uuid,
     title: String,
-    source: SharedString,
-    offset: usize,
+    target: super::super::surface::TaskTarget,
     issue: Option<Issue>,
 }
 
+impl super::Links {
+    pub(in crate::notes) fn creation_in_flight(&self) -> bool {
+        self.creation.sending
+    }
+
+    #[cfg(all(test, feature = "native-tests"))]
+    pub(in crate::notes) fn has_pending_creation(&self) -> bool {
+        self.creation.sending || self.creation.pending.is_some()
+    }
+}
+
 impl Editor {
+    pub(in crate::notes) fn creation_actions(&self, cx: &Context<Self>) -> Option<Div> {
+        let issue = self.links.creation.pending.as_ref()?.issue.as_ref()?;
+        let id = issue.id;
+        Some(
+            crate::ui::row()
+                .gap_2()
+                .child(
+                    Button::new("open-created-issue")
+                        .small()
+                        .label(format!("Открыть {}", issue.key))
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(crate::shell::OpenIssue(id))),
+                        ),
+                )
+                .child(
+                    Button::new("copy-created-issue")
+                        .small()
+                        .label("Скопировать UUID задачи")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.to_string()))
+                        }),
+                ),
+        )
+    }
+
     pub(in crate::notes) fn create_issue_button(&self, cx: &Context<Self>) -> Button {
         let creation = &self.links.creation;
         let link_in_input = creation
             .pending
             .as_ref()
             .and_then(|pending| pending.issue.as_ref())
-            .is_some_and(|issue| self.input.read(cx).value().contains(&token(issue.id)));
-        let saving = link_in_input && self.edit_error.is_none();
+            .is_some_and(|issue| self.task_ids().contains(&issue.id));
+        let saving = link_in_input;
         let label = match (creation.sending, saving, creation.pending.as_ref()) {
             (true, _, _) => "Создаём задачу…",
             (_, true, _) => "Сохраняем ссылку…",
@@ -45,7 +79,7 @@ impl Editor {
             .ghost()
             .label(label)
             .tooltip("Создать задачу из выделенного текста")
-            .disabled(!self.state.ready || creation.sending || saving)
+            .disabled(!self.surface.read(cx).mutation_ready() || creation.sending || saving)
             .on_click(
                 cx.listener(|editor, _, window, cx| editor.create_issue_from_selection(window, cx)),
             )
@@ -59,7 +93,7 @@ impl Editor {
         if !self.can_edit()
             || !self.state.ready
             || self.links.creation.sending
-            || self.input.read(cx).is_composing()
+            || !self.surface.read(cx).mutation_ready()
         {
             return;
         }
@@ -70,24 +104,30 @@ impl Editor {
             .as_ref()
             .is_some_and(|pending| pending.issue.is_some())
         {
-            let offset = self.input.read(cx).selected_range().end;
-            return self.insert_created_link(offset, window, cx);
+            let Ok(target) = self.surface.read(cx).task_target() else {
+                self.links.creation.message = Some("Диапазон изменился. Задача сохранена; поставьте курсор в существующий блок и повторите вставку.".into());
+                cx.notify();
+                return;
+            };
+            return self.insert_created_link(target, window, cx);
         }
         if self.links.creation.pending.is_none() {
-            let input = self.input.read(cx);
-            let source = input.value();
-            let selection = input.selected_range();
-            let title = selected_title(source.get(selection.clone()).unwrap_or_default());
+            let surface = self.surface.read(cx);
+            let title = selected_title(&surface.selected_text());
             if title.is_empty() {
                 self.links.creation.message = Some("Выделите текст для названия задачи.".into());
                 cx.notify();
                 return;
             }
+            let Ok(target) = surface.task_target() else {
+                self.links.creation.message = Some("Выберите текст в существующем блоке.".into());
+                cx.notify();
+                return;
+            };
             self.links.creation.pending = Some(Pending {
                 request_id: Uuid::now_v7(),
                 title,
-                source,
-                offset: selection.end,
+                target,
                 issue: None,
             });
         }
@@ -128,13 +168,13 @@ impl Editor {
     }
 
     fn issue_created(&mut self, issue: Issue, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit_error.is_none() {
-            self.sync(window, cx);
+        if issue.space_id != self.page.space_id {
+            self.links.creation.message =
+                Some("Сервер вернул задачу другого пространства; ссылка не вставлена.".into());
+            return;
         }
         let pending = self.links.creation.pending.as_mut().unwrap();
-        let input = self.input.read(cx);
-        let automatic = input.value() == pending.source && !input.is_composing();
-        let offset = pending.offset;
+        let target = pending.target.clone();
         self.links.creation.message = Some(format!(
             "Задача {} создана. Поставьте курсор в нужное место и нажмите «Вставить ссылку».",
             issue.key
@@ -145,12 +185,15 @@ impl Editor {
         self.links.visible.push(issue.clone());
         self.links.reload_after_fetch = self.links.loading;
         pending.issue = Some(issue);
-        if automatic {
-            self.insert_created_link(offset, window, cx);
-        }
+        self.insert_created_link(target, window, cx);
     }
 
-    fn insert_created_link(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn insert_created_link(
+        &mut self,
+        target: super::super::surface::TaskTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(issue) = self
             .links
             .creation
@@ -160,37 +203,24 @@ impl Editor {
         else {
             return;
         };
-        let reference = token(issue.id);
-        let input = self.input.read(cx);
-        let mut text = input.value().to_string();
-        if text.contains(&reference) {
-            return self.sync(window, cx);
+        let id = issue.id;
+        if self.task_ids().contains(&id) {
+            return self.surface_changed(cx);
         }
-        if !self.can_edit() || !text.is_char_boundary(offset) || input.is_composing() {
+        if !self.can_edit() {
             return;
         }
-        let leading = if text[..offset].ends_with(|c: char| !c.is_whitespace()) {
-            " "
-        } else {
-            ""
-        };
-        let trailing = if text[offset..].starts_with(char::is_alphanumeric) {
-            " "
-        } else {
-            ""
-        };
-        let insert = format!("{leading}{reference}{trailing}");
-        let caret = offset + insert.len();
-        text.insert_str(offset, &insert);
-        self.input.update(cx, |input, cx| {
-            let scroll = input.scroll_offset();
-            input.set_value(text, window, cx);
-            input.set_selected_range_with_direction(caret..caret, false, cx);
-            input.set_scroll_offset(scroll, cx);
-        });
-        self.links.creation.message = None;
-        self.focus(window, cx);
-        self.sync(window, cx);
+        if self
+            .surface
+            .update(cx, |surface, cx| {
+                surface.insert_task(target, id, window, cx)
+            })
+            .is_ok()
+        {
+            self.links.creation.message = None;
+            self.focus(window, cx);
+            self.surface_changed(cx);
+        }
     }
 
     pub(in crate::notes) fn finish_created_link(&mut self) {
@@ -200,8 +230,7 @@ impl Editor {
             .pending
             .as_ref()
             .and_then(|pending| pending.issue.as_ref());
-        if self.state.pending == 0
-            && issue.is_some_and(|issue| self.state.text.contains(&token(issue.id)))
+        if self.state.pending == 0 && issue.is_some_and(|issue| self.task_ids().contains(&issue.id))
         {
             self.links.creation = Creation::default();
         }

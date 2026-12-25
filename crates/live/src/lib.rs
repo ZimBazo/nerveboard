@@ -1,55 +1,93 @@
-//! A single collaborative note. Keep `LiveNote` on the editor's thread.
+//! A single collaborative block note. Keep `LiveNote` on the editor's thread.
 //!
-//! Poll [`LiveNote::version`] and read [`LiveNote::state`] on change. Render
-//! the resulting text before submitting the next edit. A local change is
-//! visible immediately, including while the socket is reconnecting.
+//! Poll [`LiveNote::version`] and read [`LiveNote::state`] on change. Commands
+//! refer to that displayed state. The native desktop uses
+//! [`LiveNote::open_blocks_persistent`] with an explicit v1 disk scope/path.
 
-use std::{cell::RefCell, fmt, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use nerveboard_client::Client;
-use nerveboard_core::{ClientMessage, MAX_UPDATE_BYTES, Page};
-use nerveboard_outbox::Scope;
-use nerveboard_sync::Note;
-pub use nerveboard_sync::{Error as EditError, remap_offsets};
+use nerveboard_core::{ClientMessage, Page};
+pub use nerveboard_outbox::RejectionDecision;
+use nerveboard_outbox::{LocalState, Scope, StoredChange};
+pub use nerveboard_sync::Error as EditError;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 
+mod commands;
+pub mod recovery;
 mod storage;
+#[cfg(test)]
+mod tests;
 mod transport;
-use storage::Storage;
+use commands::BlockEditor;
+pub use commands::{BlockAccess, BlockCommand, BlockKind, BlockState, DisplayedRevision};
+pub use nerveboard_sync::blocks::Anchor as BlockAnchor;
+use nerveboard_sync::blocks::{Point, Selection};
+pub use storage::BlockStorage;
 use transport::Event;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Draft {
-    File(PathBuf),
-    Text(Arc<str>),
+/// Readable local export. Durability is reported separately in LiveState.
+pub type Draft = Arc<str>;
+
+/// Immutable FIFO and saved draft for a single stopped persistent session.
+/// Keep this exact handle while asking for confirmation, including on discard.
+#[derive(Clone)]
+pub struct RejectionReview(Arc<LocalState>);
+
+impl RejectionReview {
+    pub fn changes(&self) -> &[StoredChange] {
+        &self.0.changes
+    }
+
+    pub fn draft(&self) -> &str {
+        self.0
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.draft.as_deref())
+            .expect("A review is issued only for a saved draft")
+    }
 }
 
-/// Full text after an undo that could not be sent, including merged peer edits.
-#[derive(Debug)]
-pub struct UndoDraft(pub String);
+impl PartialEq for RejectionReview {
+    fn eq(&self, other: &Self) -> bool {
+        // Even sessions opened on identical disk contents are distinct.
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
-impl fmt::Display for UndoDraft {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Undo exceeds the update limit")
+impl Eq for RejectionReview {}
+
+impl std::fmt::Debug for RejectionReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RejectionReview")
+            .field("pending", &self.changes().len())
+            .finish_non_exhaustive()
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveState {
-    pub text: String,
+    /// Absent until the first validated snapshot has opened the editor.
+    pub blocks: Option<BlockState>,
     pub page: Option<Page>,
     /// Highest server revision observed, excluding unconfirmed local changes.
     pub revision: i64,
     /// Local changes still awaiting acknowledgement.
     pub pending: usize,
+    /// Held FIFO tail, INCLUDED in pending; never a successful synchronization.
+    pub held: usize,
     pub connected: bool,
     /// Editing is possible once the initial snapshot has arrived, even offline.
     pub ready: bool,
     pub error: Option<String>,
     /// Local copy of changes that cannot be submitted to the server.
     pub draft: Option<Draft>,
+    /// The readable draft itself has committed to disk, not merely to memory.
+    pub draft_durable: bool,
+    /// Present only after the rejected head and the complete draft are durable.
+    pub rejection: Option<RejectionReview>,
     /// Local change counter, independent of the server revision.
     pub version: u64,
 }
@@ -57,54 +95,86 @@ pub struct LiveState {
 pub struct LiveNote {
     editor: RefCell<Editor>,
     outgoing: mpsc::UnboundedSender<ClientMessage>,
-    storage: Option<Storage>,
+    storage: Option<BlockStorage>,
     task: JoinHandle<()>,
 }
 
 struct Editor {
-    note: Note,
+    document: BlockEditor,
+    // Only command semantics invalidate displayed intent. ACK/connectivity/disk
+    // status still advance LiveState.version for UI observation, not this token.
+    command_version: u64,
     state: LiveState,
     incoming: mpsc::Receiver<Event>,
 }
 
 impl LiveNote {
-    /// Start connecting immediately. Poll `state()` until the first snapshot arrives.
-    pub fn open(client: Client, page_id: Uuid, runtime: &Handle) -> Self {
-        Self::start(client, page_id, runtime, None)
+    /// Update the caller's current permission gate, without replacing the session.
+    /// Revocation/regrant invalidates prior intent; server authorization still applies.
+    pub fn set_access(&self, access: BlockAccess) {
+        self.state();
+        let mut editor = self.editor.borrow_mut();
+        if editor.document.set_access(access) {
+            editor.state.rejection = None;
+            editor.command_version += 1;
+            editor.state.version += 1;
+            if editor.state.blocks.is_some()
+                && let Err(error) = editor.refresh()
+            {
+                editor.stop(error.to_string());
+            }
+        }
     }
 
-    /// Persist unconfirmed deltas for this user, server and page. Use the
-    /// same credential-free server URL on each open. The first state ready
-    /// for editing includes any recovered changes. Undo history is per open.
-    pub fn open_persistent(
+    /// Ephemeral v1 path for integration tests, without SQLite.
+    /// Read-only mode allows selection but never creates a local update.
+    pub fn open_blocks(
         client: Client,
         page_id: Uuid,
         runtime: &Handle,
-        server: &str,
-        user_id: Uuid,
+        access: BlockAccess,
     ) -> Self {
-        let scope = Scope {
-            server: server.to_owned(),
-            user_id,
-            page_id,
-        };
-        Self::start(client, page_id, runtime, Some(scope))
+        Self::start(client, page_id, runtime, None, access)
     }
 
-    fn start(client: Client, page_id: Uuid, runtime: &Handle, scope: Option<Scope>) -> Self {
+    /// Production persistent v1 entry, requiring a v1 peer.
+    /// `path` is an explicit SQLite file in the chosen profile, never a default
+    /// user directory. Scope uses a stable credential-free server URL and the
+    /// authenticated user/page. Existing queues without a snapshot are held,
+    /// never adopted. A fresh server snapshot is required before recovery.
+    pub fn open_blocks_persistent(
+        client: Client,
+        runtime: &Handle,
+        access: BlockAccess,
+        scope: Scope,
+        path: PathBuf,
+    ) -> Self {
+        Self::start(client, scope.page_id, runtime, Some((scope, path)), access)
+    }
+
+    fn start(
+        client: Client,
+        page_id: Uuid,
+        runtime: &Handle,
+        disk: Option<(Scope, PathBuf)>,
+        access: BlockAccess,
+    ) -> Self {
         let (outgoing, changes) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::channel(256);
-        let storage = scope.map(|scope| Storage::new(scope, outgoing.clone()));
+        let storage = disk.map(|(scope, path)| BlockStorage::new(path, scope, outgoing.clone()));
+        let document = BlockEditor::new(access);
         let task = runtime.spawn(transport::run(
             client,
             page_id,
             changes,
             events,
             storage.clone(),
+            document.access.subscribe(),
         ));
         Self {
             editor: RefCell::new(Editor {
-                note: Note::new(),
+                document,
+                command_version: 0,
                 state: LiveState::default(),
                 incoming,
             }),
@@ -114,69 +184,94 @@ impl LiveNote {
         }
     }
 
-    /// Edit relative to the last text displayed by the UI.
-    pub fn edit(&self, text: String) -> Result<()> {
-        self.change(Some(text))
-    }
-
-    /// Undo a local change and send its inverse as another change. If it exceeds
-    /// the limit, recover the unsent text with `error.downcast::<UndoDraft>()`.
-    /// Only this failure reopens the replica and resets its undo history.
-    pub fn undo(&self) -> Result<()> {
-        self.change(None)
-    }
-
-    fn change(&self, text: Option<String>) -> Result<()> {
+    /// Submit the user's explicit choice once, against the displayed review.
+    /// Keep this note alive while awaiting the receipt off the editor thread.
+    /// Success means local commit only: reopen via `open_blocks_persistent`
+    /// with current credentials/access. This editor stays stopped even on error;
+    /// never resubmit a stale choice on a new session.
+    pub fn resolve_rejection(
+        &self,
+        review: &RejectionReview,
+        decision: RejectionDecision,
+    ) -> Result<impl Future<Output = Result<()>> + Send + use<>> {
+        self.state();
         let mut editor = self.editor.borrow_mut();
+        let storage = self.storage.as_ref().context("Not a persistent note")?;
         ensure!(
-            editor.state.ready
-                && !self.outgoing.is_closed()
-                && !editor.state.page.as_ref().is_some_and(|page| page.archived),
+            editor.state.rejection.as_ref() == Some(review),
+            "Stale rejection review"
+        );
+        editor.state.rejection = None;
+        editor.state.version += 1;
+        Ok(storage.resolve_rejection(
+            review.0.clone(),
+            decision,
+            editor.document.access.subscribe(),
+        ))
+    }
+
+    /// Create relative endpoints against exactly the state the caller displayed.
+    /// Queued events are consumed first, so unseen input produces StaleSelection.
+    pub fn block_selection(
+        &self,
+        displayed: DisplayedRevision,
+        from: Point,
+        to: Point,
+    ) -> Result<Selection> {
+        self.state();
+        let editor = self.editor.borrow();
+        editor
+            .document
+            .check_revision(displayed, editor.command_version)?;
+        editor.document.selection(from, to)
+    }
+
+    /// Serialize queued incoming events before this command. A stale command
+    /// changes neither document, selection, history nor the outgoing queue.
+    /// A successful action returns its new display state and enqueues at most once.
+    pub fn command(
+        &self,
+        displayed: DisplayedRevision,
+        command: BlockCommand,
+    ) -> Result<LiveState> {
+        self.state();
+        let mut editor = self.editor.borrow_mut();
+        let version = editor.command_version;
+        ensure!(
+            editor.state.ready && !self.outgoing.is_closed(),
             "Note is not ready for editing"
         );
-        // Never consume unseen network edits here. A full-text edit must be
-        // diffed against the replica the user saw, then merged with peers.
-        let update = match &text {
-            Some(text) => editor.note.edit_limited(text, MAX_UPDATE_BYTES)?,
-            None => {
-                // Undoing a small deletion can reinsert a very large string.
-                let before = editor.note.snapshot()?;
-                let undo = editor.note.undo()?;
-                if undo
-                    .as_ref()
-                    .is_some_and(|update| update.len() > MAX_UPDATE_BYTES)
-                {
-                    // y-octo has no undo preview. Redo would leave clocks that
-                    // peers never saw. Return the merged text to this caller
-                    // separately from any draft recovered from the outbox.
-                    let draft = UndoDraft(editor.note.text());
-                    editor.note = Note::from_snapshot(&before)?;
-                    return Err(EditError::UpdateTooLarge {
-                        max_bytes: MAX_UPDATE_BYTES,
-                    })
-                    .context(draft);
-                }
-                undo
-            }
-        };
+        let selecting = matches!(command, BlockCommand::Select(_));
+        ensure!(
+            !editor.state.page.as_ref().is_some_and(|page| page.archived) || selecting,
+            "Note is archived"
+        );
+        editor.document.check_revision(displayed, version)?;
+        let update = editor.document.command(command)?;
         if let Some(update) = update {
-            editor.state.text = text.unwrap_or_else(|| editor.note.text());
-            editor.state.pending += 1;
-            editor.state.version += 1;
             let push = ClientMessage::Push {
                 change_id: Uuid::now_v7(),
                 update,
             };
             if let Some(storage) = &self.storage {
-                storage.enqueue(push);
+                storage.enqueue(push, editor.document.editor()?.note().snapshot()?);
             } else {
                 self.outgoing.send(push)?;
             }
+            editor.state.pending += 1;
+            editor.state.draft = None;
+            editor.state.draft_durable = false;
+        } else if !selecting {
+            // Only Select can change the displayed intent without a sync packet.
+            return Ok(editor.state.clone());
         }
-        Ok(())
+        editor.state.version += 1;
+        editor.command_version += 1;
+        editor.refresh()?;
+        Ok(editor.state.clone())
     }
 
-    /// Read the current version without copying the text on every UI tick.
+    /// Read the current version without copying the blocks on every UI tick.
     pub fn version(&self) -> u64 {
         let editor = self.editor.borrow();
         editor.state.version + editor.incoming.len() as u64
@@ -186,14 +281,20 @@ impl LiveNote {
     pub fn state(&self) -> LiveState {
         let mut editor = self.editor.borrow_mut();
         let mut changed = false;
-        // Limit this tick to events already queued and materialize text once.
+        let before = editor.state.version;
+        // Limit this tick to events already queued and materialize blocks once.
         for _ in 0..editor.incoming.len() {
             let Ok(event) = editor.incoming.try_recv() else {
                 break;
             };
             editor.state.version += 1;
             match editor.receive(event) {
-                Ok(text_changed) => changed |= text_changed,
+                Ok(blocks_changed) => {
+                    if blocks_changed {
+                        editor.command_version += 1;
+                        changed = true;
+                    }
+                }
                 Err(error) => {
                     self.task.abort();
                     editor.incoming.close();
@@ -205,43 +306,80 @@ impl LiveNote {
                 }
             }
         }
-        if changed {
-            editor.state.text = editor.note.text();
+        // Observe a sticky disk failure before another command can mutate the
+        // Editor or call an already-stopped writer.
+        if let Some(error) = self.storage.as_ref().and_then(BlockStorage::error)
+            && editor.state.error.as_ref() != Some(&error)
+        {
+            editor.state.version += 1;
+            editor.stop(error);
+        }
+        if (changed || (editor.state.blocks.is_some() && before != editor.state.version))
+            && let Err(error) = editor.refresh()
+        {
+            self.task.abort();
+            editor.stop(error.to_string());
         }
         editor.state.clone()
     }
 }
 
 impl Editor {
+    fn refresh(&mut self) -> Result<()> {
+        self.state.blocks = Some(self.document.state(self.command_version)?);
+        Ok(())
+    }
+
     fn receive(&mut self, event: Event) -> Result<bool> {
         match event {
             Event::Snapshot {
                 snapshot,
                 recovered,
                 draft,
+                held,
+                blocked,
+                draft_durable,
             } => {
-                // Replacing an existing replica would discard offline edits
-                // and local undo history. Yjs state updates are idempotent.
-                if !self.state.ready {
-                    self.note = Note::from_snapshot(&snapshot.update)?;
+                let page_changed = self.state.page.as_ref().is_none_or(|page| {
+                    // Server revision is delivery metadata, not command intent.
+                    (page.id, page.space_id, &page.title, page.archived)
+                        != (
+                            snapshot.page.id,
+                            snapshot.page.space_id,
+                            &snapshot.page.title,
+                            snapshot.page.archived,
+                        )
+                });
+                let mut changed = page_changed;
+                // Merge reconnect snapshots into the same replica/history.
+                if self.document.editor().is_err() {
+                    changed |= self.document.snapshot(&snapshot.update)?;
                     self.state.pending = recovered;
+                    self.state.held = held;
                     if draft.is_some() {
                         self.state.draft = draft;
+                        self.state.draft_durable = draft_durable;
                     }
                 } else if !snapshot.update.is_empty() {
-                    self.note.apply(&snapshot.update)?;
+                    changed |= self.document.snapshot(&snapshot.update)?;
                 }
                 self.state.revision = self.state.revision.max(snapshot.page.revision);
                 self.state.page = Some(snapshot.page);
                 self.state.connected = true;
                 self.state.ready = true;
                 self.state.error = None;
-                return Ok(true);
+                if let Some(reason) = blocked {
+                    // Never export a recovered prefix as the full local draft.
+                    self.state.ready = false;
+                    self.stop(reason);
+                    self.state.held = held;
+                }
+                return Ok(changed);
             }
             Event::Remote { revision, update } => {
-                self.note.apply(&update)?;
+                let changed = self.document.apply(&update)?;
                 self.state.revision = self.state.revision.max(revision);
-                return Ok(true);
+                return Ok(changed);
             }
             Event::Confirmed(revision) => {
                 self.state.pending -= 1;
@@ -251,22 +389,53 @@ impl Editor {
                 self.state.connected = false;
                 self.state.error = Some(error);
             }
-            Event::Rebase { reason, paused } => {
-                self.stop(reason);
-                let text: Arc<str> = self.note.text().into();
-                self.state.draft = Some(Draft::Text(text.clone()));
-                // Every edit made against the rejected replica precedes this signal.
-                let _ = paused.send(text);
-            }
             Event::Stopped(error) => self.stop(error),
+            Event::PauseBlocks { reason, paused } => {
+                self.state.held = self.state.pending;
+                self.stop(reason);
+                if let Some(text) = &self.state.draft {
+                    let _ = paused.send(text.clone());
+                }
+            }
+            Event::DraftSaved => self.state.draft_durable = true,
+            Event::Rejection(local) => {
+                ensure!(
+                    !self.state.ready
+                        && self.state.held == self.state.pending
+                        && local.changes.len() == self.state.held
+                        && self.state.draft.is_some()
+                        && local.snapshot.as_ref().and_then(|s| s.draft.as_deref())
+                            == self.state.draft.as_deref(),
+                    "Paused queue or draft changed; reopen the note"
+                );
+                self.state.draft_durable = true;
+                if *self.document.access.borrow() == BlockAccess::ReadWrite
+                    && self.state.page.as_ref().is_some_and(|page| !page.archived)
+                {
+                    self.state.rejection = Some(RejectionReview(local));
+                }
+            }
         }
         Ok(false)
     }
 
     fn stop(&mut self, error: String) {
+        self.state.rejection = None;
+        let was_ready = self.state.ready;
         self.state.connected = false;
         self.state.ready = false;
         self.state.error = Some(error);
+        self.state.held = self.state.pending;
+        if was_ready
+            && self.state.draft.is_none()
+            && let Ok(text) = self
+                .document
+                .editor()
+                .and_then(|editor| recovery::readable(editor.note()).map_err(Into::into))
+        {
+            self.state.draft = Some(text.into());
+            self.state.draft_durable = false;
+        }
     }
 }
 

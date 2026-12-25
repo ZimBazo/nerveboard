@@ -1,0 +1,12 @@
+{
+  "product": {
+    "app_name": "Nervboard",
+    "bundle_id": "dev.nervboard.local",
+    "keychain_service": "Nervboard.NervBot.v1"
+  },
+  "test": {
+    "app_name": "Nervboard Native Test",
+    "bundle_id": "dev.nervboard.nerveboard2.native-test",
+    "keychain_service": "Nervboard.Nerveboard2.NativeTest.NervBot.v1"
+  }
+}

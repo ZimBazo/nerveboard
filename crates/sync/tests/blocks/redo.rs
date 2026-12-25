@@ -53,14 +53,87 @@ fn repeat_structural_history_with_concurrent_typing() {
 
 #[test]
 fn redo_first_input_and_preserve_later_peer_text() {
-    let mut a = Replica::new(2);
-    let mut b = Replica::new(3);
-    b.apply(&a.type_in_empty_note("p", "Я"));
+    let mut a = Replica::new_note(2);
+    let mut b = Replica::new_note(3);
+    b.apply(&a.insert("p", 0, "Я"));
     a.apply(&b.insert("p", 1, "!"));
     undo_local(&mut a, &mut b);
-    assert_replicas(&mut a, &mut b, &[]);
+    assert_replicas(&mut a, &mut b, &[("p", "!")]);
     redo_local(&mut a, &mut b);
     assert_replicas(&mut a, &mut b, &[("p", "Я!")]);
+}
+
+#[test]
+fn concurrent_first_input_shares_one_paragraph() {
+    let mut a = Replica::new_note(2);
+    let mut b = Replica::new_note(3);
+    assert_replicas(&mut a, &mut b, &[("p", "")]);
+    let first = a.insert("p", 0, "Я");
+    let second = b.insert("p", 0, "🚲");
+    for _ in 0..2 {
+        a.apply(&second);
+        b.apply(&first);
+    }
+    assert_replicas(&mut a, &mut b, &[("p", "Я🚲")]);
+    undo_local(&mut a, &mut b);
+    assert_replicas(&mut a, &mut b, &[("p", "🚲")]);
+    undo_local(&mut b, &mut a);
+    assert_replicas(&mut a, &mut b, &[("p", "")]);
+    assert!(a.undo().is_none());
+    assert!(b.undo().is_none());
+    redo_local(&mut b, &mut a);
+    assert_replicas(&mut a, &mut b, &[("p", "🚲")]);
+    redo_local(&mut a, &mut b);
+    assert_replicas(&mut a, &mut b, &[("p", "Я🚲")]);
+}
+
+#[test]
+fn deleting_last_block_keeps_late_input_separate_from_new_input() {
+    let mut a = Replica::new_note(2);
+    let mut b = Replica::new_note(3);
+    b.apply(&a.delete(&["p"]));
+    assert_replicas(&mut a, &mut b, &[]);
+    let (new, input) = b.type_after_deletion("Я");
+    a.apply(&input);
+    b.apply(&a.insert(&new, 1, "!"));
+    undo_local(&mut b, &mut a);
+    assert_replicas(&mut a, &mut b, &[(&new, "!")]);
+    assert!(b.undo().is_none());
+    redo_local(&mut b, &mut a);
+    assert_replicas(&mut a, &mut b, &[(&new, "Я!")]);
+    let mut late = Replica::new_note(5);
+    let input = late.insert("p", 0, "старый");
+    a.apply(&input);
+    b.apply(&input);
+    assert_replicas(&mut a, &mut b, &[(&new, "Я!")]);
+    undo_local(&mut a, &mut b);
+    undo_local(&mut a, &mut b);
+    assert_replicas(&mut a, &mut b, &[("p", "старый"), (&new, "Я")]);
+    redo_local(&mut a, &mut b);
+    redo_local(&mut a, &mut b);
+    assert_replicas(&mut a, &mut b, &[(&new, "Я!")]);
+}
+
+#[test]
+fn concurrent_input_after_last_deletion_keeps_both_new_sources() {
+    let mut initial = Replica::new_note(1);
+    initial.delete(&["p"]);
+    let empty = initial.snapshot();
+    let mut a = Replica::open(2, &empty);
+    let mut b = Replica::open(3, &empty);
+    let (left, first) = a.type_after_deletion("А");
+    let (right, second) = b.type_after_deletion("Б");
+    assert_ne!(left, right);
+    for _ in 0..2 {
+        a.apply(&second);
+        b.apply(&first);
+    }
+    let both = &[(left.as_str(), "А"), (right.as_str(), "Б")];
+    assert_replicas(&mut a, &mut b, both);
+    undo_local(&mut b, &mut a);
+    assert_replicas(&mut a, &mut b, &[(&left, "А"), (&right, "")]);
+    redo_local(&mut b, &mut a);
+    assert_replicas(&mut a, &mut b, both);
 }
 
 #[test]
@@ -183,4 +256,49 @@ fn simultaneous_redos_of_the_same_join_are_independent() {
     assert_replicas(&mut a, &mut b, &[("a", "ab")]);
     undo_local(&mut a, &mut b);
     assert_replicas(&mut a, &mut b, &[("a", "a"), ("b", "b")]);
+}
+
+#[test]
+fn personal_history_survives_alternating_input_and_retries() {
+    let base = seed(&["x"]);
+    let mut peers = [2, 3, 4].map(|id| Replica::open(id, &base));
+    fn deliver(peers: &mut [Replica], author: usize, update: &[u8], expected: &str) {
+        for (j, peer) in peers.iter_mut().enumerate() {
+            if j != author {
+                peer.apply(update);
+                peer.apply(update);
+            }
+            peer.assert_blocks(&[("x", expected)]);
+            peer.assert_cached_layout();
+        }
+    }
+
+    let mut expected = String::from("x");
+    for i in 0..60 {
+        let author = i % 3;
+        let ch = ["а", "б", "в"][author];
+        let update = peers[author].insert("x", i as u64 + 1, ch);
+        expected.push_str(ch);
+        deliver(&mut peers, author, &update, &expected);
+    }
+
+    for (author, redo, suffix) in [
+        (0, false, "бв"),
+        (1, false, "в"),
+        (2, false, ""),
+        (0, true, "а"),
+        (1, true, "аб"),
+        (2, true, "абв"),
+    ] {
+        let update = if redo {
+            peers[author].redo().unwrap()
+        } else {
+            peers[author].undo().unwrap()
+        };
+        let text = format!("x{}{suffix}", "абв".repeat(19));
+        deliver(&mut peers, author, &update, &text);
+        for peer in &mut peers {
+            Replica::open(5, &peer.snapshot()).assert_blocks(&[("x", &text)]);
+        }
+    }
 }

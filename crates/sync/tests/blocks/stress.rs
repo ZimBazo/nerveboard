@@ -13,7 +13,7 @@ fn base() -> Vec<u8> {
     doc.snapshot()
 }
 
-fn percentiles(mut samples: Vec<u128>) -> (u128, u128) {
+pub(super) fn percentiles(mut samples: Vec<u128>) -> (u128, u128) {
     samples.sort_unstable();
     (
         samples[samples.len() / 2],
@@ -70,6 +70,7 @@ fn measure(peer: &mut Replica, kind: &str, steps: usize) {
         }
     }
     editor.assert_cached_layout();
+    alternating_typing(&bytes, kind, steps);
     println!(
         "{kind} n={steps} blocks={} bytes={} us p50/p95 layout={:?} insert={:?} move={:?} split={:?} snapshot={:?} open={:?} typing_ns={:?}",
         expected.len(),
@@ -81,6 +82,46 @@ fn measure(peer: &mut Replica, kind: &str, steps: usize) {
         percentiles(encode),
         percentiles(open),
         percentiles(typing)
+    );
+}
+
+fn alternating_typing(bytes: &[u8], kind: &str, steps: usize) {
+    let mut editor = Replica::open(9, bytes);
+    let mut remote = Replica::open(10, bytes);
+    let mut reader = Replica::open(11, bytes);
+    let mut read = Vec::new();
+    let mut insert = Vec::new();
+    let mut cycle = Vec::new();
+    let id = "p0000000";
+    for i in 0..55 {
+        let incoming = remote.insert(id, 2 * i, "в");
+        let start = Instant::now();
+        reader.apply(&incoming);
+        black_box(reader.layout());
+        let t_read = start.elapsed().as_nanos();
+
+        let start = Instant::now();
+        editor.apply(&incoming);
+        let after_apply = Instant::now();
+        let outgoing = editor.insert(id, 2 * i + 1, "б");
+        let end = Instant::now();
+        if i >= 4 {
+            read.push(t_read);
+            insert.push((end - after_apply).as_nanos());
+            cycle.push((end - start).as_nanos());
+        }
+        reader.apply(&outgoing);
+        remote.apply(&outgoing);
+        editor.assert_cached_layout();
+        assert!(editor.layout() == reader.layout());
+        assert!(editor.layout() == remote.layout());
+    }
+    assert!(editor.layout().parts[id].text.starts_with(&"вб".repeat(55)));
+    println!(
+        "{kind} n={steps} ns p50/p95 apply_read={:?} insert_after_apply={:?} apply_insert={:?}",
+        percentiles(read),
+        percentiles(insert),
+        percentiles(cycle)
     );
 }
 
@@ -180,7 +221,7 @@ fn edit(
     let update = match choice {
         25..=43 => {
             counts.split += 1;
-            peer.split(&id, at, &format!("s{step}"))
+            peer.split_block(&id, at).1
         }
         44..=54 if n > 8 => {
             counts.join += 1;
@@ -254,7 +295,13 @@ fn check(peers: &mut [Replica], histories: &[History], round: usize) {
     for (i, peer) in peers.iter_mut().enumerate() {
         assert!(&state == peer.layout(), "peer {i}, round {round}");
         if round.is_multiple_of(10) {
-            let mut copy = Replica::open(100, &peer.snapshot());
+            let mut copy = Replica::try_open(100, &peer.snapshot()).unwrap();
+            let note = copy.verified.as_ref().unwrap();
+            let blocks = note.blocks().unwrap();
+            assert_eq!(blocks.len(), state.blocks.len());
+            for (block, parts) in blocks.iter().zip(&state.blocks) {
+                assert_eq!(*block, peer.content(&parts[0]), "peer {i}, round {round}");
+            }
             assert!(&state == copy.layout(), "snapshot {i}, round {round}");
         }
     }
@@ -263,7 +310,14 @@ fn check(peers: &mut [Replica], histories: &[History], round: usize) {
 fn simulate(seed: u64, clients: usize, rounds: usize) {
     println!("seed={seed} clients={clients} rounds={rounds}");
     let mut rng = Random(seed);
-    let bytes = base();
+    let mut initial = Replica::new_note(1);
+    initial.insert("p", 0, &"я".repeat(3001));
+    for _ in 1..32 {
+        let id = initial.next_id();
+        initial.create(&id);
+        initial.insert(&id, 0, &"я".repeat(32));
+    }
+    let bytes = initial.snapshot();
     let mut peers: Vec<_> = (0..clients)
         .map(|i| Replica::open(2 + i as u64, &bytes))
         .collect();
@@ -313,4 +367,202 @@ fn randomized_histories() {
     simulate(77, 3, 120);
     simulate(2026, 4, 100);
     simulate(431, 5, 100);
+}
+
+#[test]
+#[ignore = "release timing, run alone with --nocapture"]
+fn formatting_history() {
+    let mut author = Replica::new_note(1);
+    author.insert("p", 0, &"я".repeat(1024));
+    println!("plain bytes={}", author.snapshot().len());
+    author.set_bold("p", 0..1024, true).unwrap();
+    for step in 0..=10_000 {
+        if step > 0 {
+            author.set_bold("p", 256..768, step % 2 == 0).unwrap();
+        }
+        if !matches!(step, 0 | 100 | 1000 | 3000 | 10_000) {
+            continue;
+        }
+        let bytes = author.snapshot();
+        let mut reader = Replica::try_open(2, &bytes).unwrap();
+        assert_eq!(
+            reader.content("p").bold.as_slice(),
+            std::slice::from_ref(&(0..1024))
+        );
+        let mut read = Vec::new();
+        let mut clear = Vec::new();
+        let mut apply = Vec::new();
+        for i in 0..55 {
+            let mut writer = Replica::open(3, &bytes);
+            let mut receiver = Replica::open(4, &bytes);
+            writer.layout();
+            receiver.layout();
+            let start = Instant::now();
+            black_box(reader.content("p"));
+            let t_read = start.elapsed().as_nanos();
+            let start = Instant::now();
+            let update = writer.set_bold("p", 256..768, false).unwrap();
+            let t_clear = start.elapsed().as_nanos();
+            let start = Instant::now();
+            receiver.try_apply(&update).unwrap();
+            let t_apply = start.elapsed().as_nanos();
+            assert_eq!(receiver.content("p").bold, [0..256, 768..1024]);
+            if i >= 4 {
+                read.push(t_read);
+                clear.push(t_clear);
+                apply.push(t_apply);
+            }
+        }
+        println!(
+            "format n={step} bytes={} ns p50/p95 read={:?} clear={:?} checked_apply={:?}",
+            bytes.len(),
+            percentiles(read),
+            percentiles(clear),
+            percentiles(apply)
+        );
+    }
+}
+
+#[test]
+#[ignore = "release timing, run alone with --nocapture"]
+fn formatting_many_blocks() {
+    for (n, split) in [(100, false), (1000, false), (3000, false), (1000, true)] {
+        let mut author = Replica::new_note(1);
+        let mut ids = vec!["p".to_owned()];
+        if split {
+            author.insert("p", 0, &"я".repeat(128 * n));
+            for _ in 1..n {
+                let (right, _) = author.split_block(ids.last().unwrap(), 128);
+                ids.push(right);
+            }
+        } else {
+            for _ in 1..n {
+                let id = author.next_id();
+                author.create(&id);
+                ids.push(id);
+            }
+            for id in &ids {
+                author.insert(id, 0, &"я".repeat(128));
+            }
+        }
+        let target = ids.last().unwrap();
+        author.set_kind(target, super::Kind::Heading).unwrap();
+        author.set_bold(target, 32..96, true).unwrap();
+        for round in 0..=10 {
+            if round > 0 {
+                for id in &ids[..n - 1] {
+                    if round == 1 {
+                        author.set_kind(id, super::Kind::Checkbox(false)).unwrap();
+                    }
+                    author.set_bold(id, 32..96, round % 2 == 1).unwrap();
+                }
+            }
+            if !matches!(round, 0 | 1 | 10) {
+                continue;
+            }
+            let bytes = author.snapshot();
+            if round != 1 {
+                checked_typing(&bytes, target, n, split, round, false);
+                if round == 10 && n >= 1000 {
+                    checked_typing(&bytes, target, n, split, round, true);
+                }
+            }
+            if n == 1000 {
+                typing_with_formatting(&bytes, target, split, round);
+            }
+            let mut reader = Replica::try_open(2, &bytes).unwrap();
+            let expected = author.content(target);
+            let mut cold = Vec::new();
+            let mut warm = Vec::new();
+            for i in 0..55 {
+                let mut opened = Replica::open(3, &bytes);
+                let start = Instant::now();
+                let first = opened.content(target);
+                let t_first = start.elapsed().as_nanos();
+                let start = Instant::now();
+                let repeated = reader.content(target);
+                let t_read = start.elapsed().as_nanos();
+                assert_eq!(first, expected);
+                assert_eq!(repeated, expected);
+                if i >= 4 {
+                    cold.push(t_first);
+                    warm.push(t_read);
+                }
+            }
+            println!(
+                "many blocks={n} split={split} rounds={round} bytes={} ns p50/p95 first={:?} warm={:?}",
+                bytes.len(),
+                percentiles(cold),
+                percentiles(warm)
+            );
+        }
+    }
+}
+
+fn typing_with_formatting(bytes: &[u8], target: &str, split: bool, round: usize) {
+    let mut a = Replica::open(5, bytes);
+    let mut b = Replica::open(6, bytes);
+    assert_eq!(a.content(target), b.content(target));
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for i in 0..55 {
+        let start = Instant::now();
+        let update = a.insert(target, 32 + i, "б");
+        let written = a.content(target);
+        let t_local = start.elapsed().as_nanos();
+        let start = Instant::now();
+        b.apply(&update);
+        let received = b.content(target);
+        let t_remote = start.elapsed().as_nanos();
+        assert_eq!(written, received);
+        assert_eq!(written.bold.as_slice(), std::slice::from_ref(&(32..97 + i)));
+        if i >= 4 {
+            local.push(t_local);
+            remote.push(t_remote);
+        }
+    }
+    assert_eq!(
+        a.content(target),
+        Replica::open(7, &b.snapshot()).content(target)
+    );
+    println!(
+        "typing split={split} rounds={round} ns p50/p95 local={:?} remote={:?}",
+        percentiles(local),
+        percentiles(remote)
+    );
+}
+
+fn checked_typing(
+    bytes: &[u8],
+    target: &str,
+    n: usize,
+    split: bool,
+    round: usize,
+    alternating: bool,
+) {
+    let mut writer = Replica::open(5, bytes);
+    let mut receiver = Replica::try_open(6, bytes).unwrap();
+    assert_eq!(writer.content(target), receiver.content(target));
+    let mut samples = Vec::new();
+    for i in 0..55 {
+        if alternating {
+            writer.apply(&receiver.insert(target, 0, "!"));
+        }
+        let update = writer.insert(target, 32 + i, "б");
+        let start = Instant::now();
+        receiver.try_apply(&update).unwrap();
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(writer.content(target), receiver.content(target));
+        if i >= 4 {
+            samples.push(elapsed);
+        }
+    }
+    let mut copy = Replica::try_open(7, &receiver.snapshot()).unwrap();
+    assert!(copy.layout() == writer.layout());
+    assert_eq!(copy.content(target), writer.content(target));
+    println!(
+        "checked n={n} split={split} rounds={round} alternating={alternating} bytes={} ns p50/p95={:?}",
+        bytes.len(),
+        percentiles(samples)
+    );
 }

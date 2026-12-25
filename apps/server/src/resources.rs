@@ -237,8 +237,20 @@ async fn snapshot(
             revision,
             archived,
         },
-        update,
+        update: snapshot_update(update)?,
     }))
+}
+
+// Empty storage is a new v1 note, not an empty update packet. Share this
+// boundary with WebSocket open without changing the stored revision or schema.
+pub(super) fn snapshot_update(update: Vec<u8>) -> Result<Vec<u8>, AppError> {
+    if update.is_empty() {
+        nerveboard_sync::blocks::Note::new()
+            .and_then(|note| note.snapshot())
+            .map_err(|_| AppError::internal())
+    } else {
+        Ok(update)
+    }
 }
 
 async fn rename_page(

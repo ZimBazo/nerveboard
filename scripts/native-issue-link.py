@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""Open the same issue from a note and the board as its author and a viewer in hidden macOS Kit windows.
+"""Note/board task identity, reader and revocation scenario (code port only).
 
-With Compose PostgreSQL running and psql on PATH, run from the repository root
-    cargo build --locked -p nerveboard-server -p nerveboard-desktop --features nerveboard-desktop/native-tests
-    python3 scripts/native-issue-link.py
-
-Screenshots go to target/screens/issue-link/<run>/.
+Runtime needs separate authorization, an owned synthetic DB and packaged isolated
+test identity. Pins/profiles/screens stay in a fresh target/native-runs/<UUID>/.
 """
 
 import sys
 import uuid
 from importlib import import_module
-from pathlib import Path
 
 sys.dont_write_bytecode = True
+from native_task_observation import note, task_selector
 duo = import_module("native-duo")
 smoke = duo.smoke
 
@@ -31,13 +28,11 @@ def seed(address, email, password):
     return api, f"{base}/issues", f"pages/{page['id']}"
 
 
-def follow_link(ui, token, phase):
-    # Kit exposes the raw UUID reference on the textarea, but no separate token
-    # element. The link is the only text, at the start of the first line.
-    bounds = ui.element(smoke.NOTE_INPUT, token)["bounds"]
+def follow_link(ui, task, phase):
+    state = smoke.read_note_state(ui.element(smoke.NOTE_STATE))
+    selector = task_selector(state, task)
     ui.capture(f"{phase}-note")
-    print(f"{phase} {ui.name} follows {token}")
-    ui.command(f"click {bounds['x'] + 40} {bounds['y'] + 14}")
+    ui.click_selector(selector)
 
 
 def click_card(ui):
@@ -48,23 +43,30 @@ def click_card(ui):
 def exercise(owner, viewer, api, issues_path, page_path):
     # Use the same list order as the picker, with a decoy on either side.
     first, target, last = api(issues_path)
-    token = f"[[issue:{target['id']}]]"
+    markers = [("p", 0, target["id"])]
     owner.login()
-    owner.ready("id:undo")
-    owner.ready(smoke.NOTE_INPUT, "")
+    note(owner, [""], ids=["p"])
+    owner.at_start()
     owner.click("link-issue")
     owner.click("link-choice-1")
-    owner.ready(smoke.NOTE_INPUT, token)
-
-    # Reading the link in a second profile also waits for the WebSocket write.
-    viewer.login()
-    viewer.ready(smoke.NOTE_INPUT, token)
+    note(owner, ["\ufffc"], ids=["p"], tasks=markers)
     saved_note = api(page_path)
     if not saved_note["update"] or saved_note["page"]["revision"] < 1:
         raise RuntimeError("The server did not persist the issue link")
 
+    # Reading the link in a second profile also waits for the WebSocket write.
+    viewer.login()
+    note(viewer, ["\ufffc"], ids=["p"], tasks=markers, writable=False)
+    viewer.click_selector(smoke.NOTE_INPUT)
+    viewer.command('type "!"')
+    viewer.command("key enter cmd-z")
+    note(viewer, ["\ufffc"], ids=["p"], tasks=markers, writable=False)
+    note(owner, ["\ufffc"], ids=["p"], tasks=markers)
+    if api(page_path) != saved_note:
+        raise RuntimeError("Reader input changed the linked note")
+
     def open_editor(issue, phase):
-        follow_link(owner, token, phase)
+        follow_link(owner, target["id"], phase)
         owner.ready("id:task-title within=task-editor", issue["title"])
         owner.ready("id:task-save label:Сохранить within=task-editor")
         owner.capture(f"{phase}-card")
@@ -73,7 +75,7 @@ def exercise(owner, viewer, api, issues_path, page_path):
     owner.click("task-dismiss")
     owner.ready("id:tasks-refresh")  # Enabled only after the editor closes.
     owner.click("nav-notes")
-    owner.ready(smoke.NOTE_INPUT, token)
+    note(owner, ["\ufffc"], ids=["p"], tasks=markers)
 
     # The existing Tasks view still has the original title. Do not refresh it.
     new_title = "Проверить новый макет"
@@ -94,12 +96,13 @@ def exercise(owner, viewer, api, issues_path, page_path):
     if api(issues_path) != [first, updated, last]:
         raise RuntimeError(f"Expected only {target['key']} ({target['id']}) to change after saving")
 
-    follow_link(viewer, token, "03-readonly")
+    follow_link(viewer, target["id"], "03-readonly")
     viewer.ready("role:button id:task-dismiss label:Закрыть within=task-editor")
     viewer.capture("03-readonly-card")
     if (viewer.command("find role:button within=task-editor")["count"] != 1
             or viewer.command("find id:task-title")["count"]):
         raise RuntimeError("Viewer should only be able to close the linked card")
+    viewer.ready(f'id:task-view-title label:"{updated["title"]}" within=task-editor')
     viewer.click("task-dismiss")
     viewer.ready("id:tasks-refresh")
     if api(issues_path) != [first, updated, last] or api(page_path) != saved_note:
@@ -108,6 +111,8 @@ def exercise(owner, viewer, api, issues_path, page_path):
     base = issues_path.removesuffix("/issues")
     card = api(f"{base}/board", id=str(uuid.uuid4()), color=0x5145CD, width=2.5,
                kind={"type": "issue", "at": {"x": 180, "y": 140}, "issue_id": target["id"]})
+    if card["kind"]["issue_id"] != target["id"]:
+        raise RuntimeError("Board and note must reference the same canonical UUID")
 
     def board(ui):
         ui.click("nav-board")
@@ -165,17 +170,32 @@ def exercise(owner, viewer, api, issues_path, page_path):
     viewer.capture("07-board-revoked")
     if api(page_path) != saved_note:
         raise RuntimeError("Board navigation changed the note")
+    if api(issues_path) != [first, changed, last]:
+        raise RuntimeError("Reader/role/revocation navigation wrote an issue")
+    return changed, saved_note
 
 
 def main():
-    screens = Path("target/screens/issue-link") / uuid.uuid4().hex[:8]
     with duo.pinned_client() as binary, smoke.isolated_server() as address:
+        screens = binary.parent.parent / "screens"
         print(f"Server {address}, screenshots in {screens}")
         email, password = "viewer@example.test", uuid.uuid4().hex
         api, issues_path, page_path = seed(address, email, password)
         with duo.window(binary, address, screens, "owner", smoke.EMAIL, smoke.PASSWORD) as owner, \
              duo.window(binary, address, screens, "viewer", email, password) as viewer:
-            exercise(owner, viewer, api, issues_path, page_path)
+            changed, saved = exercise(owner, viewer, api, issues_path, page_path)
+            profile = owner.profile
+        with duo.window(binary, address, screens, "owner", smoke.EMAIL, smoke.PASSWORD,
+                        profile=profile) as owner:
+            owner.login()
+            state = note(owner, ["\ufffc"], ids=["p"], tasks=[("p", 0, changed["id"])])
+            if state["can_undo"] or state["can_redo"]:
+                raise RuntimeError("Restarted note must have empty history")
+            follow_link(owner, changed["id"], "08-restart")
+            owner.ready("id:task-title within=task-editor", changed["title"])
+            owner.click("task-dismiss")
+        if api(page_path) != saved:
+            raise RuntimeError("Restart changed the linked note")
     print(f"Native issue link passed, screenshots in {screens}")
 
 

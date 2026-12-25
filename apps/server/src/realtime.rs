@@ -145,7 +145,7 @@ impl Subscription {
                 revision,
                 archived,
             },
-            update,
+            update: crate::resources::snapshot_update(update)?,
         })
     }
 

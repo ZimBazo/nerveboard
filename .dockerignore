@@ -18,6 +18,7 @@
 !apps/server/migrations/*.sql
 !crates/core/src/**/*.rs
 !crates/sync/src/**/*.rs
+!vendor/y-octo/**
 !crates/whiteboard/src/**/*.rs
 **/target
 **/.*

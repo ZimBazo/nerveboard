@@ -39,14 +39,7 @@ async fn with_server(test: impl AsyncFnOnce(&mut Server) -> Result<()>) -> Resul
     // Only the generated identifier enters SQL. Every connection (including after
     // a restart) uses this schema alone, with no fallback to public.
     let schema = format!("nerveboard_e2e_{}", Uuid::now_v7().simple());
-    let options = url
-        .parse::<PgConnectOptions>()?
-        .options([("search_path", &schema)]);
-    ensure!(
-        (url.starts_with("postgres://") || url.starts_with("postgresql://"))
-            && options.get_database().is_some_and(|name| !name.is_empty()),
-        "TEST_DATABASE_URL must name a PostgreSQL test database"
-    );
+    let options = test_database_options(&url)?.options([("search_path", &schema)]);
     let db = PgPool::connect_with(options.clone()).await?;
     let mut server = Server {
         tasks: JoinSet::new(),
@@ -75,6 +68,68 @@ async fn with_server(test: impl AsyncFnOnce(&mut Server) -> Result<()>) -> Resul
     match result {
         Ok(result) => result.context("network scenario exceeded 60 seconds")?,
         Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn test_database_options(url: &str) -> Result<PgConnectOptions> {
+    ensure!(
+        (url.starts_with("postgres://") || url.starts_with("postgresql://"))
+            && !url.contains(['?', '#'])
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "TEST_DATABASE_URL must be a PostgreSQL URL without query or fragment"
+    );
+    // PgConnectOptions otherwise fills a missing host from PGHOST or localhost.
+    let authority = url.split('/').nth(2).unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    ensure!(
+        !host.is_empty() && !host.starts_with(':'),
+        "TEST_DATABASE_URL must explicitly name a loopback host"
+    );
+    let options = url.parse::<PgConnectOptions>()?;
+    ensure!(
+        matches!(
+            options.get_host(),
+            "127.0.0.1" | "localhost" | "::1" | "[::1]"
+        ) && options.get_port() != 0
+            && options.get_database().is_some_and(|name| name.len() > 5
+                && name.ends_with("_test")
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
+        "TEST_DATABASE_URL must name a loopback database ending in _test"
+    );
+    Ok(options)
+}
+
+#[test]
+fn test_database_url_accepts_local_test_databases() {
+    for host in ["127.0.0.1", "localhost", "[::1]"] {
+        for scheme in ["postgres", "postgresql"] {
+            let url = format!("{scheme}://test:test@{host}:55433/nerveboard_test");
+            assert!(test_database_options(&url).is_ok(), "{url}");
+        }
+    }
+}
+
+#[test]
+fn test_database_url_rejects_unsafe_targets_before_connecting() {
+    for url in [
+        // Explicit synthetic credentials avoid consulting pgpass during parsing.
+        "postgres://test:test@localhost/production",
+        "postgres://test:test@db.example.org/nerveboard_test",
+        "postgres://test:test@127.0.0.1.example.org/nerveboard_test",
+        "postgres://test:test@0.0.0.0/nerveboard_test",
+        "postgres:///nerveboard_test",
+        "postgres://test@/nerveboard_test",
+        "postgres://:55433/nerveboard_test",
+        "postgres://test:test@localhost:0/nerveboard_test",
+        "postgres://localhost/nerveboard_test?host=db.example.org",
+        "postgres://localhost/nerveboard_test?dbname=production",
+        "postgres://localhost/nerveboard_test?options=-csearch_path=public",
+        "postgres://localhost/nerveboard_test#fragment",
+        "\npostgres://localhost/nerveboard_test",
+        "host=localhost dbname=nerveboard_test",
+        "",
+    ] {
+        assert!(test_database_options(url).is_err(), "{url}");
     }
 }
 

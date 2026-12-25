@@ -1,0 +1,72 @@
+--- a/octo/src/doc/redo.rs
++++ b/octo/src/doc/redo.rs
+@@ -12,5 +12,5 @@
+
+ /// `old id range -> new start`, ranges of equal length.
+-#[derive(Debug, Default)]
++#[derive(Clone, Debug, Default)]
+ pub(crate) struct RedoMap {
+     /// Per client, disjoint ranges keyed by their first old clock.
+--- a/octo/src/doc/undo/mod.rs
++++ b/octo/src/doc/undo/mod.rs
+@@ -137,5 +137,5 @@
+ }
+
+-#[derive(Debug)]
++#[derive(Clone, Debug)]
+ pub(crate) struct StackItem {
+     id: u64,
+@@ -580,4 +580,15 @@
+     pub(crate) fn can_undo_redo(&self) -> (bool, bool) {
+         (!self.undo.is_empty(), !self.redo.is_empty())
++    }
++
++    #[cfg(feature = "session")]
++    pub(crate) fn copy_global_history(&mut self, source: &Self) -> JwstCodecResult<()> {
++        if source.scope != [Scope::Doc] {
++            return Err(JwstCodecError::InvalidParent);
++        }
++        self.undo.clone_from(&source.undo);
++        self.redo.clone_from(&source.redo);
++        self.next_item = source.next_item;
++        Ok(())
+     }
+
+--- a/octo/src/doc/session/mod.rs
++++ b/octo/src/doc/session/mod.rs
+@@ -1131,4 +1131,35 @@
+     }
+
++    /// Disposable trial for a single global stack. No observers or open transactions.
++    pub fn history_trial(&self) -> JwstCodecResult<Self> {
++        if self.active_tx.is_some() {
++            return Err(JwstCodecError::OpenTransactionFrame);
++        }
++        if self.manager_to_stack.len() != 1 {
++            return Err(JwstCodecError::InvalidParent);
++        }
++        // Loading with GC enabled would discard text retained for a later undo.
++        let mut trial = Self::new(DocOptions::from_identity(0, String::new()).auto_gc(false), 0);
++        trial.apply_update_v1(&self.encode_update_v1()?)?;
++        trial.set_client(self.client());
++        {
++            let source = read_store(&self.doc_ref().store)?;
++            let mut target = write_store(&trial.doc_ref().store)?;
++            let history = source.history_hook.as_deref()
++                .and_then(|h| h.as_any().downcast_ref::<SessionHistoryHub>())
++                .and_then(|hub| hub.stack(UndoStackId(0)))
++                .ok_or(JwstCodecError::InvalidParent)?;
++            target.history_hook.as_deref_mut()
++                .and_then(|h| h.as_any_mut().downcast_mut::<SessionHistoryHub>())
++                .and_then(|hub| hub.stack_mut(UndoStackId(0)))
++                .ok_or(JwstCodecError::InvalidParent)?
++                .copy_global_history(history)?;
++            target.gc = source.gc;
++            target.redone = source.redone.clone();
++            target.set_retained(source.retained.clone());
++        }
++        Ok(trial)
++    }
++
+     pub fn undo_stack(&mut self, id: UndoStackId) -> JwstCodecResult<Option<SessionCommit<M>>> {
+         self.pop_stack_impl(id, UndoStack::Undo)

@@ -11,18 +11,22 @@ use nerveboard_core::{LoginRequest, RegisterRequest};
 use crate::{Desktop, ui::*};
 
 pub fn initial_server() -> String {
+    if crate::identity::ISOLATED {
+        // No saved/default server fallback in the test app, including on restart.
+        return std::env::var("NERVEBOARD_SERVER_URL").unwrap_or_default();
+    }
     std::env::var("NERVEBOARD_SERVER_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            std::fs::read_to_string(nerveboard_outbox::data_dir().ok()?.join("server-url")).ok()
+            std::fs::read_to_string(crate::identity::data_dir().ok()?.join("server-url")).ok()
         })
         .unwrap_or_else(|| "http://127.0.0.1:8787".into())
 }
 
 fn save_server(server: &str) -> anyhow::Result<()> {
     use std::io::Write;
-    let dir = nerveboard_outbox::data_dir()?;
+    let dir = crate::identity::data_dir()?;
     std::fs::create_dir_all(&dir)?;
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
     file.write_all(server.as_bytes())?;
@@ -110,6 +114,7 @@ impl Desktop {
             window,
             cx,
             async move {
+                crate::identity::server(&server)?;
                 let client = Client::new(&server).map_err(|_| {
                     anyhow::anyhow!("Укажите адрес сервера с http:// или https:// без логина, пароля, параметров и фрагмента.")
                 })?;

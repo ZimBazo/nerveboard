@@ -3,41 +3,47 @@
 //! the new read. The thread exits when the last editor and request are gone.
 
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
 };
 
-use anyhow::{Context, Result};
-use nerveboard_core::{ClientMessage, MAX_SNAPSHOT_BYTES, MAX_UPDATE_BYTES};
-use nerveboard_outbox::{Outbox, Scope, StoredChange};
-use nerveboard_sync::{Note, merge_snapshot};
+use anyhow::{Context, Result, ensure};
+use nerveboard_core::ClientMessage;
+use nerveboard_outbox::{LocalState, Outbox, RejectionDecision, Scope};
 use tokio::sync::{mpsc::UnboundedSender, oneshot, watch};
 use uuid::Uuid;
 
-use crate::Draft;
+use crate::{BlockAccess, Draft};
 
-type Job = Box<dyn FnOnce(&mut Option<Outbox>) + Send>;
+type Job = Box<dyn FnOnce() + Send>;
 static WRITER: Mutex<Weak<mpsc::Sender<Job>>> = Mutex::new(Weak::new());
 
+/// V1 disk primitives used by LiveNote::open_blocks_persistent.
+/// Explicit profile path, no access to credentials. Each queued snapshot must
+/// include all accepted commands through that packet. Restore before use.
 #[derive(Clone)]
-pub(super) struct Storage {
+pub struct BlockStorage {
     writer: Arc<mpsc::Sender<Job>>,
     scope: Arc<Scope>,
     outgoing: UnboundedSender<ClientMessage>,
     failure: watch::Sender<Option<String>>,
+    database: Arc<Mutex<Option<Outbox>>>,
+    path: Arc<PathBuf>,
+    // Outer None means restore has not completed. Only the FIFO writer mutates it.
+    version: Arc<Mutex<Option<Option<Uuid>>>>,
 }
 
-impl Storage {
-    pub fn new(scope: Scope, outgoing: UnboundedSender<ClientMessage>) -> Self {
+impl BlockStorage {
+    pub fn new(path: PathBuf, scope: Scope, outgoing: UnboundedSender<ClientMessage>) -> Self {
         let mut current = WRITER.lock().unwrap();
         let writer = current.upgrade().unwrap_or_else(|| {
             let (tx, rx) = mpsc::channel::<Job>();
             let writer = Arc::new(tx);
             *current = Arc::downgrade(&writer);
             thread::spawn(move || {
-                let mut db = None;
                 for job in rx {
-                    job(&mut db);
+                    job();
                 }
             });
             writer
@@ -47,19 +53,23 @@ impl Storage {
             scope: Arc::new(scope),
             outgoing,
             failure: watch::Sender::new(None),
+            database: Arc::new(Mutex::new(None)),
+            path: Arc::new(path),
+            version: Arc::new(Mutex::new(None)),
         }
     }
 
     fn submit(&self, op: impl FnOnce(&Outbox, &Scope) -> Result<()> + Send + 'static) {
         let storage = self.clone();
-        let job = move |db: &mut Option<Outbox>| {
+        let job = move || {
             if storage.failure.borrow().is_some() {
                 return; // Later deltas can depend on the failed one.
             }
             let result = (|| {
-                let queue = match db {
+                let mut db = storage.database.lock().unwrap();
+                let queue = match &mut *db {
                     Some(queue) => queue,
-                    None => db.insert(Outbox::at_default_path()?),
+                    None => db.insert(Outbox::open(&storage.path)?),
                 };
                 op(queue, &storage.scope)
             })();
@@ -76,113 +86,138 @@ impl Storage {
         }
     }
 
+    pub(super) fn error(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
     pub async fn failed(&self) -> String {
         let mut failure = self.failure.subscribe();
         let error = failure.wait_for(Option::is_some).await.unwrap();
         error.clone().unwrap()
     }
 
-    pub async fn restore(&self) -> Result<(Vec<StoredChange>, Option<Draft>)> {
+    /// Also acts as a FIFO barrier: all earlier enqueues finish before this read,
+    /// even if their editor/storage handle has already been dropped.
+    pub async fn restore(&self) -> Result<LocalState> {
         let (tx, rx) = oneshot::channel();
+        let version = self.version.clone();
         self.submit(move |db, scope| {
-            let pending = db.restore(scope)?;
-            let draft = db.latest_draft(scope)?.map(Draft::File);
-            let _ = tx.send((pending, draft));
+            let state = db.restore_local(scope)?;
+            *version.lock().unwrap() = Some(state.snapshot.as_ref().map(|s| s.version));
+            let _ = tx.send(state);
             Ok(())
         });
-        rx.await.context("Opening local outbox")
+        rx.await.context("Opening local block outbox")
+    }
+
+    /// Send to the transport channel ONLY after the atomic disk commit succeeds.
+    /// On failure later dependent jobs stop too; observe failed() for the reason.
+    pub fn enqueue(&self, push: ClientMessage, snapshot: Vec<u8>) {
+        let version = self.version.clone();
+        let outgoing = self.outgoing.clone();
+        self.submit(move |db, scope| {
+            let mut version = version.lock().unwrap();
+            let expected = (*version).context("Restore local block state before enqueue")?;
+            let ClientMessage::Push {
+                change_id,
+                ref update,
+            } = push;
+            let next = db
+                .enqueue_with_snapshot(scope, change_id, update, &snapshot, expected)
+                .context("Saving block change and local snapshot")?;
+            *version = Some(Some(next));
+            let _ = outgoing.send(push);
+            Ok(())
+        });
     }
 
     pub fn reject(&self, id: Uuid) {
         self.submit(move |db, scope| db.reject(scope, id));
     }
 
-    pub async fn archive(&self, ids: Vec<Uuid>, text: Arc<str>) -> Result<Draft> {
+    /// Commit refusal before exposing a pause. Restore after the owner's signal
+    /// is a separate FIFO barrier capturing input accepted before that pause.
+    pub(super) async fn flush(&self) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.submit(move |db, scope| {
-            let path = db.archive(scope, &ids, &text)?;
-            let _ = tx.send(Draft::File(path));
+        self.submit(move |_, _| {
+            let _ = tx.send(());
             Ok(())
         });
-        rx.await.context("Saving local draft")
+        rx.await.context("Committing local block refusal")
     }
 
-    pub fn enqueue(&self, push: ClientMessage) {
-        let outgoing = self.outgoing.clone();
-        self.submit(move |db, scope| {
-            let ClientMessage::Push {
-                change_id,
-                ref update,
-            } = push;
-            db.enqueue(scope, change_id, update)
-                .context("Saving change")?;
-            // The editor may have closed while SQLite was committing.
-            let _ = outgoing.send(push);
-            Ok(())
-        });
-    }
-
-    pub async fn ack(&self, change_id: Uuid) -> Result<()> {
+    pub async fn ack(&self, id: Uuid) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.submit(move |db, scope| {
-            db.ack(scope, change_id)
-                .context("Removing confirmed change")?;
+            db.ack(scope, id).context("Removing confirmed change")?;
             let _ = tx.send(());
             Ok(())
         });
         rx.await.context("Local outbox stopped")
     }
-}
 
-pub(super) struct Recovery {
-    pub merged: Vec<u8>,
-    pub pending: Vec<ClientMessage>,
-    pub draft: Option<(Vec<Uuid>, String)>,
-}
-
-/// Test each change against the server plus only the changes eligible for replay.
-/// After a rejection a second replica keeps the rejected text and its descendants.
-pub(super) fn recover(mut merged: Vec<u8>, changes: Vec<StoredChange>) -> Result<Recovery> {
-    let mut pending = Vec::new();
-    let mut rejected = Vec::new();
-    let mut draft = None;
-    for StoredChange {
-        id,
-        update,
-        rejected: refused,
-    } in changes
-    {
-        let next = if !refused && update.len() <= MAX_UPDATE_BYTES {
-            merge_snapshot(&merged, &update)
-                .ok()
-                .filter(|bytes| bytes.len() <= MAX_SNAPSHOT_BYTES)
-        } else {
-            None
-        };
-        if next.is_none() {
-            rejected.push(id);
-            draft.get_or_insert_with(|| merged.clone());
-        }
-        if let Some(copy) = &mut draft
-            && let Ok(updated) = merge_snapshot(copy, &update)
-        {
-            *copy = updated;
-        }
-        if let Some(next) = next {
-            merged = next;
-            pending.push(ClientMessage::Push {
-                change_id: id,
-                update,
-            });
-        }
+    pub async fn save_draft(&self, version: Uuid, text: String) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.submit(move |db, scope| {
+            db.save_draft(scope, version, &text)?;
+            let _ = tx.send(());
+            Ok(())
+        });
+        rx.await.context("Saving local block draft")
     }
-    let draft = match draft {
-        Some(bytes) => Some((rejected, Note::from_snapshot(&bytes)?.text())),
-        None => None,
-    };
-    Ok(Recovery {
-        merged,
-        pending,
-        draft,
-    })
+
+    /// FIFO barrier after owner pause or the last prefix ACK. Unlike restore,
+    /// never adopt another writer's version for this session's readable export.
+    pub(super) async fn review_rejection(
+        &self,
+        head: Uuid,
+        paused: Option<Draft>,
+    ) -> Result<LocalState> {
+        let (tx, rx) = oneshot::channel();
+        let version = self.version.clone();
+        self.submit(move |db, scope| {
+            let mut local = db.restore_local(scope)?;
+            let snapshot = local.snapshot.as_mut().context("Missing local snapshot")?;
+            ensure!(
+                *version.lock().unwrap() == Some(Some(snapshot.version))
+                    && local
+                        .changes
+                        .first()
+                        .is_some_and(|c| c.id == head && c.rejected),
+                "Paused queue changed; reopen the note"
+            );
+            if let Some(text) = paused
+                && snapshot.draft.is_none()
+            {
+                db.save_draft(scope, snapshot.version, &text)?;
+                snapshot.draft = Some(text.to_string());
+            }
+            let _ = tx.send(local);
+            Ok(())
+        });
+        rx.await.context("Reviewing paused block queue")
+    }
+
+    /// Submit synchronously on the owner's thread; only the receipt can travel
+    /// to a background task. Never read a replacement for the reviewed state.
+    pub(super) fn resolve_rejection(
+        &self,
+        expected: Arc<LocalState>,
+        decision: RejectionDecision,
+        access: watch::Receiver<BlockAccess>,
+    ) -> impl Future<Output = Result<()>> + use<> {
+        let (tx, rx) = oneshot::channel();
+        self.submit(move |db, scope| {
+            let result = if matches!(access.has_changed(), Ok(false)) {
+                db.resolve_rejection(scope, &expected, decision)
+            } else {
+                Err(anyhow::anyhow!(
+                    "Note closed or permissions changed before resolving refusal"
+                ))
+            };
+            let _ = tx.send(result);
+            Ok(())
+        });
+        async move { rx.await.context("Resolving local block refusal")? }
+    }
 }

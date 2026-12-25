@@ -5,9 +5,16 @@ cd "$(dirname "$0")/.."
 rev=$(git rev-parse --short HEAD)
 root="$PWD"
 export CARGO_TARGET_DIR="$root/target"
+# Use the same environment priority and pre-connection guard as every native scenario.
+TEST_DATABASE_URL=$(python3 -B - <<'PY'
+import sys
+from importlib import import_module
+
+sys.path.insert(0, "scripts")
+print(import_module("native-smoke").test_database_url())
+PY
+)
 export TEST_DATABASE_URL
-TEST_DATABASE_URL=$(sed -n 's/^TEST_DATABASE_URL=//p' .env.example)
-[[ "$TEST_DATABASE_URL" =~ ^postgres://[^/]+@127\.0\.0\.1:[0-9]+/nerveboard_test$ ]] || exit 2
 mkdir -p target/acceptance
 out=$(mktemp -d "$root/target/acceptance/$rev.XXXXXX")
 echo "$out"
@@ -45,7 +52,16 @@ package() (
     lipo -verify_arch arm64 "$out/verify/Nervboard.app/Contents/MacOS/nerveboard-desktop"
 )
 check package package || :
-check database psql -XqAt -d "$TEST_DATABASE_URL" -c 'SELECT current_database(), version()' || :
+check database python3 -B - <<'PY' || :
+import os
+import subprocess
+
+subprocess.run(
+    ["psql", "-XqAt", "-d", os.environ["TEST_DATABASE_URL"], "-c", "SELECT current_database(), version()"],
+    env={key: value for key, value in os.environ.items() if not key.startswith("PG")},
+    check=True,
+)
+PY
 check workspace bash scripts/check.sh || :
 check desktop cargo test --locked -p nerveboard-desktop --features native-tests || :
 if check build cargo build --locked -p nerveboard-server -p nerveboard-desktop --features nerveboard-desktop/native-tests; then

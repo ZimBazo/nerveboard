@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Create a task from a note selection and drop the first response after commit.
 
-Use the native-tests build and local PostgreSQL described in native-smoke.py.
-Run from the repository root.
+Code port only. Runtime requires separate authorization, an owned synthetic DB
+and packaged isolated test identity. Artifacts stay in target/native-runs/<UUID>/.
 """
 
 import http.client
@@ -15,20 +15,29 @@ import uuid
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
-from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
+from native_task_observation import canonical_uuid, note
 duo = import_module("native-duo")
 smoke = duo.smoke
+links = import_module("native-issue-link")
 TITLE = "Срок"
 NOTE = f"{TITLE} и документы"
 
 
 @contextmanager
-def dropping_proxy(upstream, offline=None):
+def dropping_proxy(upstream, offline=None, *, relay=None):
+    # Validate before creating a socket or forwarding any request.
+    smoke.identity.local_url(f"http://{upstream}")
+    endpoint = urlsplit(f"http://{upstream}")
+    if endpoint.path:
+        raise RuntimeError("Proxy upstream must be an explicit loopback authority, without a path")
     attempts = []
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 12 if relay is not None else None
+
         def log_message(self, *_):
             pass
 
@@ -44,8 +53,8 @@ def dropping_proxy(upstream, offline=None):
             drop = False
             if self.command == "PUT" and "/issue-requests/" in self.path:
                 issue = json.loads(data)["id"] if response.status in (200, 201) else None
-                attempts.append((self.path, response.status, issue))
-                drop = len(attempts) == 1 and response.status == 201
+                drop = not any(attempt[0] == self.path for attempt in attempts) and response.status == 201
+                attempts.append((self.path, response.status, issue, body))
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
             self.send_header("Content-Length", str(len(data)))
@@ -55,14 +64,22 @@ def dropping_proxy(upstream, offline=None):
 
         do_GET = do_POST = do_PUT = do_PATCH = forward
 
+        @contextmanager
+        def upstream_socket(self):
+            with socket.create_connection((endpoint.hostname, endpoint.port), timeout=5) as peer:
+                headers = "".join(f"{name}: {value}\r\n" for name, value in self.headers.items())
+                peer.sendall(f"GET {self.path} HTTP/1.1\r\n{headers}\r\n".encode())
+                yield peer
+
         def websocket(self):
             if offline is not None and offline.is_set():
                 self.send_error(503)
                 return
-            host, port = upstream.split(":")
-            with socket.create_connection((host, int(port)), timeout=5) as peer:
-                headers = "".join(f"{name}: {value}\r\n" for name, value in self.headers.items())
-                peer.sendall(f"GET {self.path} HTTP/1.1\r\n{headers}\r\n".encode())
+            if relay is not None:
+                # Count the subscription before connect/upgrade: a failed first
+                # attempt must not be silently replaced by a reconnect.
+                return relay(self, self.upstream_socket())
+            with self.upstream_socket() as peer:
                 sockets = (self.connection, peer)
                 while offline is None or not offline.is_set():
                     readable = select.select(sockets, [], [], 0.1)[0]
@@ -73,6 +90,9 @@ def dropping_proxy(upstream, offline=None):
                         (peer if source is self.connection else self.connection).sendall(data)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        if relay is not None:
+            # Join the bounded handlers on close, including any unexpected reconnect.
+            server.daemon_threads = False
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -82,21 +102,36 @@ def dropping_proxy(upstream, offline=None):
             thread.join()
 
 
+def assert_retry(attempts, space_id, issue):
+    canonical_uuid(issue["id"])
+    prefix = f"/api/v1/spaces/{space_id}/issue-requests/"
+    if len(attempts) != 2 or not attempts[0][0].startswith(prefix):
+        raise RuntimeError("Expected exactly two attempts for the same task request")
+    path, _, _, body = attempts[0]
+    canonical_uuid(path.removeprefix(prefix))
+    if attempts != [(path, 201, issue["id"], body), (path, 200, issue["id"], body)]:
+        raise RuntimeError("Retry changed the request ID, body or canonical task UUID")
+    fields = json.loads(body)
+    if (fields.get("title") != issue["title"] or fields.get("status") != "todo"
+            or any(fields.get(key) is not None for key in ("start_date", "due_date", "assignee_id"))):
+        raise RuntimeError("Task request did not preserve the selected title/default fields")
+
+
 def exercise(owner, viewer, api, space_id, attempts):
     owner.login()
-    owner.ready("id:undo")
-    owner.ready(smoke.NOTE_INPUT, "")
+    note(owner, [""], ids=["p"])
     owner.append(NOTE)
-    owner.ready(smoke.NOTE_INPUT, NOTE)
+    note(owner, [NOTE], ids=["p"])
     viewer.login()
-    viewer.ready(smoke.NOTE_INPUT, NOTE)
+    note(viewer, [NOTE], ids=["p"], writable=False)
     if viewer.command("find id:create-note-issue")["count"]:
         raise RuntimeError("A reader should not see the task creation action")
 
-    owner.command("key cmd-left " + " ".join(["shift-right"] * len(TITLE)))
+    owner.at_start()
+    owner.command("key " + " ".join(["shift-right"] * len(TITLE)))
     owner.click("create-note-issue")
     owner.ready("id:create-note-issue label:\"Повторить создание\"")
-    owner.ready(smoke.NOTE_INPUT, NOTE)
+    note(owner, [NOTE], ids=["p"])
     issues_path = f"spaces/{space_id}/issues"
     [issue] = api(issues_path)
     if issue["title"] != TITLE or issue["status"] != "todo":
@@ -104,28 +139,96 @@ def exercise(owner, viewer, api, space_id, attempts):
     owner.capture("01-response-lost")
 
     owner.click("create-note-issue")
-    expected = f"{TITLE} [[issue:{issue['id']}]]{NOTE[len(TITLE):]}"
-    owner.ready(smoke.NOTE_INPUT, expected)
-    viewer.ready(smoke.NOTE_INPUT, expected)
+    # InsertTask adds exactly one U+FFFC, no textual UUID token or extra space.
+    expected = f"{TITLE}\ufffc{NOTE[len(TITLE):]}"
+    markers = [("p", len(TITLE), issue["id"])]
+    note(owner, [expected], ids=["p"], tasks=markers)
+    note(viewer, [expected], ids=["p"], tasks=markers, writable=False)
     if api(issues_path) != [issue] or len(attempts) != 2:
         raise RuntimeError("The retry should leave exactly one task")
-    path = f"/api/v1/spaces/{space_id}/issue-requests/"
-    if (not attempts[0][0].startswith(path)
-            or attempts != [(attempts[0][0], 201, issue["id"]), (attempts[0][0], 200, issue["id"])]):
-        raise RuntimeError(f"The retry did not recover the original request: {attempts}")
+    assert_retry(attempts, space_id, issue)
 
-    bounds = owner.element(smoke.NOTE_INPUT, expected)["bounds"]
     owner.capture("02-linked-note")
-    owner.command(f"click {bounds['x'] + 74} {bounds['y'] + 14}")
+    links.follow_link(owner, issue["id"], "03-created")
     owner.ready("id:task-title within=task-editor", TITLE)
     owner.capture("03-task-card")
+    owner.click("task-dismiss")
+    owner.click("nav-notes")
+    note(owner, [expected], ids=["p"], tasks=markers)
+    # One embed is one history command; the preceding type burst was per scalar.
+    owner.click("undo")
+    note(owner, [NOTE], ids=["p"])
+    note(viewer, [NOTE], ids=["p"], writable=False)
+    if api(issues_path) != [issue]:
+        raise RuntimeError("Undoing the embed deleted or changed the server issue")
     print(f"Task {issue['key']} ({issue['id']}) survived a lost response without duplication")
+    return issue
+
+
+def stale_source(owner, viewer, api, space_id, attempts, first):
+    """Remove the visible source block via native selection/join before HTTP retry."""
+    title = "Удалённый источник"
+    owner.at_end()
+    owner.command("key enter")
+    state = owner.note_blocks([NOTE, ""])
+    source = state["blocks"][1]["id"]
+    owner.append(title)
+    note(owner, [NOTE, title], ids=["p", source])
+    note(viewer, [NOTE, title], ids=["p", source], writable=False)
+    owner.at_end()
+    owner.command("key home shift-end")
+    owner.click("create-note-issue")
+    owner.ready('id:create-note-issue label:"Повторить создание"')
+    issues_path = f"spaces/{space_id}/issues"
+    issues = api(issues_path)
+    [issue] = [item for item in issues if item["id"] != first["id"]]
+    if issue["title"] != title or len(issues) != 2 or first not in issues:
+        raise RuntimeError("Stale-source creation changed the wrong task")
+
+    # Cross-block replacement removes the right block from the visible order.
+    # No model setter/Delete injection is used, nor any implicit recreation.
+    owner.click_selector(smoke.NOTE_INPUT)
+    owner.command("key cmd-a backspace")
+    note(owner, [""], ids=["p"])
+    note(viewer, [""], ids=["p"], writable=False)
+    owner.click("create-note-issue")
+    owner.ready('id:create-note-issue label:"Вставить ссылку"')
+    owner.ready("id:open-created-issue")
+    owner.ready("id:copy-created-issue")
+    note(owner, [""], ids=["p"])
+    note(viewer, [""], ids=["p"], writable=False)
+    assert_retry(attempts[2:], space_id, issue)
+    if api(issues_path) != issues or len(attempts) != 4:
+        raise RuntimeError("Stale retry duplicated or changed a task")
+    owner.capture("04-stale-source-not-recreated")
+
+    owner.at_start()  # Explicit new target in the surviving paragraph.
+    owner.click("create-note-issue")
+    markers = [("p", 0, issue["id"])]
+    note(owner, ["\ufffc"], ids=["p"], tasks=markers)
+    note(viewer, ["\ufffc"], ids=["p"], tasks=markers, writable=False)
+    owner.click("undo")
+    note(owner, [""], ids=["p"])
+    note(viewer, [""], ids=["p"], writable=False)
+    if api(issues_path) != issues or len(attempts) != 4:
+        raise RuntimeError("Explicit insert/undo changed the task or resent HTTP creation")
+    owner.click("redo")
+    note(owner, ["\ufffc"], ids=["p"], tasks=markers)
+    note(viewer, ["\ufffc"], ids=["p"], tasks=markers, writable=False)
+    links.follow_link(viewer, issue["id"], "05-reader-created")
+    viewer.ready(f'id:task-view-title label:"{title}" within=task-editor')
+    if (viewer.command("find role:button within=task-editor")["count"] != 1
+            or viewer.command("find id:task-title")["count"]):
+        raise RuntimeError("Reader acquired task write controls")
+    viewer.click("task-dismiss")
+    viewer.click("nav-notes")
+    return issue
 
 
 def main():
-    screens = Path("target/screens/issue-create") / uuid.uuid4().hex[:8]
     with duo.pinned_client() as binary, smoke.isolated_server() as address:
-        api, space, _ = smoke.seed_page(address)
+        screens = binary.parent.parent / "screens"
+        api, space, page = smoke.seed_page(address)
         email, password = "reader@example.test", uuid.uuid4().hex
         api("auth/register", display_name="Мария Соколова", email=email, password=password)
         api(f"workspaces/{space['workspace_id']}/members", email=email, role="viewer")
@@ -133,7 +236,29 @@ def main():
         with dropping_proxy(address) as (proxy, attempts):
             with duo.window(binary, proxy, screens, "owner", smoke.EMAIL, smoke.PASSWORD) as owner, \
                  duo.window(binary, address, screens, "viewer", email, password) as viewer:
-                exercise(owner, viewer, api, space["id"], attempts)
+                first = exercise(owner, viewer, api, space["id"], attempts)
+                issue = stale_source(owner, viewer, api, space["id"], attempts, first)
+                profiles = owner.profile, viewer.profile
+            saved = api(f"pages/{page['id']}")
+            issues = api(f"spaces/{space['id']}/issues")
+            # Restart only completed operations; in-flight creation restart is B8.
+            for name, endpoint, email, secret, profile, writable in (
+                    ("owner", proxy, smoke.EMAIL, smoke.PASSWORD, profiles[0], True),
+                    ("viewer", address, email, password, profiles[1], False)):
+                with duo.window(binary, endpoint, screens, name, email, secret, profile=profile) as ui:
+                    ui.login()
+                    state = note(ui, ["\ufffc"], ids=["p"], tasks=[("p", 0, issue["id"])], writable=writable)
+                    if state["can_undo"] or state["can_redo"]:
+                        raise RuntimeError("Restart must reopen with empty history")
+                    links.follow_link(ui, issue["id"], "06-restart")
+                    if writable:
+                        ui.ready("id:task-title within=task-editor", issue["title"])
+                    else:
+                        ui.ready(f'id:task-view-title label:"{issue["title"]}" within=task-editor')
+                    ui.click("task-dismiss")
+            if (api(f"pages/{page['id']}") != saved
+                    or api(f"spaces/{space['id']}/issues") != issues or len(attempts) != 4):
+                raise RuntimeError("Reader/restart navigation wrote data or repeated HTTP creation")
     print(f"Native issue creation passed, screenshots in {screens}")
 
 

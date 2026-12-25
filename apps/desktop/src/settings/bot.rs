@@ -54,9 +54,19 @@ impl Form {
                 Err(e) => (None, Some(e.to_string())),
             }
         };
+        let default_url = if crate::identity::ISOLATED {
+            ""
+        } else {
+            OPENAI
+        };
         let url = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(saved.as_ref().map_or(OPENAI, |s| s.url.as_str()).to_owned())
+                .default_value(
+                    saved
+                        .as_ref()
+                        .map_or(default_url, |s| s.url.as_str())
+                        .to_owned(),
+                )
                 .placeholder("https://example.org/v1")
         });
         let model = cx.new(|cx| {
@@ -250,6 +260,7 @@ impl Desktop {
             cx,
             async move {
                 if matches!(action, Action::Models | Action::Check) {
+                    crate::identity::bot_url(&url)?;
                     let url = NervBot::endpoint(&url)?;
                     if matches!(action, Action::Models) && url == NervBot::OPENROUTER {
                         return Ok(Outcome::Models(NervBot::models(&url, "").await?));
@@ -268,6 +279,7 @@ impl Desktop {
                 tokio::task::spawn_blocking(move || {
                     match action {
                         Action::Save => {
+                            crate::identity::bot_url(&url)?;
                             profile.save(saved.as_ref(), NervBot::endpoint(&url)?, model, input)?
                         }
                         Action::Disable => profile.update(

@@ -118,6 +118,7 @@ fn typing_updates_cached_text_and_offsets_across_moved_fragments() {
     a.move_before("middle", None);
     a.join_previous("middle");
     let mut b = Replica::open(3, &a.snapshot());
+    b.layout();
     for (id, offset, text) in [
         ("abcdef", 1, "🚲"),
         ("abcdef", 3, "Я"),
@@ -125,15 +126,24 @@ fn typing_updates_cached_text_and_offsets_across_moved_fragments() {
         ("end", 0, "🚲"),
         ("end", 2, "z"),
     ] {
-        b.apply(&a.insert(id, offset, text));
+        let update = a.insert(id, offset, text);
         a.assert_cached_layout();
+        b.apply(&update);
+        b.assert_cached_layout();
+        b.apply(&update);
+        b.assert_cached_layout();
     }
     assert_replicas(
         &mut a,
         &mut b,
         &[("abcdef", "a🚲Яb"), ("end", "🚲zef"), ("xy", "xyc!d")],
     );
+    b.apply(&a.undo().unwrap());
+    b.assert_cached_layout();
+    b.apply(&a.redo().unwrap());
+    b.assert_cached_layout();
     a.apply(&b.move_before("end", Some("abcdef")));
+    assert!(a.cached.is_none());
     assert_replicas(
         &mut a,
         &mut b,

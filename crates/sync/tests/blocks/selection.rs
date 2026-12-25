@@ -1,43 +1,20 @@
+use super::positions::{Anchor, Bias, Point, Selection};
 use super::{Replica, seed, undo_local};
-use y_octo::{RelativePosition, TypeIdentity};
+use y_octo::TypeIdentity;
 
 #[path = "edit.rs"]
 mod edit;
-
-#[derive(Clone, Copy)]
-pub(super) enum Bias {
-    Before,
-    After,
-}
-
-#[derive(Clone)]
-struct Anchor {
-    block: String,
-    position: RelativePosition,
-}
-
-#[derive(Clone)]
-pub(super) struct Selection {
-    anchor: Anchor,
-    head: Anchor,
-}
-
-// Offsets are local to the displayed block, in UTF-16 units.
-type Point = (String, u64);
 
 impl Replica {
     fn anchor(&mut self, block: &str, offset: u64, bias: Bias) -> Anchor {
         let (source, index) = self.layout().position(block, offset, bias);
         let target = TypeIdentity::Root(source).into();
-        let assoc = match bias {
-            Bias::Before => -1,
-            Bias::After => 0,
-        };
         Anchor {
-            block: block.to_owned(),
+            revision: Default::default(),
+            block: block.into(),
             position: self
                 .doc
-                .create_relative_position(&target, index, assoc)
+                .create_relative_position(&target, index, bias.assoc())
                 .unwrap(),
         }
     }
@@ -56,49 +33,9 @@ impl Replica {
         }
     }
 
-    // Locate the text first: a split may have changed the fragment ID.
-    // Keep hidden fragments in the order until we know which neighbor to use.
     fn resolve(&mut self, anchor: &Anchor) -> Option<Point> {
         let absolute = self.doc.resolve_relative_position(&anchor.position, true)?;
-        let TypeIdentity::Root(source) = absolute.r#type else {
-            return None;
-        };
-        let layout = self.layout();
-        let order = &layout.order;
-        let mut target = None;
-        for (index, id) in order.iter().enumerate() {
-            let part = &layout.parts[id];
-            let start = part.start;
-            let end = start + part.len();
-            if part.source == source && (start..=end).contains(&absolute.index) {
-                target = Some((index, absolute.index - start));
-                break;
-            }
-        }
-        let (index, offset) = target.or_else(|| {
-            order
-                .iter()
-                .position(|id| id == &anchor.block)
-                .map(|i| (i, 0))
-        })?;
-        // Prefer the next visible fragment in a tie. None means an empty note.
-        let (nearest, part) = order
-            .iter()
-            .enumerate()
-            .filter(|(_, id)| !layout.deleted.contains(*id))
-            .min_by_key(|(i, _)| (i.abs_diff(index), *i < index))?;
-        let parts = layout.blocks.iter().find(|parts| parts.contains(part))?;
-        if nearest > index {
-            return Some((parts[0].clone(), 0));
-        }
-        let mut length = 0;
-        for id in parts {
-            if id == part && nearest == index {
-                return Some((parts[0].clone(), length + offset));
-            }
-            length += layout.parts[id].len();
-        }
-        Some((parts[0].clone(), length))
+        self.layout().resolve_position(anchor, absolute)
     }
 
     fn resolve_selection(&mut self, selection: &Selection) -> Option<(Point, Point)> {
@@ -187,10 +124,11 @@ fn deletion_uses_nearest_survivor_until_undo() {
     assert_eq!(a.resolve_selection(&selection), Some(neighbors));
     a.apply(&b.delete(&["a", "e"]));
     assert_eq!(a.resolve_selection(&selection), None);
-    a.apply(&b.type_in_empty_note("fresh", "Я"));
+    let (fresh, input) = b.type_after_deletion("Я");
+    a.apply(&input);
     assert_eq!(
         a.resolve_selection(&selection),
-        Some((point("fresh", 0), point("fresh", 0)))
+        Some((point(&fresh, 0), point(&fresh, 0)))
     );
 }
 

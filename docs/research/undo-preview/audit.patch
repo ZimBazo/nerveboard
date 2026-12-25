@@ -1,0 +1,30 @@
+--- a/crates/sync/tests/blocks.rs
++++ b/crates/sync/tests/blocks.rs
+@@ -115,5 +115,12 @@
+     fn undo(&mut self) -> Option<Vec<u8>> {
+         self.cached = None;
+-        let commit = self.doc.undo().unwrap()?;
++        let before = self.snapshot();
++        let mut trial = self.doc.history_trial().unwrap();
++        let expected = trial.undo().unwrap();
++        assert!(before == self.snapshot(), "trial changed the source");
++        let actual = self.doc.undo().unwrap();
++        assert!(actual.as_ref().map(|c| &c.update) == expected.as_ref().map(|c| &c.update), "undo packet differs");
++        assert!(self.snapshot() == trial.encode_update_v1().unwrap(), "snapshot differs");
++        let commit = actual?;
+         if let Some((before, after)) = commit.selection_meta {
+             self.selection = Some(before.clone());
+@@ -127,5 +134,12 @@
+     fn redo(&mut self) -> Option<Vec<u8>> {
+         self.cached = None;
+-        let commit = self.doc.redo().unwrap()?;
++        let before = self.snapshot();
++        let mut trial = self.doc.history_trial().unwrap();
++        let expected = trial.redo().unwrap();
++        assert!(before == self.snapshot(), "trial changed the source");
++        let actual = self.doc.redo().unwrap();
++        assert!(actual.as_ref().map(|c| &c.update) == expected.as_ref().map(|c| &c.update), "redo packet differs");
++        assert!(self.snapshot() == trial.encode_update_v1().unwrap(), "snapshot differs");
++        let commit = actual?;
+         if let Some((before, after)) = commit.selection_meta {
+             self.selection = Some(after.clone());

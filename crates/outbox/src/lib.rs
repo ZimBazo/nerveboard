@@ -4,17 +4,16 @@
 
 use std::{
     env, fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     /// Stable server base URL without credentials or tokens. Matched verbatim.
     pub server: String,
@@ -27,13 +26,37 @@ pub struct Scope {
 #[derive(Clone)]
 pub struct Outbox {
     db: Arc<Mutex<Connection>>,
-    directory: PathBuf,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct StoredChange {
     pub id: Uuid,
     pub update: Vec<u8>,
     pub rejected: bool,
+}
+
+/// One consistent disk read. A new snapshot or an explicit rejection decision
+/// changes the scoped version. ACK, reject and draft writes do not.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalState {
+    scope: Scope,
+    pub changes: Vec<StoredChange>,
+    pub snapshot: Option<LocalSnapshot>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalSnapshot {
+    pub version: Uuid,
+    pub bytes: Vec<u8>,
+    pub draft: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RejectionDecision {
+    /// Clear only the first packet's refusal. Normal recovery still gates replay.
+    RetryHead,
+    /// Remove the entire reviewed FIFO, keeping its snapshot and saved draft.
+    DiscardQueue,
 }
 
 /// Local profile shared by the desktop preferences and pending changes.
@@ -45,40 +68,30 @@ pub fn data_dir() -> Result<PathBuf> {
         .context("Could not locate the local Nervboard data directory")
 }
 
-pub struct ProfileStatus {
+/// V1 profile overview. Readable drafts live in SQLite, not legacy text files.
+pub struct BlockProfileStatus {
     pub pending: i64,
-    pub drafts: Vec<(Uuid, PathBuf)>,
+    pub drafts: Vec<(Uuid, String)>,
 }
 
 impl Outbox {
-    /// Resolve drafts from the profile index, never by listing shared folders.
-    pub fn profile_status(&self, server: &str, user_id: Uuid) -> Result<ProfileStatus> {
+    pub fn block_profile_status(&self, server: &str, user_id: Uuid) -> Result<BlockProfileStatus> {
         let db = self.connection()?;
-        let pending = db.query_row(
-            "SELECT COUNT(*) FROM outbox o LEFT JOIN outbox_recovery r USING(seq)
-            WHERE o.server=?1 AND o.user_id=?2 AND r.seq IS NULL",
+        let transaction = db.unchecked_transaction()?;
+        let pending = transaction.query_row(
+            "SELECT COUNT(*) FROM outbox WHERE server=?1 AND user_id=?2",
             (server, user_id),
             |row| row.get(0),
         )?;
-        let mut stmt=db.prepare("SELECT page_id, draft_id FROM outbox JOIN outbox_recovery USING(seq)
-            WHERE server=?1 AND user_id=?2 AND draft_id IS NOT NULL GROUP BY page_id,draft_id ORDER BY MAX(seq) DESC")?;
-        let rows = stmt.query_map((server, user_id), |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let mut drafts = Vec::new();
-        for row in rows {
-            let (page_id, id) = row?;
-            let path = self.draft_path(
-                &Scope {
-                    server: server.to_owned(),
-                    user_id,
-                    page_id,
-                },
-                id,
-            );
-            if path.is_file() {
-                drafts.push((page_id, path));
-            }
-        }
-        Ok(ProfileStatus { pending, drafts })
+        let drafts = {
+            let mut stmt = transaction.prepare(
+                "SELECT page_id, draft FROM outbox_local WHERE server=?1 AND user_id=?2 AND draft IS NOT NULL ORDER BY page_id",
+            )?;
+            stmt.query_map((server, user_id), |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        transaction.commit()?;
+        Ok(BlockProfileStatus { pending, drafts })
     }
 
     /// Open or create a local database file and its parent directory.
@@ -103,26 +116,29 @@ impl Outbox {
              ) STRICT;
              CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (server, user_id, page_id, seq);
              CREATE TABLE IF NOT EXISTS outbox_recovery (
-                 seq INTEGER PRIMARY KEY REFERENCES outbox(seq),
-                 draft_id BLOB
+                  seq INTEGER PRIMARY KEY REFERENCES outbox(seq)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS outbox_local (
+                 server TEXT NOT NULL,
+                 user_id BLOB NOT NULL,
+                 page_id BLOB NOT NULL,
+                 version BLOB NOT NULL,
+                 snapshot BLOB NOT NULL,
+                 draft TEXT,
+                 PRIMARY KEY (server, user_id, page_id)
              ) STRICT;",
         )?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
-            directory: path.parent().unwrap_or_else(|| Path::new(".")).to_owned(),
         })
     }
 
-    /// Use `outbox.sqlite3` in `NERVEBOARD_DATA_DIR` or the local Nervboard data directory.
-    pub fn at_default_path() -> Result<Self> {
-        let dir = data_dir()?;
-        Self::open(&dir.join("outbox.sqlite3"))
-    }
-
-    /// Commit a change before returning. An identical retry keeps its place in the queue.
-    pub fn enqueue(&self, scope: &Scope, change_id: Uuid, update: &[u8]) -> Result<()> {
-        let mut db = self.connection()?;
-        let tx = db.transaction()?;
+    fn insert_change(
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        change_id: Uuid,
+        update: &[u8],
+    ) -> Result<bool> {
         let values = (
             &scope.server,
             scope.user_id,
@@ -145,26 +161,172 @@ impl Outbox {
             )?;
             ensure!(same, "Change ID already queued with different bytes");
         }
+        Ok(inserted != 0)
+    }
+
+    /// Commit the original packet AND the complete local state after that
+    /// command in one FULL-synchronous SQLite transaction. No sidecar file.
+    /// The caller owns schema validation and must include every accepted command
+    /// through this packet, including commands queued before an editor pause.
+    ///
+    /// `expected` comes from restore_local/the previous successful enqueue.
+    /// A stale writer cannot replace a newer snapshot. An existing queue without
+    /// a local snapshot cannot be adopted; it belongs to the old disk contract.
+    pub fn enqueue_with_snapshot(
+        &self,
+        scope: &Scope,
+        change_id: Uuid,
+        update: &[u8],
+        snapshot: &[u8],
+        expected: Option<Uuid>,
+    ) -> Result<Uuid> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = Self::local_version(&tx, scope)?;
+        ensure!(
+            current == expected,
+            "Stale local snapshot version; restore this scope before writing"
+        );
+        if current.is_none() {
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM outbox WHERE server=?1 AND user_id=?2 AND page_id=?3",
+                (&scope.server, scope.user_id, scope.page_id),
+                |row| row.get(0),
+            )?;
+            ensure!(count == 0, "Existing queue has no matching local snapshot");
+        }
+        if !Self::insert_change(&tx, scope, change_id, update)? {
+            let current =
+                Self::local_snapshot(&tx, scope)?.context("Queued packet has no local snapshot")?;
+            ensure!(
+                current.bytes == snapshot,
+                "Retry would replace the local snapshot"
+            );
+            return Ok(current.version);
+        }
+        let version = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO outbox_local (server,user_id,page_id,version,snapshot) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(server,user_id,page_id) DO UPDATE SET version=excluded.version, snapshot=excluded.snapshot, draft=NULL",
+            (&scope.server, scope.user_id, scope.page_id, version, snapshot),
+        )?;
+        tx.commit()?;
+        Ok(version)
+    }
+
+    fn local_snapshot(db: &Connection, scope: &Scope) -> Result<Option<LocalSnapshot>> {
+        Ok(db.query_row(
+            "SELECT version,snapshot,draft FROM outbox_local WHERE server=?1 AND user_id=?2 AND page_id=?3",
+            (&scope.server, scope.user_id, scope.page_id),
+            |row| Ok(LocalSnapshot { version: row.get(0)?, bytes: row.get(1)?, draft: row.get(2)? }),
+        ).optional()?)
+    }
+
+    fn local_version(db: &Connection, scope: &Scope) -> Result<Option<Uuid>> {
+        Ok(db
+            .query_row(
+                "SELECT version FROM outbox_local WHERE server=?1 AND user_id=?2 AND page_id=?3",
+                (&scope.server, scope.user_id, scope.page_id),
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Read FIFO and its local snapshot from the same SQLite read transaction.
+    pub fn restore_local(&self, scope: &Scope) -> Result<LocalState> {
+        let mut db = self.connection()?;
+        let tx = db.transaction()?;
+        let state = Self::read_local(&tx, scope)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    fn read_local(tx: &Transaction<'_>, scope: &Scope) -> Result<LocalState> {
+        Ok(LocalState {
+            scope: scope.clone(),
+            changes: Self::restore_changes(tx, scope)?,
+            snapshot: Self::local_snapshot(tx, scope)?,
+        })
+    }
+
+    /// Apply an explicit user decision to the exact restore_local result reviewed
+    /// after the writer paused. Never refresh a stale decision automatically.
+    /// Both choices invalidate old writers; reopen from a fresh server snapshot
+    /// and restore_local before editing or sending anything.
+    pub fn resolve_rejection(
+        &self,
+        scope: &Scope,
+        expected: &LocalState,
+        decision: RejectionDecision,
+    ) -> Result<()> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            Self::read_local(&tx, scope)? == *expected,
+            "Stale rejection decision; review the local queue again"
+        );
+        let head = expected
+            .changes
+            .first()
+            .filter(|change| change.rejected)
+            .context("Expected a rejected queue head")?;
+        let snapshot = expected
+            .snapshot
+            .as_ref()
+            .context("Missing local snapshot")?;
+        match decision {
+            RejectionDecision::RetryHead => {
+                let cleared = tx.execute(
+                    "DELETE FROM outbox_recovery WHERE seq = (SELECT seq FROM outbox
+                     WHERE server=?1 AND user_id=?2 AND page_id=?3 AND change_id=?4)",
+                    (&scope.server, scope.user_id, scope.page_id, head.id),
+                )?;
+                ensure!(cleared == 1, "Could not clear the head refusal");
+            }
+            RejectionDecision::DiscardQueue => {
+                ensure!(snapshot.draft.is_some(), "Discard requires a saved draft");
+                let key = (&scope.server, scope.user_id, scope.page_id);
+                tx.execute(
+                    "DELETE FROM outbox_recovery WHERE seq IN (SELECT seq FROM outbox
+                     WHERE server=?1 AND user_id=?2 AND page_id=?3)",
+                    key,
+                )?;
+                let removed = tx.execute(
+                    "DELETE FROM outbox WHERE server=?1 AND user_id=?2 AND page_id=?3",
+                    key,
+                )?;
+                ensure!(
+                    removed == expected.changes.len(),
+                    "Incomplete queue discard"
+                );
+            }
+        }
+        // A second refusal can recreate the exact FIFO the user reviewed.
+        let changed = tx.execute(
+            "UPDATE outbox_local SET version=?4 WHERE server=?1 AND user_id=?2 AND page_id=?3",
+            (&scope.server, scope.user_id, scope.page_id, Uuid::now_v7()),
+        )?;
+        ensure!(changed == 1, "Could not advance the local snapshot version");
         tx.commit()?;
         Ok(())
     }
 
-    /// Read in insertion order. Updates stay visible to every reader until acknowledged.
-    pub fn pending(&self, scope: &Scope) -> Result<Vec<(Uuid, Vec<u8>)>> {
-        let db = self.connection()?;
-        let mut stmt = db.prepare(
-            "SELECT change_id, update_data FROM outbox
-             WHERE server = ?1 AND user_id = ?2 AND page_id = ?3
-             AND seq NOT IN (SELECT seq FROM outbox_recovery) ORDER BY seq",
+    /// Save a readable export without retiring, rejecting or removing ANY
+    /// packet. A newer snapshot invalidates the export; a stale export fails.
+    pub fn save_draft(&self, scope: &Scope, version: Uuid, text: &str) -> Result<()> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE outbox_local SET draft=?5 WHERE server=?1 AND user_id=?2 AND page_id=?3 AND version=?4",
+            (&scope.server, scope.user_id, scope.page_id, version, text),
         )?;
-        let rows = stmt.query_map((&scope.server, scope.user_id, scope.page_id), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        ensure!(changed == 1, "Stale or missing local snapshot for draft");
+        tx.commit()?;
+        Ok(())
     }
 
     /// A server rejection must survive a crash before we can fetch a fresh snapshot.
-    /// Keep the original bytes in place, but never send this ID again.
+    /// Keep the original bytes in place. Only explicit retry can lift the barrier.
     pub fn reject(&self, scope: &Scope, id: Uuid) -> Result<()> {
         self.connection()?.execute(
             "INSERT OR IGNORE INTO outbox_recovery (seq)
@@ -174,13 +336,11 @@ impl Outbox {
         Ok(())
     }
 
-    /// Replayable changes and rejections still needing a readable local draft.
-    pub fn restore(&self, scope: &Scope) -> Result<Vec<StoredChange>> {
-        let db = self.connection()?;
+    fn restore_changes(db: &Connection, scope: &Scope) -> Result<Vec<StoredChange>> {
         let mut stmt = db.prepare(
             "SELECT change_id, update_data, r.seq IS NOT NULL FROM outbox o
              LEFT JOIN outbox_recovery r ON r.seq = o.seq
-             WHERE server = ?1 AND user_id = ?2 AND page_id = ?3 AND r.draft_id IS NULL
+              WHERE server = ?1 AND user_id = ?2 AND page_id = ?3
              ORDER BY o.seq",
         )?;
         let rows = stmt.query_map((&scope.server, scope.user_id, scope.page_id), |row| {
@@ -191,54 +351,6 @@ impl Outbox {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    fn draft_path(&self, scope: &Scope, id: Uuid) -> PathBuf {
-        self.directory
-            .join("drafts")
-            .join(scope.user_id.to_string())
-            .join(scope.page_id.to_string())
-            .join(format!("{id}.txt"))
-    }
-
-    /// Flush a readable copy before retiring the affected updates together. The
-    /// original CRDT bytes remain available even if the text could not be decoded.
-    pub fn archive(&self, scope: &Scope, ids: &[Uuid], text: &str) -> Result<PathBuf> {
-        ensure!(!ids.is_empty(), "No changes to archive");
-        let draft = Uuid::now_v7();
-        let path = self.draft_path(scope, draft);
-        fs::create_dir_all(path.parent().unwrap())?;
-        let mut file = fs::File::create_new(&path)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        let mut db = self.connection()?;
-        let tx = db.transaction()?;
-        for id in ids {
-            tx.execute(
-                "INSERT INTO outbox_recovery (seq, draft_id)
-                 SELECT seq, ?5 FROM outbox WHERE server = ?1 AND user_id = ?2 AND page_id = ?3 AND change_id = ?4
-                 ON CONFLICT(seq) DO UPDATE SET draft_id = excluded.draft_id WHERE draft_id IS NULL",
-                (&scope.server, scope.user_id, scope.page_id, id, draft),
-            )?;
-        }
-        tx.commit()?;
-        Ok(path)
-    }
-
-    pub fn latest_draft(&self, scope: &Scope) -> Result<Option<PathBuf>> {
-        let id = self
-            .connection()?
-            .query_row(
-                "SELECT draft_id FROM outbox JOIN outbox_recovery USING(seq)
-             WHERE server = ?1 AND user_id = ?2 AND page_id = ?3 AND draft_id IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
-                (&scope.server, scope.user_id, scope.page_id),
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(id
-            .map(|id| self.draft_path(scope, id))
-            .filter(|path| path.is_file()))
     }
 
     /// Remove one confirmed update. Repeated acknowledgements are harmless.
@@ -254,5 +366,47 @@ impl Outbox {
 
     fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db.lock().map_err(|_| anyhow!("Outbox lock poisoned"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_full_rolls_back_packet_and_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("outbox.db");
+        let queue = Outbox::open(&path)?;
+        let scope = Scope {
+            server: "https://synthetic.example".into(),
+            user_id: Uuid::from_u128(1),
+            page_id: Uuid::from_u128(2),
+        };
+        let version = queue.enqueue_with_snapshot(&scope, Uuid::now_v7(), &[1], &[11], None)?;
+        queue.save_draft(&scope, version, "keep")?;
+        let before = queue.restore_local(&scope)?;
+        {
+            let db = queue.connection()?;
+            let pages: u32 = db.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+            // Real SQLITE_FULL, without filling the host disk or using chmod.
+            db.pragma_update(None, "max_page_count", pages)?;
+        }
+        let error = queue
+            .enqueue_with_snapshot(
+                &scope,
+                Uuid::now_v7(),
+                &[2],
+                &vec![42; 1024 * 1024],
+                Some(version),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DiskFull)
+        );
+        assert_eq!(queue.restore_local(&scope)?, before);
+        drop(queue);
+        assert_eq!(Outbox::open(&path)?.restore_local(&scope)?, before);
+        Ok(())
     }
 }

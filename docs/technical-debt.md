@@ -4,22 +4,34 @@
 
 ## Модель блочного редактора
 
+- [x] **FIX B6.4d:** B6.4c blank-space task activation воспроизведён failing persistent-host regression с настоящим zero-advance AppleTextSystem. Bounded marker hit-test отделён от caret placement; actual link/create/assignee **3/3 PASS**, включая reader no-write/roles/revocation и completed-operation restart, без ослабления pointer assertions/timeouts. [Причина/fix/evidence/cleanup](handoff.md#b64d--bounded-task-marker-hit-testing).
+
+- [ ] **B8, lifecycle создания задачи:** in-flight creation restart и полная конкурентная идемпотентность ещё не приняты. Lost-response retry и restart **завершённой** операции в B6.4d не доказывают восстановление незавершённого request/anchor после закрытия процесса. Вернуться в B8: два клиента/реальный сервер, прежний request ID/body, один issue/embed, без восстановления удалённого блока; [границы](editor.md#production-host-b62b).
+
+- [x] **FIX B6.4b:** ACK/status-safe command revision и truthful UI-draft status. Исходный B6.4a stale-refusal доказан failing headless regression до fix; strict sync anchors/remote/deletion/IME/permissions safety сохранены. **Два unpaced actual burst probes + first-run/smoke/duo PASS**, без per-scalar pacing/retry/rebase; exact HTTP/SQLite content и свежий profile reopen. [Причина/fix/ранние ошибки/evidence/cleanup](handoff.md#b64b--ackstatus-safe-fast-native-typing). OS IME/полная GUI приёмка этим не закрыты.
+
+- [ ] До B9/GUI приёмки исследовать layout большого **неразрывного** UI draft: ранний B6.2b TestAppContext-прогон с 256 КиБ `x` и повторным render занял около 230 с всего набора. Обычный длинный документ с wrapping/reveal проходит, а existing non-render overlimit-тест сохранён. Причина/сложность не профилированы; это не release benchmark и не доказательство производительности native host. Повторить отдельным ограниченным stress/profiling-тестом и исправить без потери текста/UTF-16 geometry. Evidence — `target/verification/b6.2b/desktop-4.log`, [handoff](handoff.md#b62b-production-hostcaller-switch).
+
 - [x] В рабочем дереве исправлены [четыре ошибки первой модели](editor-audit.md#ошибки-с-корректными-уникальными-id). [Регрессионные тесты](../crates/sync/tests/blocks/regressions.rs) проверяют обе реплики и снимки.
 - [x] Измерены [задержки и рост снимков](editor-stress.md#длинная-история) при переносах, разделениях и отменах.
 - [x] Ускорено построение порядка и исключён его пересчёт при последовательном вводе. [Сравнение до и после](editor-stress.md#сравнение-18-декабря) и [повторная проверка сходимости](editor-stress.md#случайные-правки) выполнены в рабочем дереве.
+- [x] Измерен [ввод с чтением после каждой вставки](editor-stress.md#ввод-в-блоки-с-общим-источником). При обычном вводе блоки общего источника используют сохранённое оформление.
+- [x] Повторить B5.2 на новом изолированном PostgreSQL 18 перед B6.1: B5.2b прошёл **16 ignored E2E + 1 server PG-test** на PG18.7, без правок production/миграций/тестов; кластер остановлен. [Provenance/checksum, результат, логи и stop](handoff.md#b52b-runtime-приёмка-на-изолированном-pg18). Это не закрывает отдельную приёмку Compose/deployment/GUI и весь B5/B9.
 
 ## Подготовка к пилоту
 
 Перед пилотом пройти пункты 1–5. В ходе пилота закрыть пункт 6. Результаты записывать с указанием ревизии и окружения.
 
 1. [ ] Разобрать [девять таймаутов прогона 8c8c0a4](acceptance-local.md#отложено-таймауты-прогона-8c8c0a4). По отдельности сценарии прошли. Выяснить причину задержек и повторить общий прогон.
-2. [ ] Проверить запуск из Finder, выбор папки модов и отмену в системном диалоге, открытие папки данных и черновика в Finder. Проверить отказ записи в Keychain с отдельным тестовым ключом.
+2. [ ] Проверить запуск из Finder, выбор папки модов и отмену в системном диалоге, открытие папки данных и черновика в Finder. Проверить отказ записи в Keychain с отдельным тестовым ключом. [Тестовое хранилище B6.7b](security.md#хранилище-nervbot-b67b) системную проверку не заменяет.
 3. [ ] Повторить [приёмку на одном Mac](acceptance-local.md) с несколькими участниками, обрывом сети, восстановлением синхронизации и отзывом доступа. Исправить блокирующие ошибки и повторить затронутые сценарии.
 4. [ ] Собрать клиент macOS и сервер Linux из одной чистой ревизии с OpenRouter. На стенде команды проверить домен, HTTPS, WSS, закрытие регистрации, TLS к внешней PostgreSQL при её использовании, обновление, восстановление и откат.
 5. [ ] Пройти [чек-лист на двух физических Mac](acceptance-macos.md). В отчёте указать сборку, результаты и оставшиеся ограничения.
 6. [ ] Провести с командой два цикла от встречи до завершения задачи. Записать, где потребовалась помощь, устранить препятствия и повторно проверить проблемные шаги.
 
 ## Зависимости
+
+Повтор B5.3 22 декабря на текущем рабочем дереве, без сети (`cargo audit --no-fetch --stale`, локальная advisory DB): exit 1, **3 advisory для уже закреплённого wasmtime 48.0.11** — RUSTSEC-2026-0691/0692/0693; есть исправления в 48.0.12. Это не устранено cleanup и не результат нового online аудита. Отдельно 6 unmaintained warnings (chrono/paste/ttf-parser/zbus_names/zvariant/zvariant_derive). `cargo deny --offline --locked check` exit 5: нет политики разрешённых лицензий, ошибки license/advisory, bans/sources прошли. Логи `target/verification/b5.3/{audit,deny}.log`. Обновление wasmtime/политики — отдельная задача перед поставкой, не брать скрыто в legacy cleanup.
 
 Проверка 17 декабря 2026 года, Cargo.lock из `de8e29e`. В выводе `cargo audit` нет записей в списке уязвимостей. Есть предупреждения о прекращении сопровождения. В `cargo deny --locked check` прошли проверки источников и запретов, завершились с ошибками проверки уведомлений и лицензий.
 

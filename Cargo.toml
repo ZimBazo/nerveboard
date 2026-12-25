@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*", "apps/*"]
-exclude = ["docs/research"]
+exclude = ["docs/research", "vendor/y-octo"]
 resolver = "3"
 
 [workspace.package]
@@ -41,3 +41,6 @@ debug = 0
 
 [profile.test]
 debug = 0
+
+[patch.crates-io]
+y-octo = { path = "vendor/y-octo" }

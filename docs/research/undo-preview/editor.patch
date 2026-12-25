@@ -1,0 +1,187 @@
+--- a/crates/sync/tests/blocks/limits.rs
++++ b/crates/sync/tests/blocks/limits.rs
+@@ -2,5 +2,5 @@
+ use nerveboard_core::{MAX_SNAPSHOT_BYTES, MAX_UPDATE_BYTES};
+
+-#[derive(Clone, Debug, thiserror::Error)]
++#[derive(Debug, thiserror::Error)]
+ enum Refused {
+     #[error("update too large")]
+@@ -9,11 +9,5 @@
+     PageFull,
+     #[error(transparent)]
+-    Invalid(std::sync::Arc<nerveboard_sync::Error>),
+-}
+-
+-impl From<nerveboard_sync::Error> for Refused {
+-    fn from(error: nerveboard_sync::Error) -> Self {
+-        Self::Invalid(error.into())
+-    }
++    Invalid(#[from] nerveboard_sync::Error),
+ }
+
+@@ -45,12 +39,6 @@
+ }
+
+-// A snapshot has no undo stacks. Each direction can be refused independently
+-// while the other one is still available.
+ struct Editor {
+     peer: Replica,
+-    undo: Result<Replica, Refused>,
+-    redo: Result<Replica, Refused>,
+-    initial: Vec<u8>,
+-    accepted: Vec<Action>,
+ }
+
+@@ -62,8 +50,4 @@
+         Ok(Self {
+             peer: Replica::try_open(client, &initial)?,
+-            undo: Ok(Replica::open(client, &initial)),
+-            redo: Ok(Replica::open(client, &initial)),
+-            initial,
+-            accepted: Vec::new(),
+         })
+     }
+@@ -89,53 +73,41 @@
+                 let mut trial = Replica::open(0, &self.peer.snapshot());
+                 trial.doc.set_client(self.peer.doc.client());
+-                Self::check(&action, &mut trial)?;
++                let update = action.apply(&mut trial);
++                Self::check_sizes(&trial.doc, update.as_deref())?;
+             }
+             Undo if !self.peer.doc.can_undo() => return Ok(None),
+             Redo if !self.peer.doc.can_redo() => return Ok(None),
+             Undo | Redo => {
+-                let slot = if matches!(action, Undo) {
+-                    &mut self.undo
++                let mut trial = self
++                    .peer
++                    .doc
++                    .history_trial()
++                    .map_err(nerveboard_sync::Error::from)?;
++                let commit = if matches!(action, Undo) {
++                    trial.undo()
+                 } else {
+-                    &mut self.redo
+-                };
+-                let trial = slot.as_mut().map_err(|reason| reason.clone())?;
+-                if let Err(reason) = Self::check(&action, trial) {
+-                    *slot = Err(reason.clone());
+-                    return Err(reason);
++                    trial.redo()
+                 }
+-            }
+-        }
+-
+-        let result = action.apply(&mut self.peer);
+-        for (slot, advanced) in [
+-            (&mut self.undo, matches!(action, Undo)),
+-            (&mut self.redo, matches!(action, Redo)),
+-        ] {
+-            if advanced {
+-                continue;
+-            }
+-            if let Ok(copy) = slot {
+-                action.apply(copy);
+-            } else {
+-                // A failed pop consumed the trial stack. Only a successful
+-                // change invalidates that refusal and needs a new trial.
+-                let mut copy = Replica::open(self.peer.doc.client(), &self.initial);
+-                for prior in &self.accepted {
+-                    prior.apply(&mut copy);
+-                }
+-                action.apply(&mut copy);
+-                *slot = Ok(copy);
+-            }
+-        }
+-        self.accepted.push(action);
+-        Ok(result)
+-    }
+-
+-    fn check(action: &Action, trial: &mut Replica) -> Result<(), Refused> {
+-        let update = action.apply(trial);
++                .map_err(nerveboard_sync::Error::from)?;
++                let expected = commit.map(|c| c.update);
++                Self::check_sizes(&trial, expected.as_deref())?;
++                let result = action.apply(&mut self.peer);
++                assert!(expected == result, "history trial and commit differ");
++                return Ok(result);
++            }
++        }
++        Ok(action.apply(&mut self.peer))
++    }
++
++    fn check_sizes(
++        trial: &y_octo::DocSession<(Selection, Selection)>,
++        update: Option<&[u8]>,
++    ) -> Result<(), Refused> {
+         if update.is_some_and(|u| u.len() > MAX_UPDATE_BYTES) {
+             return Err(UpdateTooLarge);
+         }
+-        let bytes = trial.snapshot();
++        let bytes = trial
++            .encode_update_v1()
++            .map_err(nerveboard_sync::Error::from)?;
+         if bytes.len() <= MAX_SNAPSHOT_BYTES {
+             return Ok(());
+@@ -170,5 +142,4 @@
+             .and_then(|s| self.peer.resolve_selection(&s));
+         let id = self.peer.next_id();
+-        let steps = self.accepted.len();
+         let undo = self.peer.doc.can_undo();
+         let redo = self.peer.doc.can_redo();
+@@ -183,5 +154,4 @@
+         assert_eq!(self.peer.snapshot(), before);
+         assert_eq!(self.peer.next_id(), id);
+-        assert_eq!(self.accepted.len(), steps);
+         assert_eq!(self.peer.doc.can_undo(), undo);
+         assert_eq!(self.peer.doc.can_redo(), redo);
+@@ -210,5 +180,5 @@
+     let probe = a.input(0, 0, &text);
+     let size = probe
+-        .apply(&mut Replica::open(2, &a.initial))
++        .apply(&mut Replica::open(2, &a.peer.snapshot()))
+         .unwrap()
+         .len();
+@@ -254,5 +224,5 @@
+     let n = 2 * MAX_SNAPSHOT_BYTES - probe.snapshot().len();
+     let mut exact = Editor::open(2, base(n)).unwrap();
+-    let mut reader = Editor::open(3, exact.initial.clone()).unwrap();
++    let mut reader = Editor::open(3, exact.peer.snapshot()).unwrap();
+     reader
+         .run(Remote(exact.run(split()).unwrap().unwrap()))
+@@ -263,5 +233,5 @@
+     Editor::open(4, snapshot).unwrap();
+     let mut over = Editor::open(2, base(n + 1)).unwrap();
+-    let mut writer = Replica::open(4, &over.initial);
++    let mut writer = Replica::open(4, &over.peer.snapshot());
+     let packet = split().apply(&mut writer).unwrap();
+     let big = writer.snapshot();
+@@ -301,5 +271,5 @@
+ fn undo_can_retry_after_a_peer_frees_space() {
+     let mut a = Editor::open(2, base(MAX_SNAPSHOT_BYTES - 256)).unwrap();
+-    let mut b = Replica::open(3, &a.initial);
++    let mut b = Replica::open(3, &a.peer.snapshot());
+     let delete = a.input(0, 512, "");
+     b.try_apply(&a.run(delete).unwrap().unwrap()).unwrap();
+@@ -320,6 +290,6 @@
+ fn refused_input_keeps_both_stacks_and_a_split() {
+     let mut a = Editor::open(2, base(4)).unwrap();
++    let mut b = Replica::open(3, &a.peer.snapshot());
+     let split = a.run(Split("p".into(), 2)).unwrap().unwrap();
+-    let mut b = Replica::open(3, &a.initial);
+     b.try_apply(&split).unwrap();
+     let input = a.input(0, 0, "x");
+@@ -346,5 +316,5 @@
+         let steps = cycles * 4 + chunks;
+         let mut editor = Editor::open(2, base(64)).unwrap();
+-        let mut writer = Replica::open(3, &editor.initial);
++        let mut writer = Replica::open(3, &editor.peer.snapshot());
+         let mut undo_times = Vec::new();
+         let mut redo_times = Vec::new();
+@@ -374,5 +344,4 @@
+             editor.run(chunk).unwrap();
+         }
+-        assert_eq!(editor.accepted.len(), steps);
+         let before = editor.peer.snapshot();
+         let mut samples = Vec::new();

@@ -5,7 +5,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     spinner::Spinner,
 };
-use nerveboard_core::{Page, Space, User};
+use nerveboard_core::{Page, Role, Space, User};
 use nerveboard_live::LiveNote;
 use uuid::Uuid;
 
@@ -18,6 +18,95 @@ use crate::{
 };
 
 pub(crate) struct OpenIssue(pub Uuid);
+
+/// The same profile and page must still be active when a disk receipt arrives.
+pub(crate) struct NoteSession {
+    owner: WeakEntity<Desktop>,
+    scope: nerveboard_outbox::Scope,
+    path: std::path::PathBuf,
+    space: Space,
+}
+
+impl NoteSession {
+    pub fn current(
+        &self,
+        page: &Page,
+        client: &nerveboard_client::Client,
+        cx: &Context<Editor>,
+    ) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        let app = owner.read(cx);
+        app.editor.as_ref() == Some(&cx.entity())
+            && app.section == Section::Notes
+            && app.dialog.is_none()
+            && app.settings.is_none()
+            && !app.busy
+            && app
+                .client
+                .as_ref()
+                .is_some_and(|active| active.same_session(client))
+            && app
+                .user
+                .as_ref()
+                .is_some_and(|user| user.id == self.scope.user_id)
+            && app.space.as_ref() == Some(&self.space)
+            && page.id == self.scope.page_id
+            && page.space_id == self.space.id
+            && app.pages.iter().any(|p| {
+                p.id == page.id && p.space_id == page.space_id && p.archived == page.archived
+            })
+            && app
+                .note_path(&self.scope)
+                .is_ok_and(|path| path == self.path)
+    }
+
+    pub fn workspace(&self) -> Uuid {
+        self.space.workspace_id
+    }
+
+    pub fn open(
+        &self,
+        client: nerveboard_client::Client,
+        runtime: &tokio::runtime::Handle,
+    ) -> LiveNote {
+        LiveNote::open_blocks_persistent(
+            client,
+            runtime,
+            if self.space.role.can_write() {
+                nerveboard_live::BlockAccess::ReadWrite
+            } else {
+                nerveboard_live::BlockAccess::ReadOnly
+            },
+            self.scope.clone(),
+            self.path.clone(),
+        )
+    }
+
+    pub fn refresh_role(&mut self, role: Role, cx: &mut App) {
+        if self.space.role == role {
+            return;
+        }
+        self.space.role = role;
+        let _ = self.owner.update(cx, |app, cx| {
+            app.space = Some(self.space.clone());
+            if let Some(space) = app
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == self.space.id)
+            {
+                space.role = role;
+            }
+            // These views cache their permission gates at construction.
+            app.tasks = None;
+            app.board = None;
+            app.people = None;
+            app.tools = None;
+            cx.notify();
+        });
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
@@ -170,6 +259,18 @@ impl Desktop {
         cx.notify();
     }
 
+    fn note_path(&self, scope: &nerveboard_outbox::Scope) -> anyhow::Result<std::path::PathBuf> {
+        let profile = crate::profile::Profile::new(&scope.server, scope.user_id);
+        #[cfg(not(test))]
+        return profile.note_outbox_path();
+        // Headless shell fixtures must inject their own root, never consult device defaults.
+        #[cfg(test)]
+        self.test_data_dir
+            .as_ref()
+            .map(|root| profile.note_outbox_under(root))
+            .ok_or_else(|| anyhow::anyhow!("Explicit headless test profile required."))
+    }
+
     pub fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -194,15 +295,24 @@ impl Desktop {
         if page.space_id != space.id {
             return;
         }
-        let live = LiveNote::open_persistent(
-            client.clone(),
-            page.id,
-            &self.runtime,
-            client.server_url(),
-            user.id,
-        );
+        let scope = nerveboard_outbox::Scope {
+            server: client.server_url().to_owned(),
+            user_id: user.id,
+            page_id: page.id,
+        };
+        let path = match self.note_path(&scope) {
+            Ok(path) => path,
+            Err(error) => return self.fail(crate::describe_error(&error), cx),
+        };
+        let session = NoteSession {
+            owner: cx.weak_entity(),
+            scope,
+            path,
+            space: space.clone(),
+        };
+        let live = session.open(client.clone(), &self.runtime);
         let editor = cx.new(|cx| {
-            Editor::new(
+            let mut editor = Editor::new(
                 page,
                 space.role.can_write(),
                 live,
@@ -210,7 +320,9 @@ impl Desktop {
                 self.runtime.clone(),
                 window,
                 cx,
-            )
+            );
+            editor.session = Some(session);
+            editor
         });
         cx.subscribe_in(
             &editor,

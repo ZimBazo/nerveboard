@@ -7,6 +7,10 @@ publish.workspace = true
 
 [features]
 native-tests = ["gpui-kit/driver"]
+isolated-test-identity = []
+
+[build-dependencies]
+serde_json.workspace = true
 
 [dependencies]
 anyhow.workspace = true
@@ -14,9 +18,9 @@ chrono = { version = "0.4", features = ["clock"] }
 futures-util.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
 nerveboard-client.workspace = true
 nerveboard-core.workspace = true
-nerveboard-links = { path = "../../crates/links" }
 nerveboard-live = { path = "../../crates/live" }
 nerveboard-mods = { path = "../../crates/mods" }
 nerveboard-nervbot = { path = "../../crates/nervbot" }
@@ -28,6 +32,14 @@ uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
+
+[dev-dependencies]
+nerveboard-sync.workspace = true
+tokio-tungstenite.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }

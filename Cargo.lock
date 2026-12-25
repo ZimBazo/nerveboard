@@ -2813,52 +2813,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpdoc-core"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0c7cfdd50595469e14fdf0ed472fb351b4d520b211933b7d54d42b2b7f81319"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gpdoc-plugin"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04824279de7b536e26506ded881fc6ad4b8904653d54446e7b19d22b79f3ce99"
-dependencies = [
- "gpdoc-core",
- "regex",
-]
-
-[[package]]
-name = "gpdoc-plugin-collaboration"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cce8d8bc37aca523613aa327c5301ecc7f2a47c562c4d1774e94b335564f7b89"
-dependencies = [
- "getrandom 0.3.4",
- "getrandom 0.4.4",
- "gpdoc-plugin",
- "once_cell",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "y-octo",
-]
-
-[[package]]
-name = "gpdoc-plugin-paragraph"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1729fef767f6a3d99b8e2bb76671dbc80fa0995fe5da15c4a30982e2b30febba"
-dependencies = [
- "gpdoc-plugin",
-]
-
-[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5290,13 +5244,15 @@ dependencies = [
  "futures-util",
  "gpui",
  "gpui-kit",
+ "gpui_platform_apple",
+ "icu_segmenter",
  "nerveboard-client",
  "nerveboard-core",
- "nerveboard-links",
  "nerveboard-live",
  "nerveboard-mods",
  "nerveboard-nervbot",
  "nerveboard-outbox",
+ "nerveboard-sync",
  "nerveboard-whiteboard",
  "security-framework",
  "serde",
@@ -5304,6 +5260,8 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "url",
  "uuid",
 ]
 
@@ -5316,12 +5274,12 @@ dependencies = [
  "futures-util",
  "nerveboard-client",
  "nerveboard-core",
- "nerveboard-links",
  "nerveboard-live",
  "nerveboard-outbox",
  "nerveboard-server",
  "nerveboard-sync",
  "nerveboard-whiteboard",
+ "serde_json",
  "sqlx",
  "tempfile",
  "tokio",
@@ -5346,7 +5304,9 @@ dependencies = [
  "nerveboard-core",
  "nerveboard-outbox",
  "nerveboard-sync",
+ "rusqlite",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "uuid",
@@ -5417,17 +5377,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "y-octo",
 ]
 
 [[package]]
 name = "nerveboard-sync"
 version = "0.1.0"
 dependencies = [
- "gpdoc-plugin",
- "gpdoc-plugin-collaboration",
- "gpdoc-plugin-paragraph",
- "similar",
+ "nerveboard-core",
  "thiserror 2.0.21",
+ "uuid",
  "y-octo",
 ]
 
@@ -10782,8 +10741,6 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 [[package]]
 name = "y-octo"
 version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f545545da7703535ab0fdce22d6006c91a1e4b159ba863f2f5d3edb90d4d98"
 dependencies = [
  "ahash",
  "arbitrary",

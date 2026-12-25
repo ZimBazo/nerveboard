@@ -16,21 +16,38 @@ pub struct Config {
 
 use crate::profile::Profile;
 
+#[cfg(all(target_os = "macos", feature = "isolated-test-identity"))]
+pub(crate) mod vault;
+
+trait Vault {
+    fn get(&mut self, cfg: &Config) -> Result<String>;
+    fn put(&mut self, cfg: &Config, key: &str) -> Result<()>;
+    fn delete(&mut self, cfg: &Config) -> Result<()>;
+    fn validate(&mut self, _: Option<&Config>, _: Option<&Config>, _: Option<&str>) -> Result<()> {
+        Ok(())
+    }
+}
+
 pub fn environment() -> bool {
     ["NERVBOT_BASE_URL", "NERVBOT_MODEL", "NERVBOT_API_KEY"]
         .iter()
-        .any(|k| std::env::var_os(k).is_some())
+        .any(|k| std::env::var_os(k).is_some_and(|v| !crate::identity::ISOLATED || !v.is_empty()))
 }
 
 impl Profile {
     fn account(&self, cfg: &Config) -> String {
-        format!(
-            "{:x}",
-            Sha256::digest(format!("{}\n{}\n{}", self.0, cfg.url, cfg.key_id))
-        )
+        self.key_account(&cfg.url, cfg.key_id)
+    }
+
+    fn key_account(&self, url: &str, id: Uuid) -> String {
+        format!("{:x}", Sha256::digest(format!("{}\n{url}\n{id}", self.0)))
     }
 
     pub fn read(&self) -> Result<Option<Config>> {
+        #[cfg(all(target_os = "macos", feature = "isolated-test-identity"))]
+        if std::env::var_os("NERVEBOARD_TEST_KEYCHAIN").is_some() {
+            vault::check_profile(self)?;
+        }
         match fs::read(self.settings_path("nervbot-v1")?) {
             Ok(bytes) => Ok(Some(
                 serde_json::from_slice(&bytes).context("Повреждены настройки NervBot.")?,
@@ -41,24 +58,45 @@ impl Profile {
     }
 
     pub fn load(&self) -> Result<Option<NervBot>> {
+        if !crate::identity::bot_enabled() {
+            return Ok(None);
+        }
         if environment() {
+            crate::identity::bot_url(&std::env::var("NERVBOT_BASE_URL").unwrap_or_default())?;
+            crate::identity::synthetic_key(&std::env::var("NERVBOT_API_KEY").unwrap_or_default())?;
             return NervBot::from_env().map(Some);
         }
         let Some(cfg) = self.read()?.filter(|c| c.enabled) else {
             return Ok(None);
         };
-        let key = vault::get(&self.account(&cfg))?;
+        let key = self.key(Some(&cfg), &cfg.url, String::new())?;
         NervBot::new(&cfg.url, &cfg.model, &key).map(Some)
     }
 
     pub fn key(&self, saved: Option<&Config>, url: &str, input: String) -> Result<String> {
+        crate::identity::bot_url(url)?;
         if !input.trim().is_empty() {
+            #[cfg(all(target_os = "macos", feature = "isolated-test-identity"))]
+            if std::env::var_os("NERVEBOARD_TEST_KEYCHAIN").is_some() {
+                vault::open(self)?;
+                vault::synthetic(input.trim())?;
+            }
+            crate::identity::synthetic_key(input.trim())?;
             return Ok(input.trim().to_owned());
         }
         let cfg = saved
             .filter(|cfg| cfg.url == url)
             .context("Введите API-ключ для этого адреса.")?;
-        vault::get(&self.account(cfg))
+        let mut vault = vault::open(self)?;
+        if crate::identity::ISOLATED {
+            ensure!(
+                self.read()?.as_ref() == Some(cfg),
+                "Настройки изменились. Откройте окно заново."
+            );
+        }
+        let key = vault.get(cfg)?;
+        crate::identity::synthetic_key(&key)?;
+        Ok(key)
     }
 
     pub fn save(
@@ -88,6 +126,7 @@ impl Profile {
         next: Option<Config>,
         key: Option<&str>,
     ) -> Result<()> {
+        let mut vault = vault::open(self)?;
         let path = self.settings_path("nervbot-v1")?;
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
@@ -101,25 +140,19 @@ impl Profile {
             self.read()?.as_ref() == previous,
             "Настройки изменились. Откройте окно заново."
         );
+        vault.validate(previous, next.as_ref(), key)?;
         if let Some(cfg) = &next {
             let mut file = tempfile::NamedTempFile::new_in(dir)?;
             file.write_all(&serde_json::to_vec(cfg)?)?;
             file.as_file().sync_all()?;
-            let account = self.account(cfg);
-            if let Some(key) = key {
-                vault::put(&account, key)?;
-            }
-            if let Err(e) = file.persist(path) {
-                if key.is_some() {
-                    let _ = vault::delete(&account);
-                }
-                return Err(e.into());
-            }
+            persist(&mut vault, cfg, key, || {
+                file.persist(path).map(|_| ()).map_err(Into::into)
+            })?;
         }
         if let Some(old) = previous
             && next.as_ref().is_none_or(|c| c.key_id != old.key_id)
         {
-            vault::delete(&self.account(old))?;
+            vault.delete(old)?;
         }
         if next.is_none() {
             fs::remove_file(self.settings_path("nervbot-v1")?)?;
@@ -128,45 +161,89 @@ impl Profile {
     }
 }
 
-#[cfg(target_os = "macos")]
+fn persist(
+    vault: &mut impl Vault,
+    cfg: &Config,
+    key: Option<&str>,
+    save: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if let Some(key) = key {
+        vault.put(cfg, key)?;
+    }
+    if let Err(error) = save() {
+        if key.is_some() {
+            vault
+                .delete(cfg)
+                .context("Не удалось откатить запись ключа.")?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", not(feature = "isolated-test-identity")))]
 mod vault {
-    use anyhow::{Context, Result};
+    use super::*;
     use security_framework::passwords::*;
-    const SERVICE: &str = "Nervboard.NervBot.v1";
-    pub fn get(account: &str) -> Result<String> {
-        let bytes = get_generic_password(SERVICE, account)
-            .context("Не удалось прочитать ключ из Keychain.")?;
-        String::from_utf8(bytes).context("Неверный формат ключа.")
+    pub(super) fn open(profile: &Profile) -> Result<impl Vault + '_> {
+        crate::identity::keychain_service()?;
+        Ok(profile)
     }
-    pub fn put(account: &str, key: &str) -> Result<()> {
-        set_generic_password(SERVICE, account, key.as_bytes())
+    impl Vault for &Profile {
+        fn get(&mut self, cfg: &Config) -> Result<String> {
+            let bytes =
+                get_generic_password(crate::identity::keychain_service()?, &self.account(cfg))
+                    .context("Не удалось прочитать ключ из Keychain.")?;
+            String::from_utf8(bytes).context("Неверный формат ключа.")
+        }
+        fn put(&mut self, cfg: &Config, key: &str) -> Result<()> {
+            crate::identity::synthetic_key(key)?;
+            set_generic_password(
+                crate::identity::keychain_service()?,
+                &self.account(cfg),
+                key.as_bytes(),
+            )
             .context("Не удалось сохранить ключ в Keychain.")
-    }
-    pub fn delete(account: &str) -> Result<()> {
-        match delete_generic_password(SERVICE, account) {
-            Err(e) if e.code() == -25300 => Ok(()),
-            r => r.context("Не удалось удалить прежний ключ из Keychain."),
+        }
+        fn delete(&mut self, cfg: &Config) -> Result<()> {
+            match delete_generic_password(crate::identity::keychain_service()?, &self.account(cfg))
+            {
+                Err(e) if e.code() == -25300 => Ok(()),
+                r => r.context("Не удалось удалить прежний ключ из Keychain."),
+            }
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod vault {
-    use anyhow::{Result, bail};
-    pub fn get(_: &str) -> Result<String> {
-        bail!("Keychain доступен только на macOS.")
+    use super::*;
+    use anyhow::bail;
+    pub(super) fn open(_: &Profile) -> Result<()> {
+        bail!("Keychain отключён.")
     }
-    pub fn put(_: &str, _: &str) -> Result<()> {
-        bail!("Keychain доступен только на macOS.")
-    }
-    pub fn delete(_: &str) -> Result<()> {
-        bail!("Keychain доступен только на macOS.")
+    impl Vault for () {
+        fn get(&mut self, _: &Config) -> Result<String> {
+            bail!("Keychain отключён.")
+        }
+        fn put(&mut self, _: &Config, _: &str) -> Result<()> {
+            bail!("Keychain отключён.")
+        }
+        fn delete(&mut self, _: &Config) -> Result<()> {
+            bail!("Keychain отключён.")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rust_tests_refuse_all_vault_operations_before_the_os() {
+        let profile = Profile::new("http://127.0.0.1:49152", Uuid::now_v7());
+        assert!(vault::open(&profile).is_err());
+    }
+
     #[test]
     fn key_binding_includes_account_server_and_provider() {
         let user = Uuid::now_v7();

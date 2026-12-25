@@ -16,6 +16,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 serde_json.workspace = true
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
