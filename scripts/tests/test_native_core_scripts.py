@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -319,7 +319,7 @@ class NativeCoreScriptTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         page = "019b2be7-1234-7000-8000-0123456789ac"
         saved = {"page": {"id": page}, "update": [1, 2, 3]}
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE outbox (id TEXT)")
             db.execute("CREATE TABLE outbox_local (server TEXT,page_id BLOB,snapshot BLOB,draft TEXT,user_id BLOB)")
             db.execute("INSERT INTO outbox_local VALUES (?,?,?,NULL,?)",
@@ -336,13 +336,11 @@ class NativeCoreScriptTests(unittest.TestCase):
                           "UPDATE outbox_local SET snapshot=X'01'",
                           "UPDATE outbox_local SET draft='memory is not acknowledged'",
                           "INSERT INTO outbox VALUES ('pending')"):
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute(statement)
-                # Make the negative fixture visible to the read-only proof connection.
-                db.commit()
             with self.subTest(statement=statement), self.assertRaises(RuntimeError):
                 typing.disk_proof(profile, "127.0.0.1:49152", saved)
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("DELETE FROM outbox")
                 db.execute("UPDATE outbox_local SET server=?,page_id=?,snapshot=?,draft=NULL,user_id=?",
                            ("http://127.0.0.1:49152", uuid.UUID(page).bytes, bytes(saved["update"]), uuid.UUID(user).bytes))

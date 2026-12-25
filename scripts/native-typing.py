@@ -9,6 +9,7 @@ import json
 import sqlite3
 import sys
 import uuid
+from contextlib import closing
 from importlib import import_module
 
 sys.dont_write_bytecode = True
@@ -29,7 +30,7 @@ def disk_proof(profile, address, saved):
     wal = path.with_name(path.name + "-wal")
     if wal.exists() and wal.stat().st_size:
         raise RuntimeError("Exited burst writer left a non-checkpointed WAL; cannot inspect immutable main file")
-    with sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         rows = db.execute("SELECT server,page_id,snapshot,draft,user_id FROM outbox_local").fetchall()
         pending = db.execute("SELECT count(*) FROM outbox").fetchone()[0]
     if (pending or len(rows) != 1 or rows[0][0] != "http://" + address
