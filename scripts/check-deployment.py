@@ -11,7 +11,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from websockets.sync.client import connect
+from block_pushes import check_applied, check_open, check_snapshot, generate, message
 
 
 def docker(*args, data=None):
@@ -57,6 +57,8 @@ class Endpoint:
         return self.request("/api/v1/" + path, *args, **kwargs)
 
     def socket(self, page, token):
+        from websockets.sync.client import connect
+
         return connect(
             f"wss://127.0.0.1:{self.port}/api/v1/pages/{page}/sync",
             ssl=self.tls,
@@ -65,6 +67,22 @@ class Endpoint:
             close_timeout=2,
             additional_headers={"Authorization": f"Bearer {token}"},
         )
+
+
+def write_page(api, page, writer, initial, changes, *, observer=None):
+    with ExitStack() as stack:
+        ws = stack.enter_context(api.socket(page["id"], writer))
+        check_open(ws, page, initial)
+        if observer is not None:
+            reader = stack.enter_context(api.socket(page["id"], observer))
+            check_open(reader, page, initial)
+        for revision, push in enumerate(changes["pushes"], 1):
+            ws.send(message(push))
+            check_applied(json.loads(ws.recv(timeout=5)), push, revision)
+            if observer is not None:
+                check_applied(json.loads(reader.recv(timeout=5)), push, revision)
+    saved = api.api("pages/" + page["id"], writer)
+    check_snapshot(saved, page, len(changes["pushes"]), changes["snapshot"])
 
 
 def certificate(directory):
@@ -171,7 +189,7 @@ def exercise(old, new, directory, network, db, db_password):
         )
 
     def state(api, token):
-        return {
+        saved = {
             path: api.api(path, token)
             for path in (
                 "workspaces",
@@ -185,6 +203,8 @@ def exercise(old, new, directory, network, db, db_password):
                 space + "/board",
             )
         }
+        check_snapshot(saved[page], minutes, 2, fixture["pilot"]["snapshot"])
+        return saved
 
     def verify(api, expected):
         error = api.api(
@@ -202,22 +222,10 @@ def exercise(old, new, directory, network, db, db_password):
         for key in expected:
             assert actual[key] == expected[key], key
         assert api.api(issue, tokens[1]) == expected[issue]
-        with api.socket(page_id, tokens[1]) as ws:
-            assert json.loads(ws.recv(timeout=5))["snapshot"] == expected[page]
+        with api.socket(minutes["id"], tokens[1]) as ws:
+            check_open(ws, minutes, fixture["pilot"]["snapshot"], revision=2)
         print("403 registration_disabled, both logins, team, note, issue, board and WSS OK")
         return tokens
-
-    def push(api, target, token, text):
-        assert len(text) < 128
-        # Yjs V1: one short string inserted into the built-in XmlText (0, 1).
-        update = [1, 1, 1, 0, 4, 0, 0, 1, len(text), *text, 0]
-        with api.socket(target, token) as ws:
-            assert json.loads(ws.recv(timeout=5))["snapshot"]["page"]["revision"] == 0
-            change = str(uuid.uuid4())
-            ws.send(json.dumps(dict(type="push", change_id=change, update=update)))
-            result = json.loads(ws.recv(timeout=5))
-            assert result.get("change_id") == change and result["revision"] == 1, result
-        return change
 
     with serve(old, True) as api:
         token = api.api("auth/register", email=owner, password=password, display_name="Owner")["token"]
@@ -226,11 +234,12 @@ def exercise(old, new, directory, network, db, db_password):
         space = "spaces/" + api.api(workspace + "/spaces", token, name="Pilot")["id"]
         for base in (workspace, space):
             api.api(base + "/members", token, email=viewer, role="viewer")
-        page_id = api.api(space + "/pages", token, title="Minutes")["id"]
-        page = "pages/" + page_id
+        minutes = api.api(space + "/pages", token, title="Minutes")
+        page = "pages/" + minutes["id"]
         task = api.api(space + "/issues", token, title="Release", status="todo")
+        fixture = generate("deployment", task["id"])
         issue = "issues/" + task["id"]
-        api.api(
+        card = api.api(
             space + "/board",
             token,
             id=str(uuid.uuid4()),
@@ -238,10 +247,9 @@ def exercise(old, new, directory, network, db, db_password):
             width=2.5,
             kind={"type": "issue", "at": {"x": 180, "y": 140}, "issue_id": task["id"]},
         )
-        text = f"Pilot [[issue:{task['id']}]]".encode()
-        push(api, page_id, token, text)
+        write_page(api, minutes, token, fixture["initial"], fixture["pilot"])
         before = state(api, token)
-        assert text in bytes(before[page]["update"]) and len(before[space + "/board"]) == 1
+        assert card["kind"]["issue_id"] == task["id"] and before[space + "/board"] == [card]
     with serve(old) as api:
         verify(api, before)
     original = backup(source)
@@ -262,11 +270,8 @@ def exercise(old, new, directory, network, db, db_password):
     restore(current, "pilot_restore")
     with serve(new, database="pilot_restore") as api:
         writer, observer = verify(api, after)
-        target = api.api(space + "/pages", writer, title="Restored only")["id"]
-        with api.socket(target, observer) as ws:
-            assert json.loads(ws.recv(timeout=5))["snapshot"]["page"]["revision"] == 0
-            change = push(api, target, writer, b"Restored")
-            assert json.loads(ws.recv(timeout=5))["change_id"] == change
+        target = api.api(space + "/pages", writer, title="Restored only")
+        write_page(api, target, writer, fixture["initial"], fixture["restored"], observer=observer)
         print("Restored database accepts edits and broadcasts them via WSS")
     with serve(new) as api:
         verify(api, after)
