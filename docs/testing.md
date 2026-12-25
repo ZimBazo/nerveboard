@@ -19,6 +19,70 @@
 
 Подготовленный persistent v1 LiveNote проверяется без PostgreSQL/GUI: `cargo test --offline --locked -p nerveboard-live -p nerveboard-outbox -p nerveboard-sync`. [B3.3 mock-тесты](../crates/live/tests/live/blocks/persistent.rs) используют loopback-порты и явные временные SQLite-профили, не системный профиль или Keychain. Unix-тест настоящей ошибки SQLite-записи требует `python3`: в отдельном дочернем процессе задаёт `RLIMIT_FSIZE=128 КиБ` и игнорирует `SIGXFSZ`, чтобы получить `disk I/O error`, а не заполнить диск/убить тест. Ограничение не меняет родительский процесс; после его завершения проверяется отсутствие обеих половин пары. Это не моделирование отказа питания или накопителя. Прежние B2/recovery/storage/outbox-тесты остаются в общем прогоне; границы приёмки — [editor](editor.md#persistent-block-open-и-transport-b33).
 
+## Единая приёмка редактора B9
+
+### Автономный прогон B9.1
+
+Зафиксируйте `git rev-parse HEAD`, `git status --short`, версии инструментов и свободное место. Проверяйте ревизию и входные файлы до и после каждого этапа. Если с тех пор менялись только документы, укажите оба хеша Git. Сверьте `git diff --name-only <база> HEAD`, рабочее дерево и индекс, затем перечень и SHA-256 всех файлов из `git ls-files --cached --others --exclude-standard -z` без `*.md` с исходным списком. Если код, тесты, зависимости или конфигурация изменились, зафиксируйте новую базу и перепроверьте её.
+
+Из корня копии без подключения к PostgreSQL и без окон выполните команды ниже. Для тестов с локальными заглушками нужны свободные порты loopback. Сохраните журналы, коды выхода и имена пропущенных тестов. [Итоги на исходной ревизии](handoff.md#автономные-проверки-b91).
+
+```bash
+(
+  set -e
+  export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
+  cargo fmt --all --check
+  cargo clippy --offline --locked --workspace --all-targets -- -D warnings
+  cargo clippy --offline --locked --workspace --all-targets --features nerveboard-desktop/native-tests -- -D warnings
+  cargo clippy --offline --locked --workspace --all-targets --features nerveboard-desktop/native-tests,nerveboard-desktop/isolated-test-identity -- -D warnings
+  cargo test --offline --locked --workspace
+  cargo test --offline --locked -p nerveboard-desktop --features native-tests
+  cargo test --offline --locked -p nerveboard-desktop --features native-tests,isolated-test-identity
+  python3 -B -W always::ResourceWarning -m unittest discover -s scripts/tests -v
+  python3 -B -c 'import ast, pathlib; [ast.parse(p.read_text(), filename=str(p)) for p in pathlib.Path("scripts").rglob("*.py")]'
+  for script in scripts/*.sh; do bash -n "$script"; done
+  docker compose --env-file .env.example -p nerveboard2 --profile server config --quiet
+)
+```
+
+Проверьте отсутствие `ResourceWarning` в журнале Python. Из шести пропущенных тестов `nerveboard-sync` пять требуют release. [Замер переноса группы](../crates/sync/tests/block_group_cost.rs) запускайте отдельно с `--nocapture`. Запишите для каждого прогона ревизию и время.
+
+### Серверный прогон B9.2
+
+После отдельного согласования выделите новый локальный PostgreSQL 18 с синтетической ролью, правом создавать схемы и отдельной БД с суффиксом `_test`. В окружении дочерних процессов исключите посторонние `PG*`, `DATABASE_URL` и `RECOVERY_*`. Задайте явный `TEST_DATABASE_URL` без параметров и фрагмента. До подключения сверьте адрес loopback, порт, имя роли и БД со своим новым экземпляром. [Тест передачи владения](../apps/server/tests/space_transfer.rs) сам проверяет только суффикс БД. [Сетевой набор](../crates/e2e/tests/network/main.rs) проверяет также адрес и отдельный `search_path`. Адрес с паролем в отчёт не включайте.
+
+```bash
+CARGO_INCREMENTAL=0 cargo test --offline --locked -p nerveboard-server --test space_transfer -- --ignored
+CARGO_INCREMENTAL=0 cargo test --offline --locked -p nerveboard-e2e -- --ignored
+```
+
+Ожидается один серверный тест через Router и 17 [сетевых тестов](../crates/e2e/README.md) с сервером на локальном порту. Из них 7 проверяют страницы, 3 восстановление, 2 совместное редактирование, 3 задачи и 2 ссылки. Убедитесь, что временные схемы сняты и `public` пуст. Даже при ошибке остановите только свой экземпляр, проверьте процессы, PID-файл и порт. Сохраните каталог и журналы прогона.
+
+### Окна и границы покрытия B9
+
+После отдельного согласования окон нужны собственная тестовая БД, `psql`, сервер и [отладочный пакет с тестовой идентичностью](#native-identity-b63a) с той же ревизии кода. Сверьте подпись, драйвер и хеши. Для каждого запуска используйте новые синтетические профили. В таблице приведены имена для `python3 -B scripts/native-<имя>.py`. Подготовка и ссылки на сценарии — в [README](../README.md#проверки-для-разработчиков).
+
+| Группа | Сценарии |
+| --- | --- |
+| Вход, ввод, два клиента | `first-run`, `smoke`, `typing`, `duo` |
+| Типы, оформление и перенос | `block-kinds`, `bold`, `block-groups` |
+| Связь, потеря подтверждения, отказ и решение | `recovery`, `recovery-before-ack`, `recovery-refusal`, `recovery-resolution` |
+| Задачи, ссылки, архив | `issue-link`, `issue-create`, `issue-concurrent`, `issue-restart`, `issue-assignee`, `archive`, `task-cycle` |
+| Настройки, права и локальные данные | `settings-roles`, `server-switch`, `mods` |
+
+[Перенос с обрывом связи](roadmap.md#1-блочный-редактор-заметок) покрыт по частям.
+
+- В [offline_edit_survives_restart](../crates/e2e/tests/network/recovery.rs) первый клиент без сети вставляет текст, делит и переносит блок. Коллега изменяет исходный текст, пока первый процесс выключен. После перезапуска проверяются блоки и порядок на клиенте и сервере, ID и байты трёх правок, снятие очереди. [Два LiveNote](../crates/e2e/tests/network/live.rs) отдельно проверяют одновременный перенос и чужой ввод при работающей связи.
+- [recovery](../scripts/native-recovery.py) сверяет ввод двух участников в одном блоке при обрыве, отмену и повтор после подключения, перезапуск после подтверждений.
+- [block-groups](../scripts/native-block-groups.py) сверяет перенос группы клавиатурой и мышью при работающей связи, последующий ввод коллеги, отмену, повтор и перезапуск. Для приёмки в двух окнах остаётся объединить перенос, встречный ввод и обрыв в одном сценарии.
+
+### Что требует отдельной подготовки
+
+Полный [accept-macos.sh](../scripts/accept-macos.sh) пока не запускать. Он проверяет продуктовую упаковку, доступность БД, вызывает [check.sh](../scripts/check.sh) с серверным и сетевым наборами, тестирует desktop с `native-tests`, собирает бинарники, перебирает все 24 файла `native-*.py` без аргументов и проверяет развёртывание. Скрипт пропускает строгий Clippy, тесты Python и тесты desktop с обеими фичами. Для окон скрипту нужно собирать и сверять свежий пакет через `bash scripts/package-macos.sh --test-identity`, предварительно сохранив прежний пакет, и явно выбирать согласованные сценарии.
+
+- [native-bundle](../scripts/native-bundle.py) содержит вспомогательные функции Launch Services. Запуск файла сам по себе ничего не проверяет. [NervBot](#nervbot-b67b) безусловно отказывает до старта. Для проверки Keychain нужна штатно подписанная тестовая сборка с нужными правами. [Большая отмена](#большая-отмена-b66b) требует отдельного разрешения, аргумента `--oversized-undo`, файла из примера Rust и `websockets` 15.
+- [Восемь аккаунтов](../scripts/native-pilot-team.py) используют WebSocket без окон. В этом сценарии и в [проверке развёртывания](../scripts/check-deployment.py) вручную собраны пакеты для прежнего XmlText (0, 1). Их нужно заменить на блочные v1 с [исходным `roots=["p"]`](../crates/sync/src/blocks/mod.rs). В архиве `git archive` для сборки сервера отсутствует `vendor/y-octo/`, который требует [Dockerfile](../Dockerfile). Путь обновления с `549a41b` пересмотреть с учётом [чистого старта](adr/0004-block-editor.md). Проверки поставки Linux ARM64 с Docker, HTTPS и восстановлением из копии, системных функций macOS и [двух Mac](acceptance-macos.md) остаются отдельными.
+
 ## Жирное начертание в LiveNote B7.2c
 
 `CARGO_INCREMENTAL=0 cargo test --offline --locked -p nerveboard-live --test live blocks::persistent::bold::` — [сценарии одного и нескольких блоков](../crates/live/tests/live/blocks/bold.rs) с временной SQLite и локальным WebSocket. Для каждой правки сверяются пакет и снимок с `merge_snapshot`, при потере ACK — ID, байты и порядок повторной отправки. После ввода коллеги проверяются обе копии, ссылка и направление выделения при отмене и повторе. Отказы и выделение одних разделителей проверяются с неподтверждённым пакетом и обеими непустыми ветками истории. Архив, остановленная сессия и удержанная очередь входят в общий прогон `nerveboard-live`.
