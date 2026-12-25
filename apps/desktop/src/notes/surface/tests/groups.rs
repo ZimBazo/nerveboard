@@ -2,7 +2,7 @@ use super::*;
 use gpui::Modifiers;
 use nerveboard_live::BlockKind::*;
 
-fn section(access: BlockAccess) -> (Harness, LiveNote) {
+pub(super) fn section(access: BlockAccess) -> (Harness, LiveNote) {
     Harness::open_seeded(access, true, |peer| {
         let mut id = "p".to_owned();
         for (kind, text) in [
@@ -132,7 +132,7 @@ fn group_tracks_ids_but_never_adopts_intervening_or_deleted_rows(cx: &mut TestAp
     }
 }
 
-fn sync_once(note: &NoteWindow, cx: &mut TestAppContext, harness: &mut Harness) {
+pub(super) fn sync_once(note: &NoteWindow, cx: &mut TestAppContext, harness: &mut Harness) {
     note.frame(cx, |window, cx| {
         note.surface.update(cx, |s, _| {
             assert!(s.focus.is_focused(window));

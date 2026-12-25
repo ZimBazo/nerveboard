@@ -2,7 +2,7 @@
 mod bold;
 mod clipboard;
 mod groups;
-pub(super) use groups::GroupAction;
+mod handles;
 mod model;
 mod paint;
 #[cfg(all(test, feature = "native-tests"))]
@@ -11,6 +11,7 @@ mod tests;
 use gpui::{prelude::*, *};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::{Sizable, button::Button};
+pub(super) use groups::GroupAction;
 use model::Input;
 use nerveboard_live::LiveNote;
 use nerveboard_live::{BlockAnchor, BlockCommand, BlockKind, DisplayedRevision};
@@ -75,6 +76,7 @@ pub(crate) struct BlockSurface {
 
 enum PointerTarget {
     Task(Uuid),
+    Handle(handles::Press),
     Bold(Box<bold::Target>),
     Checkbox {
         displayed: DisplayedRevision,
@@ -164,6 +166,7 @@ impl BlockSurface {
         cx.observe_window_activation(window, |surface, window, cx| {
             surface.window_blurred = !window.is_window_active();
             surface.cancel_bold_press();
+            surface.cancel_handle();
             cx.notify();
         })
         .detach();
@@ -263,6 +266,7 @@ impl BlockSurface {
 
     pub(crate) fn set_writable(&mut self, writable: bool, cx: &mut Context<Self>) {
         self.pressed = None;
+        self.dragging = false;
         self.layout.clear();
         self.live.set_access(if writable {
             nerveboard_live::BlockAccess::ReadWrite
@@ -390,7 +394,7 @@ impl BlockSurface {
 
     pub(crate) fn move_current(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
         if self.group.is_some() {
-            if self.can_move(down)
+            if self.input.structural_ready()
                 && let Some(index) = self.move_destination(down)
             {
                 self.move_group(index, window, cx);
@@ -447,6 +451,7 @@ impl BlockSurface {
         cx: &mut Context<Self>,
     ) {
         self.group = None;
+        self.cancel_handle();
         self.cancel_bold_press();
         self.group_error = None;
         self.bold_refused = false;
@@ -601,22 +606,15 @@ impl BlockSurface {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        window.request_virtual_keyboard();
         // Nearest insertion positions deliberately extend into whitespace. They
         // are caret targets, never evidence of hitting an embedded object.
         self.pressed = None;
         self.dragging = false;
         if let Some(row) = self.handle_at(event.position) {
-            if event.modifiers
-                == (Modifiers {
-                    shift: event.modifiers.shift,
-                    ..Default::default()
-                })
-            {
-                self.select_handle(row, event.modifiers.shift, window, cx);
-            }
+            self.press_handle(row, event, window, cx);
             return;
         }
+        window.request_virtual_keyboard();
         if event.modifiers == Modifiers::default() && event.click_count == 1 {
             if let Some((block, checked)) = self.checkbox_at(event.position) {
                 if self.mutation_ready()
@@ -664,6 +662,9 @@ impl BlockSurface {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dragging {
+            if self.drag_handle(event, cx) {
+                return;
+            }
             if let Some((target, down)) = &self.pressed {
                 if within_click(*down, event.position) && event.modifiers == Modifiers::default() {
                     return;
@@ -688,10 +689,14 @@ impl BlockSurface {
         let Some((target, down)) = self.pressed.take() else {
             return;
         };
-        if self.has_unsubmitted_input()
-            || event.modifiers != Modifiers::default()
-            || !within_click(down, event.position)
-        {
+        if self.has_unsubmitted_input() || event.modifiers != Modifiers::default() {
+            return;
+        }
+        if let PointerTarget::Handle(press) = target {
+            self.release_handle(press, down, event.position, window, cx);
+            return;
+        }
+        if !within_click(down, event.position) {
             return;
         }
         match target {
@@ -970,6 +975,10 @@ impl Render for BlockSurface {
                 }),
             )
             .on_action(cx.listener(|this, _: &CancelComposition, window, cx| {
+                if this.cancel_handle() {
+                    cx.notify();
+                    return;
+                }
                 this.group = None;
                 this.input.cancel_marked();
                 this.changed(window, cx);

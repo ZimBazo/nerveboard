@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod bold;
 mod groups;
+mod handles;
 mod kind;
 mod markers;
 mod rejection;

@@ -66,15 +66,21 @@ impl BlockSurface {
         Some((row, row))
     }
 
-    fn choose_rows(&mut self, anchor: usize, head: usize, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_rows(
+        &mut self,
+        anchor: usize,
+        head: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.has_unsubmitted_input() || !self.state().ready {
-            return;
+            return false;
         }
         let Some(view) = self.state().blocks.as_ref() else {
-            return;
+            return false;
         };
         let Some(rows) = view.blocks.get(anchor.min(head)..=anchor.max(head)) else {
-            return;
+            return false;
         };
         let group = Group {
             ids: rows.iter().map(|b| b.id.clone()).collect(),
@@ -84,12 +90,12 @@ impl BlockSurface {
         // keyboard focus when a selected row disappears.
         let point = (view.blocks[head].id.clone(), 0);
         let Some(at) = self.input.projection.offset(&point) else {
-            return;
+            return false;
         };
         if self.input.select(at..at, false, &self.live).is_err() {
             self.input.poll(&self.live);
             self.changed(window, cx);
-            return;
+            return false;
         }
         self.group = Some(group);
         self.pressed = None;
@@ -101,6 +107,7 @@ impl BlockSurface {
         window.notify_text_selection_changed(&self.focus);
         cx.emit(SurfaceChanged);
         cx.notify();
+        true
     }
 
     pub(super) fn choose_block(

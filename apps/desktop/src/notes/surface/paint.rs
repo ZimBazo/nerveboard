@@ -331,16 +331,25 @@ pub(super) fn rectangles(lines: &[Line], range: Range<usize>) -> Vec<Bounds<Pixe
     rectangles
 }
 
-fn handle(row: usize, selected: bool) -> AnyElement {
+fn handle(row: usize, selected: bool, writable: bool) -> AnyElement {
     div()
         .id(("block-handle", row))
         .test_support()
         .role(Role::Button)
         .aria_label(format!("Выделить блок {}", row + 1))
-        .tooltip(|window, cx| {
-            Tooltip::new("Выделить блок (⌘⇧L) · Shift для диапазона").build(window, cx)
+        .tooltip(move |window, cx| {
+            let hint = if writable {
+                "Выделить блок (⌘⇧L) · Shift для диапазона · Перетащите для переноса"
+            } else {
+                "Выделить блок (⌘⇧L) · Shift для диапазона"
+            };
+            Tooltip::new(hint).build(window, cx)
         })
-        .cursor(CursorStyle::PointingHand)
+        .cursor(if writable {
+            CursorStyle::OpenHand
+        } else {
+            CursorStyle::PointingHand
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -436,9 +445,13 @@ impl Element for Document {
         let surface = self.surface.read(cx);
         let mut lines = shape(surface, bounds.size.width, window);
         let enabled = surface.mutation_ready();
+        let writable = surface.input.structural_ready();
         let selection = surface.input.selected.clone();
         let mut markers = Vec::new();
-        let group = surface.group_range();
+        let group = surface
+            .drag_preview()
+            .map(|(range, _)| range)
+            .or_else(|| surface.group_range());
         let mut highlight = Vec::new();
         for line in &mut lines {
             line.bounds.origin += bounds.origin;
@@ -454,7 +467,7 @@ impl Element for Document {
             if let Some(area) = &mut line.handle {
                 area.origin += bounds.origin;
                 if window.content_mask().bounds.intersects(area) {
-                    let mut grip = handle(line.row, in_group);
+                    let mut grip = handle(line.row, in_group, writable);
                     grip.layout_as_root(area.size.map(AvailableSpace::Definite), window, cx);
                     grip.prepaint_at(area.origin, window, cx);
                     markers.push(grip);
@@ -519,8 +532,14 @@ impl Element for Document {
             cx,
         );
         let selection = surface.input.selected.clone();
-        let draw_caret =
-            surface.group.is_none() && selection.is_empty() && surface.focus.is_focused(window);
+        let preview = surface.drag_preview();
+        let draw_caret = preview.is_none()
+            && surface.group.is_none()
+            && selection.is_empty()
+            && surface.focus.is_focused(window);
+        let insertion = preview.and_then(|(source, position)| {
+            super::handles::gap(lines, &source, position, surface.scroll.bounds())
+        });
         for &rectangle in &document.highlight {
             window.paint_quad(fill(rectangle, rgb(TINT)));
         }
@@ -550,6 +569,10 @@ impl Element for Document {
         }
         for marker in &mut document.markers {
             marker.paint(window, cx);
+        }
+        if let Some((_, y)) = insertion {
+            let line = Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(2.)));
+            window.paint_quad(fill(line, rgb(ACCENT)));
         }
         if let Some(button) = &mut document.bold {
             button.paint(window, cx);
@@ -597,6 +620,7 @@ impl Element for Document {
                 }
                 surface.reveal = false;
             }
+            surface.scroll_drag(window);
             surface.layout = std::mem::take(lines);
         });
     }
