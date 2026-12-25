@@ -3,7 +3,7 @@ use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
 };
-use nerveboard_core::{CreateIssue, Issue, IssueStatus, MAX_ISSUE_TITLE_CHARS};
+use nerveboard_core::{ApiError, CreateIssue, Issue, IssueStatus, MAX_ISSUE_TITLE_CHARS};
 use uuid::Uuid;
 
 use super::Editor;
@@ -149,21 +149,22 @@ impl Editor {
             .runtime
             .spawn(async move { client.create_issue_once(space, request, &input).await });
         cx.spawn_in(window, async move |this, cx| {
-            let result = job.await.map_err(anyhow::Error::from).and_then(|result| result);
+            let result = job
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
             let _ = this.update_in(cx, |editor, window, cx| {
                 editor.links.creation.sending = false;
                 match result {
                     Ok(issue) => editor.issue_created(issue, window, cx),
                     Err(error) => {
-                        editor.links.creation.message = Some(format!(
-                            "Не удалось подтвердить создание задачи. {} Нажмите «Повторить создание».",
-                            crate::describe_error(&error)
-                        ));
+                        editor.links.creation.message = Some(creation_error(&error).into());
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -237,6 +238,18 @@ impl Editor {
     }
 }
 
+fn creation_error(error: &anyhow::Error) -> &'static str {
+    match error
+        .downcast_ref::<ApiError>()
+        .map(|api| api.code.as_str())
+    {
+        Some("forbidden") => "Для создания задачи запросите право записи в команде.",
+        Some("unauthorized" | "invalid_credentials") => "Войдите в аккаунт заново.",
+        Some("not_found") => "Команда недоступна. Проверьте права доступа.",
+        _ => "Не удалось подтвердить создание задачи. Нажмите «Повторить создание».",
+    }
+}
+
 fn selected_title(text: &str) -> String {
     text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|part| !part.is_empty())
@@ -247,4 +260,47 @@ fn selected_title(text: &str) -> String {
         .collect::<String>()
         .trim_end()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ApiError, creation_error};
+
+    #[test]
+    fn unconfirmed_creation_shows_the_retry_action_without_request_details() {
+        let diagnostic = "error decoding response body for url (http://127.0.0.1:49152/api/v1/spaces/test/issue-requests/test)";
+        let errors = [
+            anyhow::Error::msg(diagnostic),
+            ApiError {
+                code: "unexpected".into(),
+                message: diagnostic.into(),
+            }
+            .into(),
+        ];
+        for error in errors {
+            assert_eq!(
+                creation_error(&error),
+                "Не удалось подтвердить создание задачи. Нажмите «Повторить создание»."
+            );
+        }
+    }
+
+    #[test]
+    fn access_errors_explain_the_next_step_without_echoing_server_messages() {
+        for (code, expected) in [
+            (
+                "forbidden",
+                "Для создания задачи запросите право записи в команде.",
+            ),
+            ("unauthorized", "Войдите в аккаунт заново."),
+            ("invalid_credentials", "Войдите в аккаунт заново."),
+            ("not_found", "Команда недоступна. Проверьте права доступа."),
+        ] {
+            let error = ApiError {
+                code: code.into(),
+                message: "internal diagnostic".into(),
+            };
+            assert_eq!(creation_error(&error.into()), expected);
+        }
+    }
 }
