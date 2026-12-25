@@ -626,7 +626,7 @@ class OversizedUndoTests(unittest.TestCase):
         witness = self.exercise()
         self.assertEqual(witness["before"], witness["restored"])
         self.assertEqual([c.args[0] for c in self.a.command.call_args_list],
-                         ["click 314 239", "key cmd-a backspace", "key cmd-z"])
+                         ["click 762.0 239", "key cmd-a backspace", "key cmd-z"])
         self.b.command.assert_called_once_with('type "!"')
         self.a.click.assert_called_once_with("reset-block-draft")
         self.assertEqual([c.args[0] for c in self.a.element.call_args_list],
@@ -645,9 +645,10 @@ class OversizedUndoTests(unittest.TestCase):
 
     def test_large_undo_stops_before_select_all_if_surface_not_focused(self):
         self.surface.update(focused=False)
+        self.surface["bounds"].update(width=601)
         with self.assertRaisesRegex(RuntimeError, "focus"):
             self.exercise()
-        self.a.command.assert_called_once_with("click 314 239")
+        self.a.command.assert_called_once_with("click 602.5 239")
 
     def test_wrong_warning_is_not_dismissed(self):
         self.warning.update(label="Синхронизировано")

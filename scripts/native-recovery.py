@@ -312,9 +312,10 @@ def oversized_undo(a, b, snapshot, large_texts, *, ids, seeded):
             raise RuntimeError("Fixture seeding must not enter the editors' personal histories")
     if snapshot() != seeded:
         raise RuntimeError("Opening the editors changed the seeded snapshot")
-    # Kit targets a selector's center, far below the window for this paragraph.
+    # Aim at the first line, clear of the block handle on its left. The
+    # selector's vertical center is far below the window for this paragraph.
     bounds = a.element(smoke.NOTE_INPUT)["bounds"]
-    a.command(f"click {bounds['x'] + 12} {bounds['y'] + 12}")
+    a.command(f"click {bounds['x'] + bounds['width'] / 2} {bounds['y'] + 12}")
     if a.element(smoke.NOTE_INPUT)["focused"] is not True:
         raise RuntimeError("First-line click did not focus the oversized note")
     a.command("key cmd-a backspace")
