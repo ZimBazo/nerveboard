@@ -133,6 +133,7 @@ fn reader_reflows_only_the_formatted_prefix_and_its_task(_: &mut TestAppContext)
         .update(cx, |s, window, cx| {
             let x = task_bounds(&s.layout[0])[0].1.left();
             assert_eq!(task_bounds(&s.layout[1])[0].1.left(), x);
+            let advance = x - s.layout[0].bounds.left();
             let update = harness
                 .peer
                 .set_bold("p", second as u64..(second + at - 1) as u64, true)
@@ -141,7 +142,7 @@ fn reader_reflows_only_the_formatted_prefix_and_its_task(_: &mut TestAppContext)
             harness.apply_remote(&s.live, update);
             s.poll_live(window, cx);
             assert!(s.layout.is_empty());
-            x
+            advance
         })
         .unwrap();
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
@@ -149,7 +150,7 @@ fn reader_reflows_only_the_formatted_prefix_and_its_task(_: &mut TestAppContext)
     let bold = handle
         .update(cx, |s, _, _| {
             assert_eq!(s.layout[0].shaped.text, s.layout[1].shaped.text);
-            task_bounds(&s.layout[1])[0].1.left()
+            task_bounds(&s.layout[1])[0].1.left() - s.layout[1].bounds.left()
         })
         .unwrap();
     let fit = bold + TASK_WIDTH;
@@ -157,7 +158,7 @@ fn reader_reflows_only_the_formatted_prefix_and_its_task(_: &mut TestAppContext)
     let narrow = ((lower + fit) / 2.).floor();
     assert!(lower < narrow && narrow < fit);
     for (width, wrap) in [(narrow, true), (fit.ceil(), false)] {
-        cx.simulate_window_resize(handle.into(), size(width, px(300.)));
+        cx.simulate_window_resize(handle.into(), size(paint::HANDLE + width, px(300.)));
         cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
             .unwrap();
         handle
@@ -261,9 +262,10 @@ fn adjacent_tasks_fit_exactly_and_literal_object_stays_text(_: &mut TestAppConte
         peer.set_bold("p", 4..6, true)?;
         Ok(())
     });
-    let handle = cx.open_window(size(TASK_WIDTH * 2., px(400.)), |window, cx| {
-        BlockSurface::new(live, false, window, cx)
-    });
+    let handle = cx.open_window(
+        size(paint::HANDLE + TASK_WIDTH * 2., px(400.)),
+        |window, cx| BlockSurface::new(live, false, window, cx),
+    );
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
         .unwrap();
     handle
@@ -321,13 +323,13 @@ fn word_break_keeps_a_task_with_its_suffix_and_fallback_respects_clusters(_: &mu
         .update(cx, |s, _, _| {
             let line = &s.layout[0];
             let task = task_bounds(line)[0].1;
-            let width = task.right().ceil();
+            let width = (task.right() - line.bounds.left()).ceil();
             let full = line.shaped.unwrapped_layout.width;
-            assert!(width < full && full - task.left() < width);
+            assert!(width < full && full - (task.left() - line.bounds.left()) < width);
             width
         })
         .unwrap();
-    cx.simulate_window_resize(handle.into(), size(width, px(900.)));
+    cx.simulate_window_resize(handle.into(), size(paint::HANDLE + width, px(900.)));
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
         .unwrap();
     handle

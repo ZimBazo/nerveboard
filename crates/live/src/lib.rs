@@ -23,7 +23,7 @@ mod tests;
 mod transport;
 use commands::BlockEditor;
 pub use commands::{BlockAccess, BlockCommand, BlockKind, BlockState, DisplayedRevision};
-pub use nerveboard_sync::blocks::Anchor as BlockAnchor;
+pub use nerveboard_sync::blocks::{Anchor as BlockAnchor, Block};
 use nerveboard_sync::blocks::{Point, Selection};
 pub use storage::BlockStorage;
 use transport::Event;

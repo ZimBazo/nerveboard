@@ -3,7 +3,7 @@ mod tasks;
 use super::{BlockSurface, model::byte_at};
 use crate::ui::{ACCENT, Glyph, INK, MUTED, PAPER, TINT, icon};
 use gpui::{prelude::*, *};
-use gpui_kit::TestSupportExt;
+use gpui_kit::{TestSupportExt, component::tooltip::Tooltip};
 use nerveboard_live::BlockKind;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub(super) const LINE_HEIGHT: Pixels = px(26.);
 pub(super) const TASK_WIDTH: Pixels = px(28.);
+pub(super) const HANDLE: Pixels = px(30.);
 const GAP: Pixels = px(8.);
 const BODY_SIZE: Pixels = px(16.);
 const GUTTER: Pixels = px(34.); // 26 px target and an 8 px gap before the text
@@ -37,6 +38,8 @@ fn number_label(number: usize, window: &Window) -> ShapedLine {
 }
 
 pub(super) struct Line {
+    pub row: usize,
+    pub handle: Option<Bounds<Pixels>>,
     pub start: usize,
     pub bounds: Bounds<Pixels>,
     pub height: Pixels,
@@ -135,11 +138,12 @@ fn shape(surface: &BlockSurface, width: Pixels, window: &Window) -> Vec<Line> {
             .into_iter()
             .flat_map(|block| &block.tasks)
             .peekable();
-        let inset = match marker {
-            Some(Marker::Number(_)) => numbered_gutter,
-            Some(_) => GUTTER,
-            None => px(0.),
-        };
+        let inset = HANDLE
+            + match marker {
+                Some(Marker::Number(_)) => numbered_gutter,
+                Some(_) => GUTTER,
+                None => px(0.),
+            };
         let width = (width - inset).max(px(1.));
         let mut font = style.font();
         let (font_size, line_height) = match kind {
@@ -182,7 +186,19 @@ fn shape(surface: &BlockSurface, width: Pixels, window: &Window) -> Vec<Line> {
                     tasks::reserve(&mut shaped, &line_tasks, width);
                 }
                 let height = shaped.size(line_height).height;
+                let handle = (row_start == start
+                    && row_index < rows.len()
+                    && surface.state().ready
+                    && !surface.has_unsubmitted_input())
+                .then(|| {
+                    Bounds::new(
+                        point(px(0.), y + (line_height - LINE_HEIGHT) / 2.),
+                        size(LINE_HEIGHT, LINE_HEIGHT),
+                    )
+                });
                 lines.push(Line {
+                    row: row_index,
+                    handle,
                     start,
                     bounds: Bounds::new(point(inset, y), size(width, height)),
                     height: line_height,
@@ -315,6 +331,27 @@ pub(super) fn rectangles(lines: &[Line], range: Range<usize>) -> Vec<Bounds<Pixe
     rectangles
 }
 
+fn handle(row: usize, selected: bool) -> AnyElement {
+    div()
+        .id(("block-handle", row))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("Выделить блок {}", row + 1))
+        .tooltip(|window, cx| {
+            Tooltip::new("Выделить блок (⌘⇧L) · Shift для диапазона").build(window, cx)
+        })
+        .cursor(CursorStyle::PointingHand)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(LINE_HEIGHT)
+        .rounded(px(4.))
+        .text_color(rgb(if selected { ACCENT } else { MUTED }))
+        .hover(|this| this.bg(rgb(TINT)).text_color(rgb(INK)))
+        .child(icon(Glyph::GripVertical, 16.))
+        .into_any_element()
+}
+
 fn checkbox(start: usize, checked: bool, enabled: bool) -> AnyElement {
     let border = if checked { ACCENT } else { MUTED };
     div()
@@ -401,8 +438,28 @@ impl Element for Document {
         let enabled = surface.mutation_ready();
         let selection = surface.input.selected.clone();
         let mut markers = Vec::new();
+        let group = surface.group_range();
+        let mut highlight = Vec::new();
         for line in &mut lines {
             line.bounds.origin += bounds.origin;
+            let in_group = group
+                .as_ref()
+                .is_some_and(|range| range.contains(&line.row));
+            if in_group {
+                highlight.push(Bounds::new(
+                    point(bounds.left(), line.bounds.top()),
+                    size(bounds.size.width, line.bounds.size.height),
+                ));
+            }
+            if let Some(area) = &mut line.handle {
+                area.origin += bounds.origin;
+                if window.content_mask().bounds.intersects(area) {
+                    let mut grip = handle(line.row, in_group);
+                    grip.layout_as_root(area.size.map(AvailableSpace::Definite), window, cx);
+                    grip.prepaint_at(area.origin, window, cx);
+                    markers.push(grip);
+                }
+            }
             if let Some((_, checked, bounds)) = line.checkbox() {
                 let mut marker = checkbox(line.start, checked, enabled);
                 marker.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
@@ -433,11 +490,9 @@ impl Element for Document {
                 markers.push(marker);
             }
         }
-        let highlight = if selection.is_empty() {
-            Vec::new()
-        } else {
-            rectangles(&lines, selection)
-        };
+        if group.is_none() && !selection.is_empty() {
+            highlight = rectangles(&lines, selection);
+        }
         let bold = super::bold::button(&self.surface, &highlight, window, cx);
         PaintedDocument {
             lines,
@@ -464,7 +519,8 @@ impl Element for Document {
             cx,
         );
         let selection = surface.input.selected.clone();
-        let focused = surface.focus.is_focused(window);
+        let draw_caret =
+            surface.group.is_none() && selection.is_empty() && surface.focus.is_focused(window);
         for &rectangle in &document.highlight {
             window.paint_quad(fill(rectangle, rgb(TINT)));
         }
@@ -511,7 +567,7 @@ impl Element for Document {
             });
         }
         // The caret must remain visible at the start of an inline object too.
-        if selection.is_empty() && focused {
+        if draw_caret {
             for caret in rectangles(lines, selection) {
                 window.paint_quad(fill(caret, rgb(ACCENT)));
             }

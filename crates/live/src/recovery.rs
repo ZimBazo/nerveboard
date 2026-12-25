@@ -121,12 +121,17 @@ pub fn recover_blocks<'a>(
 }
 
 pub(super) fn readable(note: &blocks::Note) -> Result<String, Error> {
+    Ok(readable_blocks(&note.blocks()?))
+}
+
+/// Export visible text, expanding only genuine task embeds to stable references.
+pub fn readable_blocks(blocks: &[blocks::Block]) -> String {
     let mut text = String::new();
-    for (index, block) in note.blocks()?.into_iter().enumerate() {
+    for (index, block) in blocks.iter().enumerate() {
         if index != 0 {
             text.push('\n');
         }
-        let mut tasks = block.tasks.into_iter().peekable();
+        let mut tasks = block.tasks.iter().peekable();
         let mut offset = 0;
         for ch in block.text.chars() {
             if let Some((_, id)) = tasks.next_if(|(at, _)| *at == offset) {
@@ -137,5 +142,5 @@ pub(super) fn readable(note: &blocks::Note) -> Result<String, Error> {
             offset += ch.len_utf16() as u64;
         }
     }
-    Ok(text)
+    text
 }

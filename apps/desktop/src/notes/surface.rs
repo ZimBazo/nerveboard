@@ -1,5 +1,6 @@
 //! Native note input. LiveNote is the only document owner.
 mod bold;
+mod groups;
 mod model;
 mod paint;
 #[cfg(all(test, feature = "native-tests"))]
@@ -22,6 +23,8 @@ actions!(
         Copy,
         Paste,
         SelectAll,
+        SelectBlock,
+        SelectSection,
         ToggleBold,
         Left,
         Right,
@@ -51,6 +54,7 @@ actions!(
 pub(crate) struct BlockSurface {
     pub(super) live: LiveNote,
     input: Input,
+    group: Option<groups::Group>,
     focus: FocusHandle,
     window_blurred: bool,
     layout: Vec<paint::Line>,
@@ -108,6 +112,8 @@ impl BlockSurface {
             KeyBinding::new("cmd-c", Copy, Some("BlockSurface")),
             KeyBinding::new("cmd-v", Paste, Some("BlockSurface")),
             KeyBinding::new("cmd-a", SelectAll, Some("BlockSurface")),
+            KeyBinding::new("cmd-shift-l", SelectBlock, Some("BlockSurface")),
+            KeyBinding::new("cmd-shift-j", SelectSection, Some("BlockSurface")),
             KeyBinding::new("cmd-b", ToggleBold, Some("BlockSurface")),
             KeyBinding::new("left", Left, Some("BlockSurface")),
             KeyBinding::new("right", Right, Some("BlockSurface")),
@@ -174,6 +180,7 @@ impl BlockSurface {
         Self {
             live,
             input,
+            group: None,
             focus,
             window_blurred: false,
             layout: Vec::new(),
@@ -256,11 +263,12 @@ impl BlockSurface {
         });
         self.input.set_writable(writable);
         self.input.poll(&self.live);
+        self.reconcile_group();
         cx.notify();
     }
 
     pub(crate) fn mutation_ready(&self) -> bool {
-        self.input.structural_ready()
+        self.group.is_none() && self.input.structural_ready()
     }
 
     pub(super) fn current_block(&self) -> Option<(DisplayedRevision, String, BlockKind)> {
@@ -365,16 +373,21 @@ impl BlockSurface {
     }
 
     pub(crate) fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.group = None;
         self.input.history(false, &self.live);
         self.changed(window, cx);
     }
 
     pub(crate) fn redo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.group = None;
         self.input.history(true, &self.live);
         self.changed(window, cx);
     }
 
     pub(crate) fn move_current(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.group.is_some() {
+            return;
+        }
         self.input.move_current(down, &self.live);
         self.changed(window, cx);
     }
@@ -404,6 +417,7 @@ impl BlockSurface {
     }
 
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.reconcile_group();
         self.layout.clear(); // Native geometry must never answer for a previous projection.
         self.bold_refused = false;
         self.pressed = None;
@@ -422,6 +436,7 @@ impl BlockSurface {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.group = None;
         self.cancel_bold_press();
         self.bold_refused = false;
         if self.input.select(range, reversed, &self.live).is_ok() {
@@ -517,6 +532,10 @@ impl BlockSurface {
         if self.input.marked().is_some() {
             return;
         }
+        if self.group.is_some() {
+            self.step_group(down, extend, window, cx);
+            return;
+        }
         let head = self.head();
         let Some(rect) = paint::rectangles(&self.layout, head..head)
             .into_iter()
@@ -572,6 +591,17 @@ impl BlockSurface {
         // are caret targets, never evidence of hitting an embedded object.
         self.pressed = None;
         self.dragging = false;
+        if let Some(row) = self.handle_at(event.position) {
+            if event.modifiers
+                == (Modifiers {
+                    shift: event.modifiers.shift,
+                    ..Default::default()
+                })
+            {
+                self.select_handle(row, event.modifiers.shift, window, cx);
+            }
+            return;
+        }
         if event.modifiers == Modifiers::default() && event.click_count == 1 {
             if let Some((block, checked)) = self.checkbox_at(event.position) {
                 if self.mutation_ready()
@@ -764,6 +794,9 @@ impl EntityInputHandler for BlockSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.group.is_some() {
+            return;
+        }
         self.input.replace(range, text, &self.live);
         self.changed(window, cx);
     }
@@ -776,6 +809,9 @@ impl EntityInputHandler for BlockSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.group.is_some() {
+            return;
+        }
         self.input.mark(range, text, selected, &self.live);
         self.changed(window, cx);
     }
@@ -810,7 +846,7 @@ impl EntityInputHandler for BlockSurface {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.input.can_write()
+        self.group.is_none() && self.input.can_write()
     }
 }
 
@@ -834,9 +870,7 @@ impl Render for BlockSurface {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                if let Some(text) = this.input.projection.slice(this.input.selected.clone()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                this.copy_selection(cx);
             }))
             .on_action(cx.listener(|this, _: &Paste, window, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -846,6 +880,8 @@ impl Render for BlockSurface {
             .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
                 this.select(0..this.input.projection.len(), false, window, cx)
             }))
+            .on_action(cx.listener(Self::choose_block))
+            .on_action(cx.listener(Self::choose_section))
             .on_action(cx.listener(Self::toggle_bold))
             .on_action(cx.listener(|this, _: &Left, window, cx| {
                 this.move_horizontal(false, false, window, cx)
@@ -866,7 +902,9 @@ impl Render for BlockSurface {
                 cx.listener(|this, _: &Delete, window, cx| this.delete_text(true, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Enter, window, cx| {
-                this.input.enter(&this.live);
+                if this.group.take().is_none() {
+                    this.input.enter(&this.live);
+                }
                 this.changed(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Newline, window, cx| {
@@ -913,6 +951,7 @@ impl Render for BlockSurface {
                 }),
             )
             .on_action(cx.listener(|this, _: &CancelComposition, window, cx| {
+                this.group = None;
                 this.input.cancel_marked();
                 this.changed(window, cx);
             }))
