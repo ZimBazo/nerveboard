@@ -24,19 +24,24 @@ smoke = duo.smoke
 links = import_module("native-issue-link")
 TITLE = "Срок"
 NOTE = f"{TITLE} и документы"
+# InsertTask adds exactly one U+FFFC, no textual UUID token or extra space.
+LINKED = f"{TITLE}\ufffc{NOTE[len(TITLE):]}"
 
 
 @contextmanager
-def dropping_proxy(upstream, offline=None, *, relay=None):
+def dropping_proxy(upstream, offline=None, *, relay=None, concurrent=None):
     # Validate before creating a socket or forwarding any request.
     smoke.identity.local_url(f"http://{upstream}")
     endpoint = urlsplit(f"http://{upstream}")
     if endpoint.path:
         raise RuntimeError("Proxy upstream must be an explicit loopback authority, without a path")
     attempts = []
+    failures = []
+    put_lock = threading.Lock()
+    join_handlers = relay is not None or concurrent is not None
 
     class Handler(BaseHTTPRequestHandler):
-        timeout = 12 if relay is not None else None
+        timeout = 12 if join_handlers else None
 
         def log_message(self, *_):
             pass
@@ -46,12 +51,22 @@ def dropping_proxy(upstream, offline=None, *, relay=None):
                 return self.websocket()
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             headers = {key: val for key, val in self.headers.items() if key.lower() != "connection"}
-            with closing(http.client.HTTPConnection(upstream, timeout=5)) as conn:
-                conn.request(self.command, self.path, body, headers)
-                response = conn.getresponse()
-                data = response.read()
+            creating = self.command == "PUT" and "/issue-requests/" in self.path
+            if creating and concurrent is not None:
+                try:
+                    with put_lock:
+                        response, data = concurrent(upstream, self.path, body, headers)
+                except Exception as error:
+                    failures.append(error)
+                    self.send_error(502)
+                    return
+            else:
+                with closing(http.client.HTTPConnection(upstream, timeout=5)) as conn:
+                    conn.request(self.command, self.path, body, headers)
+                    response = conn.getresponse()
+                    data = response.read()
             drop = False
-            if self.command == "PUT" and "/issue-requests/" in self.path:
+            if creating:
                 issue = json.loads(data)["id"] if response.status in (200, 201) else None
                 drop = not any(attempt[0] == self.path for attempt in attempts) and response.status == 201
                 attempts.append((self.path, response.status, issue, body))
@@ -89,17 +104,21 @@ def dropping_proxy(upstream, offline=None, *, relay=None):
                             return
                         (peer if source is self.connection else self.connection).sendall(data)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        if relay is not None:
-            # Join the bounded handlers on close, including any unexpected reconnect.
-            server.daemon_threads = False
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield f"127.0.0.1:{server.server_port}", attempts
-        finally:
-            server.shutdown()
-            thread.join()
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            if join_handlers:
+                # Join the bounded handlers on close, including any unexpected reconnect.
+                server.daemon_threads = False
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                yield f"127.0.0.1:{server.server_port}", attempts
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        if failures:
+            raise RuntimeError("Concurrent task request failed") from failures[0]
 
 
 def assert_retry(attempts, space_id, issue):
@@ -117,7 +136,13 @@ def assert_retry(attempts, space_id, issue):
         raise RuntimeError("Task request did not preserve the selected title/default fields")
 
 
-def exercise(owner, viewer, api, space_id, attempts):
+def exercise(owner, viewer, api, space_id, attempts, *, observe=None):
+    def synced(phase, text=NOTE, tasks=()):
+        a = note(owner, [text], ids=["p"], tasks=tasks)
+        b = note(viewer, [text], ids=["p"], tasks=tasks, writable=False)
+        if observe is not None:
+            observe(phase, a, b)
+
     owner.login()
     note(owner, [""], ids=["p"])
     owner.append(NOTE)
@@ -129,9 +154,11 @@ def exercise(owner, viewer, api, space_id, attempts):
 
     owner.at_start()
     owner.command("key " + " ".join(["shift-right"] * len(TITLE)))
+    if observe is not None:
+        synced("selected")
     owner.click("create-note-issue")
     owner.ready("id:create-note-issue label:\"Повторить создание\"")
-    note(owner, [NOTE], ids=["p"])
+    synced("lost")
     issues_path = f"spaces/{space_id}/issues"
     [issue] = api(issues_path)
     if issue["title"] != TITLE or issue["status"] != "todo":
@@ -139,11 +166,8 @@ def exercise(owner, viewer, api, space_id, attempts):
     owner.capture("01-response-lost")
 
     owner.click("create-note-issue")
-    # InsertTask adds exactly one U+FFFC, no textual UUID token or extra space.
-    expected = f"{TITLE}\ufffc{NOTE[len(TITLE):]}"
     markers = [("p", len(TITLE), issue["id"])]
-    note(owner, [expected], ids=["p"], tasks=markers)
-    note(viewer, [expected], ids=["p"], tasks=markers, writable=False)
+    synced("linked", LINKED, markers)
     if api(issues_path) != [issue] or len(attempts) != 2:
         raise RuntimeError("The retry should leave exactly one task")
     assert_retry(attempts, space_id, issue)
@@ -154,11 +178,10 @@ def exercise(owner, viewer, api, space_id, attempts):
     owner.capture("03-task-card")
     owner.click("task-dismiss")
     owner.click("nav-notes")
-    note(owner, [expected], ids=["p"], tasks=markers)
+    note(owner, [LINKED], ids=["p"], tasks=markers)
     # One embed is one history command; the preceding type burst was per scalar.
     owner.click("undo")
-    note(owner, [NOTE], ids=["p"])
-    note(viewer, [NOTE], ids=["p"], writable=False)
+    synced("undone")
     if api(issues_path) != [issue]:
         raise RuntimeError("Undoing the embed deleted or changed the server issue")
     print(f"Task {issue['key']} ({issue['id']}) survived a lost response without duplication")
@@ -216,13 +239,26 @@ def stale_source(owner, viewer, api, space_id, attempts, first):
     note(owner, ["\ufffc"], ids=["p"], tasks=markers)
     note(viewer, ["\ufffc"], ids=["p"], tasks=markers, writable=False)
     links.follow_link(viewer, issue["id"], "05-reader-created")
+    reader_card(viewer, title)
+    viewer.click("task-dismiss")
+    viewer.click("nav-notes")
+    return issue
+
+
+def reader_card(viewer, title):
     viewer.ready(f'id:task-view-title label:"{title}" within=task-editor')
     if (viewer.command("find role:button within=task-editor")["count"] != 1
             or viewer.command("find id:task-title")["count"]):
         raise RuntimeError("Reader acquired task write controls")
-    viewer.click("task-dismiss")
-    viewer.click("nav-notes")
-    return issue
+
+
+def open_after_restart(ui, issue, phase, *, writable):
+    links.follow_link(ui, issue["id"], phase)
+    if writable:
+        ui.ready("id:task-title within=task-editor", issue["title"])
+    else:
+        reader_card(ui, issue["title"])
+    ui.click("task-dismiss")
 
 
 def main():
@@ -250,12 +286,7 @@ def main():
                     state = note(ui, ["\ufffc"], ids=["p"], tasks=[("p", 0, issue["id"])], writable=writable)
                     if state["can_undo"] or state["can_redo"]:
                         raise RuntimeError("Restart must reopen with empty history")
-                    links.follow_link(ui, issue["id"], "06-restart")
-                    if writable:
-                        ui.ready("id:task-title within=task-editor", issue["title"])
-                    else:
-                        ui.ready(f'id:task-view-title label:"{issue["title"]}" within=task-editor')
-                    ui.click("task-dismiss")
+                    open_after_restart(ui, issue, "06-restart", writable=writable)
             if (api(f"pages/{page['id']}") != saved
                     or api(f"spaces/{space['id']}/issues") != issues or len(attempts) != 4):
                 raise RuntimeError("Reader/restart navigation wrote data or repeated HTTP creation")

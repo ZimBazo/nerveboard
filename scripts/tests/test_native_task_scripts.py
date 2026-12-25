@@ -359,7 +359,9 @@ class NativeTaskEntrypointTests(unittest.TestCase):
             return self.binary
         def window(proc, screens, *args):
             self.assertEqual(screens, self.run / "screens")
-            return Mock()
+            ui = Mock()
+            ui.command.side_effect = lambda cmd: {"count": 1 if "role:button" in cmd else 0}
+            return ui
         def api(path, **kwargs):
             if path == "auth/register":
                 return {"user": self.issue["assignee"]}
