@@ -274,6 +274,10 @@ def assert_undo_refusal(before, refused, restored, deleted, current):
 
 
 def offline_view(ui, text, *, pending):
+    return offline_blocks(ui, [smoke.paragraph(text)], pending=pending)
+
+
+def offline_blocks(ui, blocks, *, pending):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         state = read_observation(ui)
@@ -283,7 +287,7 @@ def offline_view(ui, text, *, pending):
                 or state["connected"] and state["error"]):
             raise RuntimeError("Unexpected refusal while checking offline input")
         if (state["ready"] and state["writable"] and not state["connected"] and state["pending"] == pending
-                and state["blocks"] == [smoke.paragraph(text)]):
+                and state["blocks"] == blocks):
             return state
         ui.command("wait 100")
     raise RuntimeError("Native editor did not reach exact offline view")
