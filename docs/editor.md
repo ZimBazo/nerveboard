@@ -20,7 +20,7 @@
 - **Shift+Enter и вставка обычного текста в текстовом режиме с `\n`/`\r` — literal текст внутри блока**, одна команда/один undo, без бессрочного warning для валидной paste. Для [целых блоков](#команды-группы-и-буфер-обмена-b73d) действует отдельное правило. Если нет видимых блоков, ввод/IME создаёт paragraph через `TypeAfterDeletion`; Enter в этом состоянии создаёт один paragraph с literal `\n`. Постоянный адрес paragraph переживает undo ввода: остаётся пустой paragraph, не восстановленная удалённая структура.
 - Left/Right, Up/Down по shaped visual lines, Home/End (также Cmd+Left/Right) и Shift-расширение доступны без записи. После удаления всех блоков есть geometry пустой строки для caret/hit testing. Во время marked composition используется отдельный key context без editor bindings: Enter/arrows/history/move не перехватывают OS candidate handling. Прямые вызовы structural methods также no-op до завершения IME.
 
-Границы B6.2a: host/caller тогда ещё не был переключён; перечисленные ниже host scroll/reveal/toolbar и минимальные task embeds/open/create добавлены B6.2b. Блочный буфер обмена и полная accessibility/bidi/word/grapheme navigation остаются в плане.
+Границы B6.2a: host/caller тогда ещё не был переключён; перечисленные ниже host scroll/reveal/toolbar и минимальные task embeds/open/create добавлены B6.2b. [Копирование и вставка целых блоков](#команды-группы-и-буфер-обмена-b73d) появились в B7.3d. Полная поддержка специальных возможностей, двунаправленного текста и навигации по словам и графемам остаётся в плане.
 
 ### Ввод и выбор типа в GPUI B7.1e
 
