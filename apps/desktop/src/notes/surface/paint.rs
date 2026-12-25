@@ -331,19 +331,19 @@ pub(super) fn rectangles(lines: &[Line], range: Range<usize>) -> Vec<Bounds<Pixe
     rectangles
 }
 
-fn handle(row: usize, selected: bool, writable: bool) -> AnyElement {
+fn handle(row: usize, selected: bool, writable: bool, show_tooltip: bool) -> AnyElement {
     div()
         .id(("block-handle", row))
         .test_support()
         .role(Role::Button)
         .aria_label(format!("Выделить блок {}", row + 1))
-        .tooltip(move |window, cx| {
+        .when(show_tooltip, |this| {
             let hint = if writable {
                 "Выделить блок (⌘⇧L) · Shift для диапазона · Перетащите для переноса"
             } else {
                 "Выделить блок (⌘⇧L) · Shift для диапазона"
             };
-            Tooltip::new(hint).build(window, cx)
+            this.tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
         })
         .cursor(if writable {
             CursorStyle::OpenHand
@@ -446,6 +446,8 @@ impl Element for Document {
         let mut lines = shape(surface, bounds.size.width, window);
         let enabled = surface.mutation_ready();
         let writable = surface.input.structural_ready();
+        // GPUI can otherwise start a hover timer over the drop target while dragging.
+        let show_tooltip = !surface.dragging;
         let selection = surface.input.selected.clone();
         let mut markers = Vec::new();
         let group = surface
@@ -467,7 +469,7 @@ impl Element for Document {
             if let Some(area) = &mut line.handle {
                 area.origin += bounds.origin;
                 if window.content_mask().bounds.intersects(area) {
-                    let mut grip = handle(line.row, in_group, writable);
+                    let mut grip = handle(line.row, in_group, writable, show_tooltip);
                     grip.layout_as_root(area.size.map(AvailableSpace::Definite), window, cx);
                     grip.prepaint_at(area.origin, window, cx);
                     markers.push(grip);

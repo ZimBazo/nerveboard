@@ -1,7 +1,61 @@
 use super::super::handles::gap;
 use super::*;
 use gpui::{MouseButton::Left, point};
-use gpui_kit::test::TestEventExt;
+use gpui_kit::{component::tooltip::Tooltip, test::TestEventExt};
+use std::{cell::Cell, rc::Rc};
+
+#[gpui_kit::test]
+fn dropping_a_group_on_a_handle_does_not_show_its_delayed_tooltip(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (harness, live) = groups::section(BlockAccess::ReadWrite);
+    let note = NoteWindow::open(cx, &harness, live, true);
+    cx.simulate_window_resize(note.window.into(), size(px(700.), px(800.)));
+    note.keys(cx, "cmd-shift-l down down shift-down");
+    let shown = Rc::new(Cell::new(0));
+    let _observer = cx.update(|cx| {
+        let shown = shown.clone();
+        cx.observe_new::<Tooltip>(move |_, _, _| shown.set(shown.get() + 1))
+    });
+    let wait_for_tooltip = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    };
+
+    let handle = |row: usize| ("block-handle", row);
+    note.frame(cx, |window, cx| {
+        let down = window.find(handle(2)).bounds().center();
+        let first = window.find(handle(0)).bounds();
+        let drop_at = point(first.center().x, first.top() + first.size.height / 4.);
+        window.drag(down, drop_at, cx);
+        let s = note.surface.read(cx);
+        assert_eq!(s.group_range(), Some(0..2));
+        assert_eq!(s.handle_at(window.mouse_position()), Some(0));
+    });
+    wait_for_tooltip(cx);
+    assert_eq!(shown.get(), 0);
+
+    note.frame(cx, |window, cx| {
+        let grip = window.find(handle(0));
+        assert_eq!(grip.label(), Some("Выделить блок 1"));
+        let away = note.surface.read(cx).layout[0].bounds.center();
+        window.pointer_move(away, None, cx);
+        window.pointer_move(grip.bounds().center(), None, cx);
+    });
+    wait_for_tooltip(cx);
+    assert_eq!(shown.get(), 1);
+
+    note.frame(cx, |window, cx| {
+        let down = window.find(handle(0)).bounds().center();
+        window.pointer_down(down, Left, cx);
+        window.pointer_move(down + point(px(1.), px(0.)), Some(Left), cx);
+    });
+    wait_for_tooltip(cx);
+    assert_eq!(shown.get(), 1);
+    note.frame(cx, |window, cx| {
+        window.pointer_up(window.mouse_position(), Left, cx)
+    });
+}
 
 #[gpui_kit::test]
 fn drag_previews_whole_section_then_moves_once_and_undo_restores_order(cx: &mut TestAppContext) {
