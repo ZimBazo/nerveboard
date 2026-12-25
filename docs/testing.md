@@ -45,7 +45,7 @@
 )
 ```
 
-Проверьте отсутствие `ResourceWarning` в журнале Python. Из шести пропущенных тестов `nerveboard-sync` пять требуют release. [Замер переноса группы](../crates/sync/tests/block_group_cost.rs) запускайте отдельно с `--nocapture`. Запишите для каждого прогона ревизию и время.
+Проверьте отсутствие `ResourceWarning` в журнале Python. Для шести пропущенных тестов `nerveboard-sync` предусмотрен [отдельный прогон B9.4](#отдельные-проверки-sync-b94).
 
 ### Серверный прогон B9.2
 
@@ -89,6 +89,26 @@ CARGO_INCREMENTAL=0 cargo test --offline --locked -p nerveboard-e2e -- --ignored
 5. После выхода обоих клиентов сценарий проверяет ревизию серверного снимка и неизменность журнала. В SQLite обоих профилей не должно быть очереди, удержанных правок или черновика. В каталоге прогона остаются `recovery-move-proof.json` и снимки обоих окон до и после подключения.
 
 [Результаты B9.3 и границы проверки SQLite](handoff.md#проверка-b93-в-двух-окнах). Перезапуск клиентов, потеря подтверждения и отказ сервера проверяются в [других сценариях](#окна-и-границы-покрытия-b9).
+
+### Отдельные проверки sync B9.4
+
+Выполните по очереди без БД и окон. Перед каждой командой проверьте свободное место и [ревизию с входными файлами](#автономный-прогон-b91). Для каждого запуска сохраните команду, журнал, код выхода и длительность. Убедитесь, что прошёл ровно один тест с указанным именем. Повторно сверьте ревизию и входные файлы.
+
+```bash
+(
+  set -e
+  export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
+  for name in selection::edit::limits::refusal_after_long_history stress::formatting_history \
+              stress::formatting_many_blocks stress::long_history stress::randomized_histories; do
+    cargo test --offline --locked --release -p nerveboard-sync --test blocks -- \
+      --ignored --exact "$name" --nocapture --test-threads=1
+  done
+  cargo test --offline --locked -p nerveboard-sync --test block_group_cost -- \
+    --ignored --exact paste_move_and_personal_history_on_formatted_note --nocapture --test-threads=1
+)
+```
+
+Первые пять проверок используют [тестовую модель Replica](../crates/sync/tests/blocks.rs) в release. [Группа блоков](../crates/sync/tests/block_group_cost.rs) проверяет публичный `Editor` в профиле test, по одному замеру на команду. Задержка интерфейса, сеть и запись на диск в эти замеры не входят.
 
 ### Что требует отдельной подготовки
 
