@@ -8,6 +8,7 @@
   <link rel="preload" id="optic" as="image" href="optic.webp">
   <link rel="stylesheet" href="ui.css">
   <link rel="stylesheet" href="home.css">
+  <link rel="stylesheet" href="settings.css">
   <link rel="stylesheet" href="tasks.css">
   <link rel="stylesheet" href="editor.css">
   <link rel="stylesheet" href="board.css">
@@ -47,14 +48,19 @@
     <div id="saved" role="status"></div>
   </main>
   <dialog id="palette" aria-label="Поиск и команды"></dialog>
+  <dialog id="welcome" aria-label="Вход в пространство"></dialog>
   <dialog id="settings" aria-label="Настройки"></dialog>
   <dialog id="task-sheet" aria-label="Карточка задачи"></dialog>
   <div id="page-menu" popover></div>
   <div id="storage-warning" role="alert" hidden>Браузер не сохранил изменения. Скопируйте нужный текст перед закрытием вкладки.</div>
+  <script src="media.js"></script>
+  <script src="board-model.js"></script>
   <script src="editor.js"></script>
   <script src="board.js"></script>
   <script src="tasks.js"></script>
   <script src="home.js"></script>
+  <script src="settings.js"></script>
+  <script src="studio.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

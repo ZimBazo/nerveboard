@@ -3,14 +3,35 @@
   const heading = text => ({ kind: 'heading', text });
   const check = (text, checked = false) => ({ kind: 'check', text, checked });
   const link = id => ({ kind: 'task', id });
-  const blocks = [
+  const textBlocks = [
     ['paragraph', 'Текст', 'Т'],
     ['heading', 'Заголовок', 'H₂'],
-    ['bullet', 'Список', '•'],
-    ['check', 'Чекбокс', '☑'],
+    ['bullet', 'Список', 'list'],
+    ['number', 'Нумерованный список', '1.'],
+    ['check', 'Чекбокс', 'check'],
+    ['quote', 'Цитата', '“'],
+    ['code', 'Код', '&lt;/&gt;'],
+  ];
+  const blocks = [
+    ...textBlocks,
+    ['divider', 'Разделитель', 'minus'],
     ['task', 'Связать задачу', 'task'],
     ['create', 'Создать задачу', 'plus'],
+    ['board', 'Доска', 'board'],
+    ['table', 'Таблица', 'table'],
+    ['image', 'Изображение', 'image'],
+    ['file', 'Файл', 'file'],
   ];
+  const embedded = block => !textBlocks.some(([kind]) => kind === block.kind);
+
+  function glyph(name) {
+    if (name === 'table' || name === 'image') {
+      const path = name === 'table' ? 'M2 8h16M2 13h16M8 3v14' : 'M2 14l5-5 4 4 3-3 4 4M14 7h.2';
+      return `<svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="2" y="3" width="16" height="14" rx="2"/><path d="${path}"/></svg>`;
+    }
+    return name.length <= 2 || name.startsWith('&') ? name : NB.icon(name);
+  }
 
   window.NBNotes = () => [
     {
@@ -64,7 +85,19 @@
     if (node.nodeName === 'BR') return '<br>';
     const text = Array.from(node.childNodes, markup).join('');
     const tag = node.nodeName.toLowerCase();
+    if (tag === 'a') {
+      const url = NBMedia.safeURL(node.getAttribute('href'));
+      if (url) return `<a href="${NB.esc(url)}">${text}</a>`;
+    }
     return ['b', 'i', 'u', 'strike'].includes(tag) ? `<${tag}>${text}</${tag}>` : text;
+  }
+
+  function prepareLinks(field) {
+    for (const a of field.querySelectorAll('a')) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.title = 'Открыть по ⌘ или Ctrl + щелчок';
+    }
   }
 
   function button(action, label, icon, text = '') {
@@ -151,6 +184,46 @@
     return cover;
   }
 
+  function attachment(block) {
+    const { esc, icon } = NB;
+    const file = NBMedia.file(block.file);
+    const title = esc(file?.name || block.title || 'Обложка');
+    if (block.kind === 'image') {
+      const src = NBMedia.photo(block.file);
+      return src ? `<button class="doc-image" data-do="image" title="Увеличить изображение">
+        <img src="${src}" alt="${title}" draggable="false">${icon('expand')}</button>` : 'Изображение недоступно';
+    }
+    return file ? `<button class="doc-file" data-do="download" title="Скачать файл">
+      ${icon('file',18)} <span>${title}</span><small>${Math.ceil(file.size / 1024)} КБ</small>${icon('arrow-down')}</button>` :
+      'Файл недоступен';
+  }
+
+  function table(block) {
+    const rows = block.cells.map((cells,r) => {
+      const tag = r ? 'td' : 'th';
+      return `<tr>${cells.map((cell,c) => `<${tag} contenteditable="plaintext-only" spellcheck="${NB.state.prefs.spellcheck}"
+        aria-label="Строка ${r+1}, столбец ${c+1}">${NB.esc(cell)}</${tag}>`).join('')}</tr>`;
+    });
+    return `<div class="doc-table"><div><table style="min-width:${block.cells[0].length * 116}px"><tbody>${rows.join('')}</tbody></table></div>
+      ${button('add-row','Добавить строку',NB.icon('plus',14),'Строка')}
+      ${button('add-column','Добавить столбец',NB.icon('plus',14),'Столбец')}</div>`;
+  }
+
+  function boardLink(block) {
+    const card = document.createElement('div');
+    card.className = 'doc-board';
+    const frame = NBBoard.data().items.find(t => t.id === block.frame);
+    const label = frame?.text || (block.frame ? 'Фрейм удалён' : NB.state.project);
+    card.innerHTML = `<button data-do="board">${NB.icon('board')}
+      <span>${NB.esc(label)}</span>Открыть доску ${NB.icon('northeast')}</button>`;
+    if (frame || !block.frame) {
+      const preview = NBBoard.preview(block.frame);
+      preview.inert = true;
+      card.prepend(preview);
+    }
+    return card;
+  }
+
   function row(block, index) {
     const el = document.createElement('div');
     el.className = 'doc-block doc-' + block.kind + '-block';
@@ -160,9 +233,15 @@
       ${button('options', 'Действия с блоком', NB.icon('grip'))}
     </div>`;
     el.querySelector('[data-do="options"]').draggable = true;
-    if (block.kind === 'task') {
+    if (block.kind === 'board') el.append(boardLink(block));
+    else if (block.kind === 'image' || block.kind === 'file') el.insertAdjacentHTML('beforeend',attachment(block));
+    else if (block.kind === 'table') el.insertAdjacentHTML('beforeend',table(block));
+    else if (block.kind === 'divider') el.insertAdjacentHTML('beforeend','<hr tabindex="0" aria-label="Разделитель">');
+    else if (block.kind === 'task') {
       const task = NB.state.tasks.find(t => t.id === block.id);
-      el.insertAdjacentHTML('beforeend', task ? taskLine(task) : '<span>Задача недоступна</span>');
+      const archived = NB.state.archivedTasks.some(t => t.id === block.id);
+      el.insertAdjacentHTML('beforeend', task ? taskLine(task) :
+        `<span tabindex="0" class="doc-task missing">${NB.esc(block.id)} · ${archived ? 'Задача в архиве' : 'Задача недоступна'}</span>`);
     } else {
       if (block.kind === 'check') {
         const toggle = document.createElement('input');
@@ -175,8 +254,10 @@
       const source = document.createElement('template');
       source.innerHTML = block.text || '';
       text.innerHTML = markup(source.content);
+      prepareLinks(text);
       text.className = 'doc-text';
       text.contentEditable = 'true';
+      text.spellcheck = block.kind !== 'code' && NB.state.prefs.spellcheck;
       text.setAttribute('aria-label', blocks.find(([key]) => key === block.kind)[1]);
       text.dataset.hint = block.kind === 'paragraph' ? 'Введите текст или / для команд' : 'Введите текст';
       el.append(text);
@@ -191,25 +272,41 @@
     const { signal } = lastSession;
     const { esc, icon, save } = NB;
     const items = note.blocks;
-    if (!items.length || items.at(-1).kind === 'task') items.push(paragraph(''));
+    function ensureTail() {
+      if (!items.length || embedded(items.at(-1))) items.push(paragraph(''));
+    }
+    ensureTail();
     const article = document.createElement('article');
     article.className = 'doc';
+    const { wide, spellcheck, cover } = NB.state.prefs;
+    article.classList.toggle('wide',wide);
     const author = NB.state.people[0];
     const date = new Date(note.date + 'T12:00:00').toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
     article.innerHTML = `
-      <h1 contenteditable="plaintext-only" aria-label="Название страницы" data-hint="Без названия">${esc(note.title)}</h1>
+      <h1 contenteditable="plaintext-only" spellcheck="${spellcheck}" aria-label="Название страницы" data-hint="Без названия">${esc(note.title)}</h1>
       <div class="doc-meta">
         <span>${NB.avatar(author)}${esc(author)}</span>
         <time>${icon('calendar', 15)}${date}</time>
       </div>
       <div class="doc-content"></div>
+      <div class="doc-notice" role="status" hidden></div>
       <section class="doc-popup" hidden></section>`;
-    root.append(coverFor(note, signal), article);
+    if (cover) root.append(coverFor(note, signal));
+    root.append(article);
     const title = article.querySelector('h1');
     const content = article.querySelector('.doc-content');
     const popup = article.querySelector('.doc-popup');
     const lineAt = i => content.children[i];
-    const fieldAt = i => lineAt(i)?.querySelector('.doc-text, .doc-task');
+    const fieldAt = i => lineAt(i)?.querySelector('.doc-text, .doc-task, th, .doc-board button, .doc-image, .doc-file, hr')
+      || lineAt(i)?.querySelector('[data-do=options]');
+    let noticeTimer;
+    function notice(message) {
+      const element = article.querySelector('.doc-notice');
+      element.textContent = message;
+      element.hidden = false;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => element.hidden = true,4000);
+    }
 
     function hide() {
       popup.hidden = true;
@@ -231,7 +328,7 @@
 
     function redraw(i, end = false) {
       hide();
-      if (!items.length || items.at(-1).kind === 'task') items.push(paragraph(''));
+      ensureTail();
       content.replaceChildren(...items.map(row));
       save(true);
       focusBlock(Math.min(i, items.length - 1), end);
@@ -254,10 +351,13 @@
     }
 
     let menuScrollTop;
-    function menu(box, options, back) {
+    function menu(box, options, back, searchable = false) {
       hide();
       menuScrollTop = root.scrollTop;
       popup.className = 'doc-popup doc-menu';
+      popup.scrollTop = 0;
+      if (searchable) popup.innerHTML = `<label>${icon('search')}<input type="text" aria-label="Найти блок"
+        placeholder="Найти блок" spellcheck="false"></label>`;
       for (const [label, glyph, action] of options) {
         const entry = document.createElement('button');
         entry.type = 'button';
@@ -268,20 +368,38 @@
         };
         popup.append(entry);
       }
+      const filter = popup.querySelector('input');
+      const entries = [...popup.querySelectorAll('button')];
+      if (filter) {
+        const empty = document.createElement('small');
+        empty.textContent = 'Нет подходящих блоков';
+        empty.hidden = true;
+        popup.append(empty);
+        filter.oninput = () => {
+          const term = filter.value.trim().toLowerCase();
+          entries.forEach((entry, i) => entry.hidden = !options[i][0].toLowerCase().includes(term));
+          empty.hidden = entries.some(entry => !entry.hidden);
+          popup.scrollTop = 0;
+        };
+      }
       popup.onkeydown = event => {
-        const entries = [...popup.children];
-        const n = entries.indexOf(event.target);
-        if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        const visible = entries.filter(entry => !entry.hidden);
+        if (event.target === filter && event.key === 'Enter' && !event.isComposing) {
           event.preventDefault();
-          entries[(n + (event.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length].focus();
+          visible[0]?.click();
+        } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && visible.length) {
+          event.preventDefault();
+          const n = Math.max(0, visible.indexOf(event.target));
+          visible[(n + (event.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length].focus();
         } else if (event.key === 'Escape') {
+          event.preventDefault();
           event.stopPropagation();
           hide();
           back();
         }
       };
       place(box);
-      popup.firstChild.focus({ preventScroll: true });
+      (filter || entries[0]).focus({ preventScroll: true });
     }
 
     function insertMenu(i, box, replace) {
@@ -291,29 +409,59 @@
         items.splice(at, replace ? 1 : 0, block);
         redraw(at);
       };
-      menu(box, blocks.map(([kind, label, glyph]) => [
-        label, glyph.length > 2 ? icon(glyph) : glyph, () => {
-          if (kind === 'create') {
-            back();
-            NB.newTask(id => items.splice(at, replace ? 1 : 0, link(id)));
-          } else if (kind === 'task') {
+      const createTask = () => {
+        back();
+        NB.newTask(id => items.splice(at, replace ? 1 : 0, link(id)));
+      };
+      menu(box, blocks.map(([kind, label, mark]) => [
+        label, glyph(mark), () => {
+          if (kind === 'create') return createTask();
+          if (kind === 'task') {
             const choices = NB.state.tasks.map(t => [
               `${t.id}  ${t.title}`, NB.statusIcon(t.status), () => add(link(t.id)),
             ]);
-            choices.push(['Создать задачу', icon('plus'), () => {
-              back();
-              NB.newTask(id => items.splice(at, replace ? 1 : 0, link(id)));
-            }]);
+            choices.push(['Создать задачу', icon('plus'), createTask]);
             menu(box, choices, back);
-          } else {
-            add({ kind, text: '' });
-          }
+          } else if (kind === 'image' || kind === 'file') {
+            back();
+            NBMedia.choose(kind === 'image',file => {
+              if (article.isConnected) add({ kind, file });
+            },notice);
+          } else if (kind === 'board') {
+            const frames = NBBoard.data().items.filter(t => t.kind === 'frame');
+            if (!frames.length) return add({ kind });
+            menu(box, [
+              ['Вся доска',icon('board'),() => add({ kind })],
+              ...frames.map(frame => [frame.text,icon('expand'),() => add({ kind, frame:frame.id })])
+            ],back);
+          } else if (kind === 'table') add({ kind, cells: Array.from({length:3}, () => ['','','']) });
+          else if (kind === 'divider') add({ kind });
+          else add({ kind, text: '' });
         },
-      ]), back);
+      ]), back, true);
     }
 
     function optionsMenu(i, trigger) {
       const options = [['Добавить блок ниже', icon('plus'), () => insertMenu(i, trigger.getBoundingClientRect(), false)]];
+      const block = items[i];
+      if (block.kind !== 'divider' && (embedded(block) || NB.plainText(block.text).trim())) {
+        options.push([block.kind === 'board' ? 'Открыть доску' : 'На доску',icon('board'),() => NBBoard.placeBlock(block,note)]);
+      }
+      if (!embedded(block)) {
+        options.push(['Изменить тип блока',icon('pen'),() =>
+          menu(trigger.getBoundingClientRect(),textBlocks.map(([kind,label,mark]) => [
+            label,glyph(mark),() => {
+              block.kind = kind;
+              redraw(i,true);
+            }
+          ]),() => trigger.focus())]);
+      }
+      options.push(['Дублировать',icon('copy'),() => {
+        const duplicate = structuredClone(block);
+        delete duplicate.uid;
+        items.splice(i + 1,0,duplicate);
+        redraw(i + 1);
+      }]);
       if (i > 0) options.push(['Переместить выше', icon('arrow-up'), () => move(i, i - 1)]);
       if (i < items.length - 1) options.push(['Переместить ниже', icon('arrow-down'), () => move(i, i + 1)]);
       options.push(['Удалить блок', icon('trash'), () => {
@@ -321,6 +469,46 @@
         redraw(i);
       }]);
       menu(trigger.getBoundingClientRect(), options, () => trigger.focus());
+    }
+
+    function editLink(field,range) {
+      const parent = range.startContainer.parentElement;
+      const anchor = parent.closest('a');
+      popup.className = 'doc-popup doc-link';
+      popup.innerHTML = `<form><input aria-label="Адрес ссылки" type="url" placeholder="https://" required>
+        <button class="nb-primary" aria-label="Применить ссылку">${icon('check')}</button>
+        ${anchor ? button('unlink','Удалить ссылку',icon('trash')) : ''}</form>`;
+      const input = popup.querySelector('input');
+      const apply = command => {
+        hide();
+        field.focus();
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (command) {
+          document.execCommand(command,false,NBMedia.safeURL(input.value));
+          prepareLinks(field);
+          selection.collapseToEnd();
+        }
+      };
+      input.value = anchor?.href || '';
+      input.oninput = () => input.setCustomValidity('');
+      input.form.onsubmit = event => {
+        event.preventDefault();
+        if (NBMedia.safeURL(input.value)) return apply('createLink');
+        input.setCustomValidity('Введите адрес HTTP или HTTPS без логина и пароля.');
+        input.reportValidity();
+      };
+      if (anchor) popup.querySelector('[data-do=unlink]').onclick = () => apply('unlink');
+      popup.onkeydown = event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          apply();
+        }
+      };
+      place(range.getBoundingClientRect(),true);
+      input.focus();
+      input.select();
     }
 
     function selectionTools() {
@@ -340,6 +528,7 @@
         button('italic', 'Курсив', '<i>I</i>') +
         button('underline', 'Подчёркнутый', '<u>U</u>') +
         button('strikeThrough', 'Зачёркнутый', '<s>S</s>') +
+        button('link', 'Ссылка', icon('link')) +
         button('create', 'Создать задачу', icon('task'), 'Задача');
       popup.onkeydown = event => {
         if (event.key === 'Escape') {
@@ -351,12 +540,13 @@
       };
       for (const control of popup.children) {
         const command = control.dataset.do;
-        if (command !== 'create') control.setAttribute('aria-pressed', document.queryCommandState(command));
+        if (!['create','link'].includes(command)) control.setAttribute('aria-pressed', document.queryCommandState(command));
         control.onmousedown = event => event.preventDefault();
         control.onclick = () => {
           field.focus();
           selection.removeAllRanges();
           selection.addRange(range);
+          if (command === 'link') return editLink(field,range);
           if (command === 'create') {
             const text = selection.toString().trim();
             selection.collapseToEnd();
@@ -383,15 +573,16 @@
     };
     content.replaceChildren(...items.map(row));
     content.onbeforeinput = event => {
-      if (event.data === '/' && !event.target.textContent && !event.isComposing && event.cancelable) {
+      if (event.target.matches('.doc-text') && event.data === '/' && !event.target.textContent && !event.isComposing && event.cancelable) {
         event.preventDefault();
         insertMenu(Number(event.target.parentElement.dataset.index), event.target.getBoundingClientRect(), true);
       }
     };
     content.oninput = event => {
       const field = event.target;
-      const block = items[field.parentElement.dataset.index];
+      const block = items[field.closest('.doc-block').dataset.index];
       if (field.type === 'checkbox') block.checked = field.checked;
+      else if (field.matches('td,th')) block.cells[field.parentElement.rowIndex][field.cellIndex] = field.innerText;
       else {
         if (!field.textContent && field.innerHTML === '<br>') field.replaceChildren();
         block.text = markup(field);
@@ -403,9 +594,38 @@
       document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
     };
     content.onclick = event => {
+      const anchor = event.target.closest('a');
+      if (anchor && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        const url = NBMedia.safeURL(anchor.href);
+        if (url) window.open(url,'_blank','noopener,noreferrer');
+      }
       const trigger = event.target.closest('button');
       if (!trigger) return;
       const i = Number(trigger.closest('.doc-block').dataset.index);
+      const block = items[i];
+      if (trigger.dataset.do === 'board') NBBoard.show(block.frame);
+      if (trigger.dataset.do === 'download') NBMedia.download(block.file);
+      if (trigger.dataset.do === 'image') {
+        const preview = document.createElement('dialog');
+        preview.className = 'doc-zoom';
+        preview.append(trigger.querySelector('img').cloneNode());
+        preview.insertAdjacentHTML('beforeend',button('close','Закрыть',icon('close')));
+        article.append(preview);
+        preview.onclick = () => preview.close();
+        preview.onclose = () => preview.remove();
+        preview.showModal();
+      }
+      if (trigger.dataset.do === 'add-row') {
+        block.cells.push(block.cells[0].map(() => ''));
+        redraw(i);
+        lineAt(i).querySelector('tr:last-child td').focus();
+      }
+      if (trigger.dataset.do === 'add-column') {
+        block.cells.forEach(row => row.push(''));
+        redraw(i);
+        lineAt(i).querySelector('th:last-child').focus();
+      }
       if (trigger.dataset.do === 'open') NB.openTask(items[i].id);
       if (trigger.dataset.do === 'insert') insertMenu(i, trigger.getBoundingClientRect(), false);
       if (trigger.dataset.do === 'options') optionsMenu(i, trigger);
@@ -421,7 +641,16 @@
         move(i, i + (key === 'ArrowUp' ? -1 : 1));
         return;
       }
-      if (field.matches('.doc-task') && ['ArrowDown', 'ArrowUp'].includes(key)) {
+      if (field.matches('td,th')) {
+        if (key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          const next = field.parentElement.nextElementSibling?.cells[field.cellIndex];
+          if (next) next.focus();
+          else focusBlock(i+1);
+        }
+        return;
+      }
+      if (embedded(block) && ['ArrowDown', 'ArrowUp'].includes(key)) {
         event.preventDefault();
         focusBlock(i + (key === 'ArrowUp' ? -1 : 1), key === 'ArrowUp');
         return;
@@ -453,7 +682,7 @@
         if (block.kind !== 'paragraph') {
           block.kind = 'paragraph';
           redraw(i);
-        } else if (!block.text || items[i - 1].kind !== 'task') {
+        } else if (!block.text || !embedded(items[i - 1])) {
           if (block.text) items[i - 1].text += block.text;
           items.splice(i, 1);
           redraw(i - 1, true);

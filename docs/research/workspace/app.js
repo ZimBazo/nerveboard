@@ -8,10 +8,26 @@
   const mobile = matchMedia('(max-width: 760px)');
   const menu = byId('page-menu');
   const palette = byId('palette');
-  const settings = byId('settings');
-  const key = 'nervboard.workspace.lustre.v1';
-  const project = 'Запуск каталога';
+  const baseKey = 'nervboard.workspace.studio4.v1';
+  let key = baseKey;
+  const sections = {
+    home: 'Студия', inbox: 'Входящие', mine: 'Мои задачи', project: 'Обзор проекта',
+    tasks: 'Задачи', board: 'Доска', archive: 'Архив', trash: 'Корзина'
+  };
   const paths = {
+    inbox: 'M2 10l3-7h10l3 7v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM2 10h5q0 4 3 4t3-4h5',
+    archive: 'M2 3h16v4H2zM4 7v10h12V7M8 10h4',
+    profile: 'M13.5 6a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M3 17q1-5 7-5t7 5',
+    lock: 'M5 8V6a5 5 0 0 1 10 0v2M3 8h14v10H3zM10 12v2',
+    palette: 'M10 2a8 8 0 1 0 0 16c3 0-3-6 3-6h2c5 0 3-10-5-10M6 8h.6M10 5.8h.6M14 8h.6M5.5 12h.6',
+    keys: 'M2 4h16v12H2zM5 8h.2M8 8h.2M11 8h.2M14 8h.2M7 12h6',
+    bell: 'M3 14l2-3V8a5 5 0 1 1 10 0v3l2 3zM8 17q2 2 4 0',
+    bot: 'M10 2v3M3 5h14v12H3zM7 10v2M13 10v2M1 9v4M19 9v4',
+    mods: 'M3 3h5v2a2 2 0 0 0 4 0V3h5v5a2 2 0 1 1 0 4v5H3v-5a2 2 0 1 0 0-4z',
+    data: 'M3 5a7 3 0 1 1 14 0a7 3 0 1 1-14 0v10a7 3 0 0 0 14 0V5M3 10a7 3 0 0 0 14 0',
+    team: 'M11 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M2 17q0-5 6-5t6 5M14 4q4 3 0 6M15 12q3 1 3 5',
+    login: 'M9 3h8v14H9M2 10h10M8 6l4 4-4 4',
+    chart: 'M3 17V9M10 17V3M17 17v-5',
     home: 'M2 7l8-4.5L18 7l-8 4.5ZM2 10.5l8 4.5 8-4.5M2 14l8 4.5 8-4.5',
     northeast: 'M4 16 16 4M5 4h11v11',
     recent: 'M2 4v5h5M2.4 8.6A7.7 7.7 0 1 1 4 15M10 6v4l3 2',
@@ -68,23 +84,35 @@
   }
   function avatar(name) {
     if (!name) return '';
-    const initials = name.split(' ').map(part => part[0]).join('');
+    const initials = name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('');
     return `<span class="nb-avatar ${name === state.people[0] ? 'me' : ''}" title="${esc(name)}"
       aria-label="${esc(name)}">${esc(initials)}</span>`;
   }
 
-  const people = ['Алина Орлова', 'Борис Соколов', 'Вера Лебедева'];
+  function fresh(name = 'Студия', project = 'Запуск каталога', user = 'Алина Орлова', demo = true) {
+    const people = demo ? [user, 'Борис Соколов', 'Вера Лебедева'] : [user];
+    return {
+      name, project, people, demo, notes: demo ? NBNotes() : [], tasks: demo ? NBTasks.seed(people) : [],
+      noteId: demo ? 'plan' : null, view: 'home', recent: [], favorites: [], folded: [],
+      archivedNotes: [], archivedTasks: [], trashedNotes: [], trashedTasks: [],
+      nextTask: demo ? 9 : 1, prefs: NBSettings.defaults(demo), mode: 'kanban', mine: false, collapsed: false,
+      inbox: demo ? [
+        {id:'ЗАП-5', action:'Назначено вам', read:false},
+        {id:'ЗАП-3', action:'Борис обновил сроки', read:false},
+        {id:'ЗАП-8', action:'Задача завершена', read:true}
+      ] : [], widgets: {}
+    };
+  }
   function load() {
     try {
+      const active = localStorage.getItem(baseKey + '.active');
+      if (active && active.startsWith(baseKey + '.space.')) key = active;
       const data = JSON.parse(localStorage.getItem(key));
       if (data) return data;
     } catch {
       byId('storage-warning').hidden = false;
     }
-    return {
-      notes: NBNotes(), tasks: NBTasks.seed(people), people, noteId: 'plan', view: 'home', recent: [],
-      favorites: [], folded: [], theme: 'dark', mode: 'kanban', mine: false, collapsed: false
-    };
+    return fresh();
   }
   const state = load();
   const saved = byId('saved');
@@ -103,9 +131,9 @@
       saved.classList.remove('visible');
       saved.replaceChildren();
       byId('storage-warning').hidden = false;
-      return;
+      return false;
     }
-    if (!announce) return;
+    if (!announce) return true;
     clearTimeout(clearSaved);
     if (!saved.classList.contains('visible')) {
       saved.innerHTML = `${icon('check', 14)}<span>Сохранено локально</span>`;
@@ -113,6 +141,7 @@
     }
     clearTimeout(hideSaved);
     hideSaved = setTimeout(dismissSaved, 1750);
+    return true;
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
@@ -125,6 +154,7 @@
     state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
   }
   function go(view, id, created = false) {
+    if (view === 'note' && !findNote(id)) view = 'archive';
     const mine = view === 'tasks' && id === 'mine';
     if (view === 'tasks' && (state.view !== view || state.mine !== mine)) NBTasks.resetFilter();
     state.mine = mine;
@@ -194,35 +224,45 @@
   }
   function tree() {
     const mine = state.view === 'tasks' && state.mine;
-    const favorites = state.favorites.map(id => entry(findNote(id), 0, true)).join('');
+    const favorites = state.favorites.map(findNote).filter(Boolean).map(note => entry(note, 0, true)).join('');
+    const unread = state.prefs.badges ? NBStudio.unread() : 0;
     const projectOpen = !state.folded.includes('project');
     byId('tree').innerHTML = `
-      ${destination('search', 'Поиск', 'data-action="search"', '<kbd>⌘ K</kbd>')}
-      ${destination('plus', 'Новая задача', 'data-action="create" data-sheen', '<kbd>⌘ ↵</kbd>')}
+      ${destination('search', 'Поиск', 'data-action="search"', state.prefs.shortcuts ? '<kbd>⌘ K</kbd>' : '')}
+      ${destination('plus', 'Новая задача', 'data-action="create" data-sheen', state.prefs.shortcuts ? '<kbd>⌘ ↵</kbd>' : '')}
       ${row('home', 'Студия', 'data-action="home"', state.view === 'home')}
+      <div class="nb-nav-row ${state.view === 'inbox' ? 'active' : ''}">
+        ${destination('inbox', 'Входящие', 'data-action="inbox"', unread ? '<small>' + unread + '</small>' : '')}
+      </div>
       ${row('mine', 'Мои задачи', 'data-action="mine"', mine)}
       ${favorites ? '<div class="nb-group">Избранное</div>' + favorites : ''}
       <div class="nb-group">Проекты</div>
-      <div class="nb-nav-row folder">
-        ${destination('folder', project, `data-fold="project" aria-expanded="${projectOpen}"`, icon('chevron-down', 14))}
+      <div class="nb-nav-row folder ${state.view === 'project' ? 'active' : ''}">
+        ${destination('folder', esc(state.project), 'data-action="project" title="Обзор проекта"')}
+        ${action('chevron-down', projectOpen ? 'Свернуть проект' : 'Развернуть проект',
+          `data-fold="project" aria-expanded="${projectOpen}"`, 14)}
       </div>
       ${projectOpen ? `<div class="nb-children">
         ${row('task', 'Задачи', 'data-action="tasks"', state.view === 'tasks' && !mine)}
         ${row('board', 'Доска', 'data-action="board"', state.view === 'board')}
       </div>` : ''}
       <div class="nb-group">Страницы${action('plus', 'Новая страница', 'data-action="page"')}</div>
-      ${state.notes.filter(n => !n.parent).map(n => entry(n, 0)).join('')}`;
+      ${state.notes.filter(n => !n.parent).map(n => entry(n, 0)).join('')}
+      <div class="nb-library">
+        ${row('archive', 'Архив', 'data-action="archive"', state.view === 'archive')}
+        ${row('trash', 'Корзина', 'data-action="trash"', state.view === 'trash')}
+      </div>`;
   }
   function account() {
-    const dark = state.theme === 'dark';
+    const dark = document.documentElement.dataset.theme === 'dark';
     byId('account').innerHTML = `
-      ${destination('settings', 'Настройки', 'data-action="settings"')}
-      <div>${avatar(people[0])}<span>${people[0]}</span><small>Демо</small>
-      ${action(dark ? 'sun' : 'moon', dark ? 'Светлая тема' : 'Тёмная тема', 'data-action="theme"', 17)}</div>`;
+      <div><button data-action="profile" title="${esc(state.people[0])}">${avatar(state.people[0])}<span class="nb-clip">${esc(state.people[0].split(' ')[0])}</span><small>${state.demo ? 'Демо' : 'Локально'}</small></button>
+      ${action(dark ? 'sun' : 'moon', dark ? 'Светлая тема' : 'Тёмная тема', 'data-action="theme"', 17)}
+      ${action('settings', 'Настройки', 'data-action="settings"', 18)}</div>`;
   }
   function toolbar() {
     const { view, noteId, mine } = state;
-    const name = view === 'home' ? 'Студия' : view === 'note' ? titleOf(noteId) : view === 'board' ? 'Доска' : mine ? 'Мои задачи' : 'Задачи';
+    const name = view === 'note' ? titleOf(noteId) : mine ? sections.mine : sections[view];
     const favorite = state.favorites.includes(noteId);
     document.title = name + ' · Nervboard';
     byId('topbar').innerHTML = `
@@ -232,10 +272,10 @@
         ${action('forward', 'Вперёд', 'data-action="forward"' + (cursor === history.length - 1 ? ' disabled' : ''), 14)}
       </div>
       <div class="nb-path">
-        ${view === 'home' ? icon('folder') + project : `
-          <span class="nb-project nb-clip">${project}</span><i>${icon('forward', 12)}</i>
-          ${icon(view === 'note' ? 'file' : view === 'board' ? 'board' : mine ? 'mine' : 'task', 16)}
-          ${view === 'note' ? titleLabel(noteId) : name}`}
+        ${['note', 'tasks', 'board'].includes(view) && !mine
+          ? `<button class="nb-project nb-clip" data-action="project">${esc(state.project)}</button><i>${icon('forward', 12)}</i>` : ''}
+        ${icon(view === 'note' ? 'file' : view === 'project' ? 'folder' : view === 'tasks' ? mine ? 'mine' : 'task' : view, 16)}
+        ${view === 'note' ? titleLabel(noteId) : view === 'home' ? esc(state.name) : name}
       </div>
       ${view === 'note' ? `
         ${action('star', favorite ? 'Убрать из избранного' : 'Добавить в избранное', `data-action="star" aria-pressed="${favorite}"`, 17)}
@@ -243,7 +283,9 @@
     menu.innerHTML = `
       <button data-action="child">${icon('plus')}Добавить вложенную страницу</button>
       <button data-action="duplicate">${icon('copy')}Дублировать страницу</button>
-      <button data-action="board">${icon('board')}Открыть доску</button>`;
+      <button data-action="board">${icon('board')}Открыть доску</button>
+      <button data-action="archivePage">${icon('archive')}В архив</button>
+      <button data-action="trashPage">${icon('trash')}В корзину</button>`;
   }
 
   function layout() {
@@ -261,47 +303,25 @@
     target.querySelector('[data-action="toggle"]').focus();
   }
   function render() {
-    document.documentElement.dataset.theme = state.theme;
+    NBSettings.apply(state.prefs);
     tree();
     account();
     layout();
     content.replaceChildren();
     content.dataset.view = state.view;
-    if (state.view === 'home') renderHome(content);
+    if (['home', 'project'].includes(state.view)) renderHome(content);
+    if (['inbox', 'archive', 'trash'].includes(state.view)) NBStudio.render(content);
     if (state.view === 'note') renderEditor(content, findNote(state.noteId));
     if (state.view === 'tasks') NBTasks.render(content);
     if (state.view === 'board') renderBoard(content);
   }
 
-  function theme(value) {
-    state.theme = value;
-    document.documentElement.dataset.theme = value;
+  function theme() {
+    state.prefs.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    NBSettings.apply(state.prefs);
     account();
     save();
   }
-  function preferences() {
-    settings.innerHTML = `
-      <header><h2>Настройки</h2>${action('close', 'Закрыть настройки', 'data-dismiss')}</header>
-      <section>
-        <label>Тема<select id="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
-        <label>Задачи при открытии<select id="default-mode">
-          ${Object.entries(NBTasks.modes).map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}
-        </select></label>
-        <h3>Студия · участники демо</h3>
-        ${people.map((name, i) => `<div class="person">${avatar(name)}${esc(name)}${i ? '' : '<small>Вы</small>'}</div>`).join('')}
-        <p>Демоданные хранятся в этом браузере. Участники не видят ваши изменения.</p>
-      </section>`;
-    byId('theme').value = state.theme;
-    byId('theme').onchange = event => theme(event.target.value);
-    byId('default-mode').value = state.mode;
-    byId('default-mode').onchange = event => {
-      state.mode = event.target.value;
-      if (state.view === 'tasks') render();
-      save();
-    };
-    settings.showModal();
-  }
-
   function search() {
     palette.innerHTML = `
       <div class="nb-query">${icon('search', 20)}
@@ -322,13 +342,22 @@
       })),
       ...[
         ['Студия', 'home', () => go('home')],
+        ['Входящие', 'inbox', commands.inbox],
+        [state.project, 'folder', commands.project],
+        ['Архив', 'archive', commands.archive],
+        ['Корзина', 'trash', commands.trash],
+        ...Object.entries(NBTasks.modes).map(([mode, name]) => [name, mode, () => {
+          state.mode = mode;
+          go('tasks');
+        }]),
         ['Новая страница', 'plus', () => newPage()],
         ['Новая задача', 'plus', () => NB.newTask()],
         ['Мои задачи', 'mine', () => go('tasks', 'mine')],
         ['Задачи', 'task', () => go('tasks')],
         ['Доска', 'board', () => go('board')],
-        ['Настройки', 'settings', preferences],
-        ['Сменить тему', 'sun', () => theme(state.theme === 'dark' ? 'light' : 'dark')]
+        ['Настройки', 'settings', commands.settings],
+        ['Сменить пространство', 'login', NBStudio.login],
+        ['Сменить тему', 'sun', theme]
       ].map(([name, mark, run]) => ({ name, mark: icon(mark), type: 'Команда', run }))
     ];
     let position = 0;
@@ -356,7 +385,10 @@
     }
     input.oninput = filter;
     input.onkeydown = event => {
-      if (event.key === 'Enter') results.querySelector('.current')?.click();
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        results.querySelector('.current')?.click();
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         palette.close();
@@ -380,6 +412,7 @@
   function move(delta) {
     cursor += delta;
     Object.assign(state, history[cursor]);
+    if (state.view === 'note' && !findNote(state.noteId)) state.view = 'archive';
     if (state.view === 'tasks') NBTasks.resetFilter();
     if (state.view === 'note') rememberPage(state.noteId);
     save();
@@ -393,7 +426,14 @@
     tasks: () => go('tasks'),
     mine: () => go('tasks', 'mine'),
     board: () => go('board'),
-    settings: preferences,
+    inbox: () => go('inbox'),
+    project: () => go('project'),
+    archive: () => go('archive'),
+    trash: () => go('trash'),
+    archivePage: () => NBStudio.move('Notes', state.noteId, 'archived'),
+    trashPage: () => NBStudio.move('Notes', state.noteId, 'trashed'),
+    settings: () => NBSettings.open('appearance'),
+    profile: () => NBSettings.open('profile'),
     create: () => NB.newTask(),
     search,
     toggle: toggleSidebar,
@@ -410,7 +450,7 @@
       document.querySelector('[data-action=star]').focus();
     },
     theme: () => {
-      theme(state.theme === 'dark' ? 'light' : 'dark');
+      theme();
       byId('account').querySelector('[data-action=theme]').focus();
     }
   };
@@ -455,7 +495,7 @@
     });
   }
   function updateTracking() {
-    if (sheen.matches) document.addEventListener('pointermove', trackLight, { passive: true });
+    if (sheen.matches && state.prefs.motion) document.addEventListener('pointermove', trackLight, { passive: true });
     else {
       document.removeEventListener('pointermove', trackLight);
       cancelAnimationFrame(frame);
@@ -466,6 +506,12 @@
   updateTracking();
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if ((event.ctrlKey || event.metaKey) && event.code === 'Comma') {
+      event.preventDefault();
+      commands.settings();
+    }
+    if (mobileOpen && event.key === 'Escape') toggleSidebar();
+    if (!state.prefs.shortcuts) return;
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
       event.preventDefault();
       search();
@@ -474,7 +520,6 @@
       event.preventDefault();
       commands.create();
     }
-    if (mobileOpen && event.key === 'Escape') toggleSidebar();
   });
   document.querySelectorAll('dialog').forEach(dialog => {
     dialog.addEventListener('click', event => {
@@ -488,7 +533,9 @@
 
   window.NB = {
     state, save, render, esc, plainText, icon, avatar, go, updateTitle, action,
+    fresh, newPage, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
+  if (NBBoard.viewer()) return;
   render();
 })();

@@ -234,11 +234,19 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 .nb-nav-row:not(.folder):is(:hover,:focus-within) .branch + button svg,
 .nb-nav-row:not(.folder):not(:hover,:focus-within) .branch { opacity: 0; }
 #sidebar .folder .nb-destination { font-weight: 515; gap: 10px; }
-#sidebar .folder svg:last-child { margin-left: auto; }
+#sidebar .folder .nb-icon { margin-left: auto; }
+#sidebar [data-action=inbox] small { margin-left: auto; color: var(--accent); font-variant-numeric: tabular-nums; }
+.nb-library { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
 #sidebar .folder [aria-expanded=false] svg:last-child { transform: rotate(-90deg); }
 .nb-children { margin-left: 18px; border-left: 1px solid var(--edge); padding-left: 6px; }
-#account { padding: 8px 0 18px; }
-#account > div { gap: 9px; margin: 8px 2px 0; padding: 16px 0 0 6px; border-top: 1px solid var(--line); font-size: 13px; }
+#account { padding: 0 0 12px; }
+#account > div { gap: 2px; margin: 6px 0 0; padding-top: 9px; border-top: 1px solid var(--line); font-size: 13px; }
+#account [data-action=profile] { flex: 1; min-width: 0; justify-content: flex-start; }
+@media (min-width:761px) and (pointer:fine) {
+  #brand { height: 59px; }
+  #sidebar .nb-destination { height: 33px; }
+  #tree .nb-group { margin-top: 10px; }
+}
 #account .nb-avatar { width: 26px; height: 26px; font-size: 11px; }
 #account small { font-size: 11px; color: var(--muted); }
 #workspace {
@@ -308,16 +316,16 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
   transition: opacity .12s, width .28s cubic-bezier(.23,1,.32,1), transform .23s;
 }
 #saved.visible span { opacity: 1; transition-delay: .1s; }
-#workspace:has(#content[data-view=note]) #saved {
+#workspace:has(#content:is([data-view=note], [data-view=board])) #saved {
   inset: 12px 96px auto auto;
   transform: none;
 }
-#workspace:has(#content[data-view=note], #saved.visible) #topbar .nb-path { overflow: hidden; }
-#workspace:has(#content[data-view=note]):has(#saved.visible) .nb-path { padding-right: 185px; }
+#workspace:has(#content:is([data-view=note], [data-view=board]), #saved.visible) #topbar .nb-path { overflow: hidden; }
+#workspace:has(#content:is([data-view=note], [data-view=board])):has(#saved.visible) .nb-path { padding-right: 185px; }
 @media (max-width: 940px) {
-  #workspace:has(#content[data-view=note]) #saved { width: 32px; right: 98px; top: 10px; }
-  #workspace:has(#content[data-view=note]) #saved span { opacity: 0; }
-  #workspace:has(#content[data-view=note]):has(#saved.visible) .nb-path { padding-right: 40px; }
+  #workspace:has(#content:is([data-view=note], [data-view=board])) #saved { width: 32px; right: 98px; top: 10px; }
+  #workspace:has(#content:is([data-view=note], [data-view=board])) #saved span { opacity: 0; }
+  #workspace:has(#content:is([data-view=note], [data-view=board])):has(#saved.visible) .nb-path { padding-right: 40px; }
 }
 dialog, #page-menu {
   border: 1px solid var(--edge);
@@ -334,7 +342,7 @@ dialog::backdrop, #veil { background: rgb(0 0 0 / 38%); backdrop-filter: blur(4p
 #page-menu button { padding: 8px 11px; }
 #page-menu svg, #palette svg:not(.nb-status svg) { color: var(--muted); }
 #palette { width: min(580px, 94vw); margin-top: 14dvh; max-height: 78dvh; }
-#palette .nb-query, #settings header { display: flex; align-items: center; padding: 14px 19px; gap: 8px; border-bottom: 1px solid var(--edge); }
+#palette .nb-query { display: flex; align-items: center; padding: 14px 19px; gap: 8px; border-bottom: 1px solid var(--edge); }
 #palette .nb-query input { border: 0; flex: 1; background: transparent; font-size: 15px; }
 #palette .nb-query:focus-within { border-color: var(--muted); }
 #palette .nb-query:focus-within > svg { color: var(--text); }
@@ -345,15 +353,15 @@ dialog::backdrop, #veil { background: rgb(0 0 0 / 38%); backdrop-filter: blur(4p
 #palette p { color: var(--muted); padding: 5px 12px; }
 #palette footer { display: flex; align-items: center; gap: 7px; color: var(--muted); border-top: 1px solid var(--edge); font-size: 12px; padding: 13px 18px; }
 #palette kbd:not(:first-child) { margin-left: 8px; }
-#settings header { justify-content: space-between; }
-#settings h2 { font-size: 18px; letter-spacing: -.4px; font-weight: 560; margin: 0; }
-#settings section { padding: 21px 24px; font-size: 14px; }
-#settings p { font-size: 13px; }
-#settings select { border: 1px solid var(--edge); background: var(--panel); border-radius: 9px; }
-#settings label, #settings .person { display: flex; align-items: center; gap: 9px; min-height: 37px; }
-#settings label { justify-content: space-between; margin-bottom: 10px; }
-#settings h3 { font-size: 13px; margin: 22px 0 10px; padding-top: 20px; border-top: 1px solid var(--edge); }
-#settings small, #settings p { color: var(--muted); }
+html[data-motion=off] *, html[data-motion=off] *::before, html[data-motion=off] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+html[data-density=compact] #tree .nb-destination { height: 29px; }
+html[data-density=compact] .task-list .task-row { padding-block: 6px; }
+html[data-density=compact] .studio-task { padding-block: 9px; }
+html[data-font=serif] :is(.doc, .pref-preview main) { font-family: Georgia, serif; }
+html[data-font=mono] :is(.doc, .pref-preview main) { font-family: ui-monospace, monospace; }
 @media (prefers-reduced-motion: no-preference) {
   #sidebar button, .nb-primary, .nb-icon { transition: transform .14s, color .11s, background-color .14s, box-shadow .14s; }
   #sidebar button:enabled:active, .nb-primary:enabled:active, .nb-icon:enabled:active { transform: scale(.976); }
