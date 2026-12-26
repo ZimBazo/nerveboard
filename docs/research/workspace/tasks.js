@@ -33,6 +33,8 @@
     const { state, esc, action, icon } = NB;
     const assignees = Object.fromEntries(state.people.map(name => [name, name]));
     const sources = state.notes.filter(n => n.blocks.some(block => block.kind === 'task' && block.id === task.id));
+    sheet.classList.toggle('creating', creating);
+    sheet.setAttribute('aria-label', creating ? 'Новая задача' : 'Карточка задачи ' + task.id);
     sheet.innerHTML = `
       <form>
         <header>
@@ -118,18 +120,19 @@
   window.NBTasks = { seed, modes, statusIcon, open, create, render };
   function render(root) {
     const { state, icon, action, avatar, esc } = NB;
-    const tasks = state.tasks.filter(t => (!state.mine || t.assignee === state.people[0]) && (!filter || filter === t.status));
+    const all = state.mine ? state.tasks.filter(t => t.assignee === state.people[0]) : state.tasks;
+    const tasks = filter ? all.filter(t => filter === t.status) : all;
     function line(task, draggable = false) {
-      return `<button class="task-row" data-task="${task.id}" draggable="${draggable}">
+      return `<button class="task-row ${task.status}" data-task="${task.id}" draggable="${draggable}">
         ${statusIcon(task.status)}<span class="task-id">${task.id}</span>
         <span class="task-title">${esc(task.title)}</span>
-        <span class="task-date">${task.due ? icon('calendar', 13) + date(task.due) : ''}</span>
+        <span class="task-date">${task.due ? icon('calendar', 14) + date(task.due) : 'Без срока'}</span>
         ${avatar(task.assignee)}
       </button>`;
     }
     function group(status) {
       const rows = tasks.filter(t => t.status === status);
-      return `<section class="task-group" data-status="${status}">
+      return `<section class="task-group ${status}" data-status="${status}">
         <h3>${statusIcon(status)}${labels[status]}<small>${rows.length}</small>
           ${action('plus', 'Добавить в «' + labels[status] + '»', `data-create="${status}"`)}
         </h3>
@@ -139,6 +142,10 @@
     }
     const visible = filter ? [filter] : Object.keys(labels);
     root.innerHTML = `
+      <header class="task-overview">
+        <h1>${state.mine ? 'Мои задачи' : 'Задачи'}</h1>
+        ${progress(all)}
+      </header>
       <div class="task-toolbar">
         <div>${Object.entries(modes).map(([key, text]) =>
           `<button data-mode="${key}" aria-pressed="${state.mode === key}">${icon(key, 15)}${text}</button>`).join('')}
@@ -192,26 +199,60 @@
   function date(value) {
     return new Date(value).toLocaleDateString('ru', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   }
+  function progress(tasks) {
+    if (!tasks.length) return '';
+    const count = status => tasks.filter(t => t.status === status).length;
+    const summary = Object.keys(labels).reverse().map(status => labels[status] + ' · ' + count(status)).join('\n');
+    const segments = Object.keys(labels).reverse().map(status => {
+      const width = 100 * count(status) / tasks.length;
+      return width ? `<i class="${status}" style="width:${width}%"></i>` : '';
+    }).join('');
+    return `<div class="task-summary" title="${summary}">
+      <span class="task-meter" role="img" aria-label="${summary}">${segments}</span>
+      Готово ${count('done')} из ${tasks.length}
+    </div>`;
+  }
   function roadmap(tasks) {
+    if (!tasks.length) return '<p>Нет задач с этим статусом. Измените фильтр или создайте задачу.</p>';
+    const day = 86400000;
     const dates = tasks.flatMap(task => [task.start, task.due]).filter(Boolean).sort();
-    const min = Date.parse(dates[0]);
-    const max = Date.parse(dates.at(-1));
-    const range = Math.max(86400000, max - min);
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const min = dates.length ? Date.parse(dates[0]) - day : today - 3 * day;
+    const end = dates.length ? Date.parse(dates.at(-1)) : today;
+    const range = Math.max(8 * day, end - min + 2 * day);
     const position = day => ((Date.parse(day) - min) / range) * 100;
+    const marker = (today - min + day / 2) / range * 100;
+    const ticks = Array.from({ length: 8 }, (_, i) => {
+      const value = min + Math.floor(i * range / day / 8) * day;
+      return `<span>${date(value)}</span>`;
+    }).join('');
     const rows = [...tasks].sort((a, b) => (a.start || a.due || 'z').localeCompare(b.start || b.due || 'z'));
-    if (!rows.length) return '<p>Нет задач с этим статусом. Измените фильтр или создайте задачу.</p>';
-    return `<div class="dates">${dates.length ? Array.from({ length: Math.min(5, new Set(dates).size) },
-      (_, i) => `<span>${date(min + range * i / Math.max(1, Math.min(4, new Set(dates).size - 1)))}</span>`).join('') : ''}</div>
+    const startDate = date(min);
+    const endDate = date(min + range - day);
+    return `<div class="dates">
+        <strong>${startDate} – ${endDate}</strong><div class="task-axis">${ticks}</div>
+      </div>
+      <div class="timeline">
+      <div class="task-grid">${marker > 0 && marker < 100 ?
+        `<span class="today" title="Сегодня, ${date(today)}" style="left:${marker}%"></span>` : ''}</div>
       ${rows.map(t => {
+        const interval = t.start && t.due;
         const start = position(t.start || t.due);
-        const end = position(t.due || t.start);
+        const width = position(t.due) - start + 100 * day / range;
         const period = [t.start, t.due].filter(Boolean).map(date).join(' – ') || 'Без дат';
-        return `<button class="task-row" data-task="${t.id}">
-          ${statusIcon(t.status)}
-          <span class="nb-clip">${NB.esc(t.title)}<small>${period}</small></span>
+        const label = NB.esc(t.title);
+        const tooltip = [t.id, label, labels[t.status], period, t.assignee].filter(Boolean).join('\n');
+        return `<button class="task-row ${t.status}" data-task="${t.id}" title="${tooltip}">
+          <span class="track-label">
+            ${statusIcon(t.status)}
+            <span class="nb-clip">${label}<small>${period}</small></span>
+          </span>
           <span class="task-track">${Number.isFinite(start) ?
-            `<span class="period ${t.status}" style="left:${start}%;width:${end - start}%"></span>` : ''}</span>
+            `<span class="period ${interval ? '' : 'milestone'}" style="left:${start}%;width:${interval ? width : 0}%">
+              ${interval ? `<span>${t.id}</span>${NB.avatar(t.assignee)}` : ''}
+            </span>` : ''}</span>
         </button>`;
-      }).join('')}`;
+      }).join('')}</div>`;
   }
 })();

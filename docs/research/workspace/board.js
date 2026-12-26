@@ -98,11 +98,19 @@
         const first = cards.find(c => c.id === 'ЗАП-' + a);
         const last = cards.find(c => c.id === 'ЗАП-' + b);
         if (!first || !last) continue;
-        const x1 = point(first).x + width / 2, x2 = point(last).x + width / 2;
-        const y1 = point(first).y + height / 2, y2 = point(last).y + height / 2;
-        const mid = (x1 + x2) / 2;
+        const start = point(first), end = point(last);
+        const dx = end.x - start.x, dy = end.y - start.y;
+        const horizontal = Math.abs(dx) > width;
+        const x1 = start.x + (horizontal ? (dx > 0 ? width : 0) : width / 2);
+        const x2 = end.x + (horizontal ? (dx > 0 ? 0 : width) : width / 2);
+        const y1 = start.y + (horizontal ? height / 2 : dy > 0 ? height : 0);
+        const y2 = end.y + (horizontal ? height / 2 : dy > 0 ? 0 : height);
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        const route = horizontal ? `C${mx},${y1} ${mx},${y2}` : `C${x1},${my} ${x2},${my}`;
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`);
+        path.setAttribute('d', `M${x1},${y1} ${route} ${x2},${y2}`);
+        const source = state.tasks.find(t => t.id === first.id);
+        path.style.color = `var(--${source.status})`;
         paths.append(path);
       }
     }

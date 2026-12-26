@@ -14,7 +14,7 @@
 
   window.NBNotes = () => [
     {
-      id: 'plan', parent: null, title: 'План встречи', date: '2026-12-26',
+      id: 'plan', parent: null, title: 'План встречи', date: '2026-12-26', cover: 'spectrum',
       blocks: [
         paragraph('Выбираем обложку для <b>зимнего каталога</b> и согласуем дату печати.'),
         heading('Что обсудить'),
@@ -24,7 +24,7 @@
         check('Собрать фотографии со съёмки', true),
         check('Сверить подписи с авторами'),
         check('Заказать цветопробу на матовой бумаге'),
-        heading('Задачи по итогам встречи'),
+        heading('Связанные задачи'),
         link('ЗАП-3'), link('ЗАП-4'), link('ЗАП-5'),
       ],
     },
@@ -49,7 +49,7 @@
       ],
     },
     {
-      id: 'release', parent: null, title: 'План выпуска', date: '2026-12-24',
+      id: 'release', parent: null, title: 'План выпуска', date: '2026-12-24', cover: 'prism',
       blocks: [
         paragraph('Сначала отправляем один разворот на пробную печать. После сверки цвета передаём весь каталог.'),
         heading('До печати'), link('ЗАП-3'), link('ЗАП-5'), link('ЗАП-6'),
@@ -80,6 +80,74 @@
       ${due ? `<time>${due}</time>` : ''}
       ${task.assignee ? NB.avatar(task.assignee) : ''}
     </button>`;
+  }
+
+  const spectrum = 'optic.webp';
+  const covers = [
+    ['spectrum', 'Спектр', spectrum],
+    ['prism', 'Призма', 'prism.webp'],
+    ['silver', 'Монохром', spectrum],
+    ['none', 'Без обложки'],
+  ];
+  function coverFor(note, signal) {
+    const cover = document.createElement('div');
+    cover.className = 'doc-cover';
+    cover.innerHTML = `
+      <img width="3200" height="720" alt="" fetchpriority="high" draggable="false">
+      <details>
+        <summary></summary>
+        <div class="cover-choices">
+          ${covers.map(([key, label, src]) => `
+            <button data-cover="${key}">
+              ${src ? `<img width="48" height="24" alt="" src="${src}" draggable="false">` : NB.icon('minus')}
+              ${label}${NB.icon('check', 14)}
+            </button>
+          `).join('')}
+        </div>
+      </details>`;
+    const image = cover.firstElementChild;
+    const picker = cover.querySelector('details');
+    const summary = picker.querySelector('summary');
+    const buttons = picker.querySelectorAll('button');
+    function sync() {
+      const mode = note.cover || 'none';
+      cover.dataset.mode = mode;
+      const src = covers.find(([key]) => key === mode)?.[2];
+      if (src) image.src = src;
+      else image.removeAttribute('src');
+      summary.textContent = mode === 'none' ? 'Добавить обложку' : 'Изменить обложку';
+      buttons.forEach(b => b.setAttribute('aria-pressed', b.dataset.cover === mode));
+    }
+    function close() {
+      picker.open = false;
+      summary.focus({ preventScroll: true });
+    }
+    for (const button of buttons) {
+      button.onclick = () => {
+        note.cover = button.dataset.cover;
+        sync();
+        NB.save();
+        close();
+      };
+    }
+    picker.onkeydown = event => {
+      if (event.key === 'Escape') close();
+      if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        picker.open = true;
+        const next = event.key === 'ArrowDown' ? 1 : -1;
+        const current = [...buttons].indexOf(event.target);
+        const start = current < 0 && next < 0 ? 0 : current;
+        buttons[(start + next + buttons.length) % buttons.length].focus();
+      }
+    };
+    const dismiss = event => {
+      if (!picker.contains(event.target)) picker.open = false;
+    };
+    document.addEventListener('pointerdown', dismiss, { signal });
+    document.addEventListener('focusin', dismiss, { signal });
+    sync();
+    return cover;
   }
 
   function row(block, index) {
@@ -136,7 +204,7 @@
       </div>
       <div class="doc-content"></div>
       <section class="doc-popup" hidden></section>`;
-    root.append(article);
+    root.append(coverFor(note, signal), article);
     const title = article.querySelector('h1');
     const content = article.querySelector('.doc-content');
     const popup = article.querySelector('.doc-popup');
@@ -307,7 +375,7 @@
       NB.updateTitle(note.id, note.title);
     };
     title.onkeydown = event => {
-      if (event.key === 'Enter' && !event.isComposing) {
+      if (event.key === 'Enter' && !event.isComposing && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
         focusBlock(0);
       }
@@ -368,7 +436,7 @@
       if (key === '/' && !event.metaKey && !event.ctrlKey && !field.textContent) {
         event.preventDefault();
         insertMenu(i, field.getBoundingClientRect(), true);
-      } else if (key === 'Enter' && !event.shiftKey) {
+      } else if (key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
         if (!field.textContent && block.kind !== 'paragraph') {
           items[i] = paragraph('');

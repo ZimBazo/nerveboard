@@ -6,7 +6,7 @@
   const menu = byId('page-menu');
   const palette = byId('palette');
   const settings = byId('settings');
-  const key = 'nervboard.workspace.demo.v1';
+  const key = 'nervboard.workspace.optics.v1';
   const project = 'Запуск каталога';
   const paths = {
     plus: 'M10 3v14M3 10h14',
@@ -28,7 +28,7 @@
     search: 'M14.5 8.5a6 6 0 1 0-12 0 6 6 0 1 0 12 0M13 13l5 5',
     task: 'M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M6.5 10l2.3 2.3L14 7.5',
     pen: 'M3 17l1-4L14 3q1-1 2 0l1 1q1 1 0 2L7 16zM12 5l3 3',
-    board: 'M2.5 3h6v6h-6zM11.5 11h6v6h-6zM11.5 5h4v3M8.5 15h-4v-3',
+    board: 'M3 2.5h14a1 1 0 0 1 1 1V14H2V3.5a1 1 0 0 1 1-1M2 14h16M7 14l-2 4M13 14l2 4M6 7h4m-4 3h7',
     star: 'M10 1.5l2.6 5.3 5.9.9-4.2 4.1.9 5.9-5.2-2.8-5.2 2.8.9-5.9-4.2-4.1 5.9-.9z',
     settings: 'M8 2h4l.5 2 2 .9 2-.5 2 3.3-1.6 1.5v1.9l1.6 1.4-2 3.3-2-.6-2 .9L12 18H8l-.5-1.9-2-.9-2 .6-2-3.3 1.6-1.4V9.2L1.5 7.7l2-3.3 2 .5 2-.9zM13 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
     panel: 'M3 3h14q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V4q0-1 1-1zM7.5 3v14',
@@ -113,7 +113,7 @@
   function newPage(parent = null, source = null) {
     const page = {
       id: crypto.randomUUID(), title: source ? titleOf(source.id) + ' (копия)' : '',
-      blocks: source ? structuredClone(source.blocks) : [], parent
+      blocks: source ? structuredClone(source.blocks) : [], cover: source?.cover, parent
     };
     state.notes.push(page);
     go('note', page.id);
@@ -131,7 +131,7 @@
   }
 
   function destination(name, text, attr, extra = '') {
-    return `<button class="nb-destination" ${attr}>${icon(name)}<span class="nb-clip">${text}</span>${extra}</button>`;
+    return `<button class="nb-destination" ${attr}>${icon(name, 18)}<span class="nb-clip">${text}</span>${extra}</button>`;
   }
   function row(name, text, attr, active) {
     return `<div class="nb-nav-row ${active ? 'active' : ''}">
@@ -150,7 +150,7 @@
     return `<div class="nb-nav-row ${active ? 'active' : ''}" style="--indent:${Math.min(5, depth) * 15}px">
       ${branch}
       <button class="nb-destination" data-page="${id}" ${active ? 'aria-current="page"' : ''}>
-        ${icon('file')}${titleLabel(id)}
+        ${icon('file', 17)}${titleLabel(id)}
       </button>
       ${favorite ? '' : action('plus', 'Добавить вложенную страницу', `data-child="${id}"`, 14, 'add-child')}
     </div>` + (favorite || !open ? '' : children.map(child => entry(child, depth + 1)).join(''));
@@ -160,7 +160,8 @@
     const favorites = state.favorites.map(id => entry(findNote(id), 0, true)).join('');
     const projectOpen = !state.folded.includes('project');
     byId('tree').innerHTML = `
-      ${destination('search', 'Поиск', 'data-action="search"', '<kbd>⌘K</kbd>')}
+      ${destination('search', 'Поиск', 'data-action="search"', '<kbd>⌘ K</kbd>')}
+      ${destination('plus', 'Новая задача', 'data-action="create"', '<kbd>⌘ ↵</kbd>')}
       ${row('mine', 'Мои задачи', 'data-action="mine"', mine)}
       ${favorites ? '<div class="nb-group">Избранное</div>' + favorites : ''}
       <div class="nb-group">Студия</div>
@@ -193,8 +194,8 @@
         ${action('forward', 'Вперёд', 'data-action="forward"' + (cursor === history.length - 1 ? ' disabled' : ''), 14)}
       </div>
       <div class="nb-path">
-        <span class="nb-project nb-clip">${project}</span><i>/</i>
-        ${icon(view === 'note' ? 'file' : view === 'board' ? 'board' : mine ? 'mine' : 'task', 15)}
+        <span class="nb-project nb-clip">${project}</span><i>${icon('forward', 12)}</i>
+        ${icon(view === 'note' ? 'file' : view === 'board' ? 'board' : mine ? 'mine' : 'task', 16)}
         ${view === 'note' ? titleLabel(noteId) : name}
       </div>
       ${view === 'note' ? `
@@ -268,7 +269,7 @@
         ${action('close', 'Закрыть поиск', 'data-dismiss')}
       </div>
       <div id="results"></div>
-      <footer>↑ ↓ Выбрать　 Enter Открыть　 Esc Закрыть</footer>`;
+      <footer><kbd>↑ ↓</kbd>Выбрать <kbd>↵</kbd>Открыть <kbd>esc</kbd>Закрыть</footer>`;
     const input = palette.querySelector('input');
     const results = byId('results');
     const choices = [
@@ -349,6 +350,7 @@
     mine: () => go('tasks', 'mine'),
     board: () => go('board'),
     settings: preferences,
+    create: () => NB.newTask(),
     search,
     toggle: toggleSidebar,
     page: () => newPage(),
@@ -368,9 +370,12 @@
       byId('account').querySelector('[data-action=theme]').focus();
     }
   };
-  byId('brand').innerHTML = `
-    <img src="../../../packaging/macos/Nervboard.svg" alt="" width="27" height="27">
-    <b>Nervboard</b>${action('panel', 'Свернуть меню', 'data-action="toggle" aria-expanded="true" aria-controls="sidebar"', 17)}`;
+  byId('brand').insertAdjacentHTML('beforeend',
+    action('panel', 'Свернуть меню', 'data-action="toggle" aria-expanded="true" aria-controls="sidebar"', 18));
+  const favicon = document.createElement('link');
+  favicon.rel = 'icon';
+  favicon.href = 'data:image/svg+xml,' + encodeURIComponent(byId('mark').outerHTML);
+  document.head.append(favicon);
   function onClick(event) {
     const button = event.target.closest('button');
     if (!button) return;
@@ -393,6 +398,10 @@
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
       event.preventDefault();
       search();
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      commands.create();
     }
     if (mobileOpen && event.key === 'Escape') toggleSidebar();
   });
