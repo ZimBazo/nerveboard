@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nervboard · Студия</title>
+  <link rel="icon" href="../../../packaging/macos/Nervboard.svg">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="tasks.css">
+  <link rel="stylesheet" href="editor.css">
+  <link rel="stylesheet" href="board.css">
+</head>
+<body>
+  <aside id="sidebar" aria-label="Студия">
+    <div id="brand"></div>
+    <nav id="tree" aria-label="Рабочее пространство"></nav>
+    <div id="account"></div>
+  </aside>
+  <div id="veil" hidden></div>
+  <main id="workspace">
+    <header id="topbar"></header>
+    <section id="content" tabindex="-1" aria-label="Содержимое">
+      <p>Открываем страницы студии…</p>
+      <noscript>Включите JavaScript для работы с демоданными.</noscript>
+    </section>
+  </main>
+  <dialog id="palette" aria-label="Поиск и команды"></dialog>
+  <dialog id="settings" aria-label="Настройки"></dialog>
+  <dialog id="task-sheet" aria-label="Карточка задачи"></dialog>
+  <div id="page-menu" popover></div>
+  <div id="storage-warning" role="alert" hidden>Браузер не сохранил изменения. Скопируйте нужный текст перед закрытием вкладки.</div>
+  <script src="editor.js"></script>
+  <script src="board.js"></script>
+  <script src="tasks.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
