@@ -1,9 +1,13 @@
 use super::*;
-use std::{cell::RefCell, collections::HashMap, os::fd::AsRawFd, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, os::fd::AsRawFd, rc::Rc, sync::RwLock};
 
 const SERVER: &str = "http://127.0.0.1:49152";
 const MOCK: &str = "http://127.0.0.1:49153/v1";
 const RUN: &str = "00000000000040008000000000000001";
+
+// On macOS a lock can remain busy after its session drops during spawn.
+// Keep other fixtures parallel, but never overlap their sessions with spawn.
+static SPAWN: RwLock<()> = RwLock::new(());
 
 fn key() -> String {
     format!(
@@ -133,6 +137,7 @@ impl Fixture {
 
 #[test]
 fn collision_and_denial_never_authorize_a_lookup_or_rollback() {
+    let _guard = SPAWN.read().unwrap();
     for duplicate in [true, false] {
         let f = Fixture::new();
         let cfg = config();
@@ -161,6 +166,7 @@ fn collision_and_denial_never_authorize_a_lookup_or_rollback() {
 
 #[test]
 fn restart_rotate_disable_delete_and_metadata_only_witness() {
+    let _guard = SPAWN.read().unwrap();
     let f = Fixture::new();
     let (first, second) = (config(), config());
     let original = key();
@@ -202,6 +208,7 @@ fn restart_rotate_disable_delete_and_metadata_only_witness() {
 
 #[test]
 fn failed_commit_rolls_back_only_the_new_item_and_reports_failed_rollback() {
+    let _guard = SPAWN.read().unwrap();
     for deny in [false, true] {
         let f = Fixture::new();
         let (old, new) = (config(), config());
@@ -230,6 +237,7 @@ fn failed_commit_rolls_back_only_the_new_item_and_reports_failed_rollback() {
 
 #[test]
 fn missing_replaced_or_foreign_receipts_never_read_or_remove_secrets() {
+    let _guard = SPAWN.read().unwrap();
     let f = Fixture::new();
     let cfg = config();
     f.restart().put(&cfg, &key()).unwrap();
@@ -248,6 +256,7 @@ fn missing_replaced_or_foreign_receipts_never_read_or_remove_secrets() {
 
 #[test]
 fn only_exact_run_profile_pin_and_mock_are_accepted() {
+    let _guard = SPAWN.read().unwrap();
     let f = Fixture::new();
     let root = f.root.path().canonicalize().unwrap();
     let dir = f.dir();
@@ -357,15 +366,21 @@ fn child_exit_between_add_and_commit_leaves_only_receipts_for_cleanup() {
     let cfg = config();
     let run = f.run();
     let account = run.profile.account(&cfg);
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", "bot_profile::vault::tests::child_exit_between_add_and_commit_leaves_only_receipts_for_cleanup"])
         .env_clear()
         .env("NERVBOT_FIXTURE_ROOT", f.root.path().canonicalize().unwrap())
         .env("NERVBOT_FIXTURE_USER", f.user.to_string())
         .env("NERVBOT_FIXTURE_ID", cfg.key_id.to_string())
         .stdin(f.receipts.try_clone().unwrap())
-        .stdout(std::process::Stdio::null())
-        .status().unwrap();
+        .stdout(std::process::Stdio::null());
+    let mut child = {
+        let _guard = SPAWN.write().unwrap();
+        command.spawn()
+    }
+    .unwrap();
+    let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(43));
     f.backend
         .clone()
