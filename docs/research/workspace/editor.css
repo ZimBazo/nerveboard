@@ -147,6 +147,22 @@
 }
 .doc-check-block input:focus-visible { outline-offset: 3px; }
 .doc-check-block input:checked + .doc-text { color: var(--muted); text-decoration: line-through; }
+.doc-block.moving { opacity: .45; }
+@media (prefers-reduced-motion: no-preference) {
+  .doc-check-block input { transition: transform 160ms cubic-bezier(.22,1.75,.44,1), background-color 135ms; }
+  .doc-check-block .doc-text { transition: color 140ms; }
+  .doc-check-block input:focus:checked::after { animation: doc-check 180ms ease-out; }
+  .doc-block.moved { animation: doc-move 260ms ease-out; }
+  .doc-menu, .cover-choices { animation: nb-show 125ms ease-out; }
+  @keyframes doc-check {
+    from { scale: .6; opacity: .3; }
+    64% { scale: 1.12; }
+  }
+  @keyframes doc-move {
+    from { translate: 0 -3px; background-color: var(--selection); }
+    60% { translate: 0 1px; }
+  }
+}
 .doc-handles {
   position: absolute;
   right: 100%;

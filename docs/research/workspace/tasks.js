@@ -94,15 +94,17 @@
     start.oninput();
     form.onsubmit = event => {
       event.preventDefault();
-      Object.assign(task, Object.fromEntries(new FormData(form)));
-      task.title = task.title.trim();
+      const changes = Object.fromEntries(new FormData(form));
+      changes.title = changes.title.trim();
+      const dirty = creating || Object.keys(changes).some(key => task[key] !== changes[key]);
+      Object.assign(task, changes);
       if (creating) state.tasks.push(task);
       sheet.close();
       if (callback) callback(task.id);
-      NB.save();
+      if (dirty) NB.save(true);
       NB.render();
       const link = document.querySelector(`#content [data-task-id="${task.id}"], #content [data-task="${task.id}"]`);
-      (link || document.querySelector('#content select') || document.getElementById('content')).focus();
+      (link || document.querySelector('.task-summary') || document.getElementById('content')).focus();
     };
     sheet.showModal();
     sheet.scrollTop = 0;
@@ -117,13 +119,16 @@
     taskSheet({ id: 'ЗАП-' + (state.tasks.length + 1), title, status, assignee }, true, callback);
   }
 
-  window.NBTasks = { seed, modes, statusIcon, open, create, render };
+  window.NBTasks = {
+    seed, modes, statusIcon, open, create, render,
+    resetFilter() { filter = ''; }
+  };
   function render(root) {
     const { state, icon, action, avatar, esc } = NB;
     const all = state.mine ? state.tasks.filter(t => t.assignee === state.people[0]) : state.tasks;
     const tasks = filter ? all.filter(t => filter === t.status) : all;
     function line(task, draggable = false) {
-      return `<button class="task-row ${task.status}" data-task="${task.id}" draggable="${draggable}">
+      return `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ? 'draggable="true" data-sheen' : ''}>
         ${statusIcon(task.status)}<span class="task-id">${task.id}</span>
         <span class="task-title">${esc(task.title)}</span>
         <span class="task-date">${task.due ? icon('calendar', 14) + date(task.due) : 'Без срока'}</span>
@@ -150,37 +155,50 @@
         <div>${Object.entries(modes).map(([key, text]) =>
           `<button data-mode="${key}" aria-pressed="${state.mode === key}">${icon(key, 15)}${text}</button>`).join('')}
         </div>
-        <label>${icon('filter', 15)}<select aria-label="Фильтр по статусу">${options({ '': 'Все статусы', ...labels }, filter)}</select></label>
         <button class="nb-primary" data-create="${filter || 'todo'}">${icon('plus', 15)}Новая задача</button>
       </div>
       <div class="task-${state.mode}">
         ${state.mode === 'roadmap' ? roadmap(tasks) : visible.map(group).join('')}
       </div>`;
     const toolbar = root.querySelector('.task-toolbar');
-    toolbar.querySelector('select').onchange = event => {
-      filter = event.target.value;
+    bindFilter(root, value => {
+      filter = value;
       render(root);
-      root.querySelector('select').focus();
-    };
+      root.querySelector('.task-summary').focus();
+    });
+    if (state.mode === 'roadmap' && tasks.length) bindPreview(root, tasks);
     toolbar.querySelectorAll('[data-mode]').forEach(button => {
       button.onclick = () => {
         state.mode = button.dataset.mode;
         NB.save();
         render(root);
-        root.querySelector('[aria-pressed=true]').focus();
+        root.querySelector('.task-toolbar [aria-pressed=true]').focus();
       };
     });
     root.querySelectorAll('[data-create]').forEach(button => {
       button.onclick = () => create(null, '', button.dataset.create);
     });
+    let dragged;
     root.querySelectorAll('[data-task]').forEach(button => {
       button.onclick = () => open(button.dataset.task);
-      button.ondragstart = event => event.dataTransfer.setData('application/x-nb-task', button.dataset.task);
+      if (!button.draggable) return;
+      button.ondragstart = event => {
+        dragged = button;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('application/x-nb-task', button.dataset.task);
+        requestAnimationFrame(() => dragged?.classList.add('dragging'));
+      };
+      button.ondragend = () => {
+        button.classList.remove('dragging');
+        root.querySelector('.accept')?.classList.remove('accept');
+        dragged = null;
+      };
     });
     root.querySelectorAll('.task-kanban .task-group').forEach(column => {
       column.ondragover = event => {
-        if (!event.dataTransfer.types.includes('application/x-nb-task')) return;
+        if (!dragged || column.contains(dragged)) return;
         event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
         column.classList.add('accept');
       };
       column.ondragleave = event => {
@@ -189,29 +207,163 @@
       column.ondrop = event => {
         event.preventDefault();
         const task = state.tasks.find(t => t.id === event.dataTransfer.getData('application/x-nb-task'));
-        if (!task) return;
+        if (!task || !dragged || task.status === column.dataset.status) return;
         task.status = column.dataset.status;
-        NB.save();
+        NB.save(true);
         render(root);
+        root.querySelector(`[data-task="${task.id}"]`).classList.add('landed');
       };
     });
   }
   function date(value) {
     return new Date(value).toLocaleDateString('ru', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   }
+  let previousWidths;
   function progress(tasks) {
-    if (!tasks.length) return '';
-    const count = status => tasks.filter(t => t.status === status).length;
-    const summary = Object.keys(labels).reverse().map(status => labels[status] + ' · ' + count(status)).join('\n');
+    const counts = { '': tasks.length, backlog: 0, todo: 0, doing: 0, done: 0 };
+    for (const task of tasks) counts[task.status]++;
+    const widths = {};
     const segments = Object.keys(labels).reverse().map(status => {
-      const width = 100 * count(status) / tasks.length;
-      return width ? `<i class="${status}" style="width:${width}%"></i>` : '';
+      const width = widths[status] = tasks.length ? 100 * counts[status] / tasks.length : 0;
+      const before = previousWidths?.[status] ?? width;
+      return `<i class="${status}" style="width:${width}%;--before:${before}%"></i>`;
     }).join('');
-    return `<div class="task-summary" title="${summary}">
-      <span class="task-meter" role="img" aria-label="${summary}">${segments}</span>
-      Готово ${count('done')} из ${tasks.length}
-    </div>`;
+    previousWidths = widths;
+    const label = filter ? labels[filter] : 'Все статусы';
+    return `
+      <button class="task-summary" popovertarget="task-filter" title="Фильтр по статусу · ${label}"
+        aria-label="Фильтр по статусу. ${label}. Готово ${counts.done} из ${tasks.length}">
+        <span class="task-meter" aria-hidden="true">${segments}</span>
+        ${filter ? statusIcon(filter) + label + ' · ' + counts[filter] : 'Готово ' + counts.done + ' из ' + tasks.length}
+        ${NB.icon('filter', 15)}
+      </button>
+      <div id="task-filter" popover role="group" aria-label="Фильтр по статусу">
+        ${Object.entries({ '': 'Все статусы', ...labels }).map(([key, name]) => `
+          <button data-filter="${key}" aria-pressed="${key === filter}">
+            ${key ? statusIcon(key) : NB.icon('list', 14)}${name}
+            <span>${counts[key]}</span>${NB.icon('check', 14)}
+          </button>`).join('')}
+      </div>`;
   }
+
+  function bindFilter(root, select) {
+    const trigger = root.querySelector('.task-summary');
+    const popup = root.querySelector('#task-filter');
+    const options = [...popup.children];
+    let controller;
+    popup.onbeforetoggle = event => {
+      controller?.abort();
+      if (event.newState !== 'open') return;
+      const place = () => {
+        const anchor = trigger.getBoundingClientRect();
+        if (anchor.bottom < root.getBoundingClientRect().top) {
+          popup.hidePopover();
+          return;
+        }
+        const top = Math.max(8, Math.min(anchor.bottom + 6, innerHeight - 110));
+        popup.style.right = Math.max(8, innerWidth - anchor.right) + 'px';
+        popup.style.top = top + 'px';
+        popup.style.maxHeight = innerHeight - top - 8 + 'px';
+      };
+      place();
+      controller = new AbortController();
+      window.addEventListener('resize', place, { signal: controller.signal });
+      root.addEventListener('scroll', place, { signal: controller.signal });
+    };
+    const current = popup.querySelector('[aria-pressed=true]');
+    current.autofocus = true;
+    trigger.onkeydown = event => {
+      if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        popup.showPopover({ source: trigger });
+        current.focus();
+      }
+    };
+    popup.onkeydown = event => {
+      const active = options.indexOf(event.target);
+      const next = { ArrowDown: active + 1, ArrowUp: active - 1, Home: 0, End: options.length - 1 }[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      options.at(next % options.length).focus();
+    };
+    popup.addEventListener('focusout', event => {
+      if (event.relatedTarget && event.relatedTarget !== trigger && !popup.contains(event.relatedTarget)) popup.hidePopover();
+    });
+    for (const button of options) button.onclick = () => {
+      popup.hidePopover();
+      select(button.dataset.filter);
+    };
+  }
+  function periodText(task, full = false) {
+    const format = value => full ? new Date(value).toLocaleDateString('ru', {
+      timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric'
+    }) : date(value);
+    if (task.start && task.due) return format(task.start) + ' – ' + format(task.due);
+    if (task.due) return 'Срок ' + format(task.due);
+    if (task.start) return 'Начало ' + format(task.start);
+    return 'Без дат';
+  }
+
+  function bindPreview(root, tasks) {
+    const tip = document.createElement('div');
+    tip.className = 'period-preview';
+    tip.id = 'period-preview';
+    tip.hidden = true;
+    tip.setAttribute('role', 'tooltip');
+    root.append(tip);
+    let active, controller;
+    function hide() {
+      controller?.abort();
+      active?.removeAttribute('aria-describedby');
+      active?.classList.remove('previewing');
+      active = null;
+      tip.hidden = true;
+    }
+    function show(row, anchor) {
+      if (active === row) return;
+      hide();
+      const task = tasks.find(t => t.id === row.dataset.task);
+      const source = NB.state.notes.find(n => n.blocks.some(b => b.kind === 'task' && b.id === task.id));
+      const { esc, icon, avatar } = NB;
+      tip.innerHTML = `
+        <div>${statusIcon(task.status)}${labels[task.status]}<span>${task.id}</span></div>
+        <strong>${esc(task.title)}</strong>
+        <div>${icon('calendar', 14)}${periodText(task, true)}</div>
+        <div>${task.assignee ? avatar(task.assignee) + esc(task.assignee) : 'Исполнитель не назначен'}</div>
+        ${task.description ? `<p>${esc(task.description)}</p>` : source ?
+          `<div class="period-source">${icon('file', 14)}<span class="nb-clip">${esc(source.title || 'Без названия')}</span></div>` : ''}`;
+      tip.hidden = false;
+      const box = anchor.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = tip;
+      const above = box.top > height + 20;
+      const left = (box.left + box.right - width) / 2;
+      tip.style.left = Math.max(8, Math.min(innerWidth - width - 8, left)) + 'px';
+      tip.style.top = Math.max(8, Math.min(innerHeight - height - 8, above ? box.top - height - 10 : box.bottom + 10)) + 'px';
+      active = row;
+      row.classList.add('previewing');
+      row.setAttribute('aria-describedby', tip.id);
+      controller = new AbortController();
+      for (const type of ['scroll', 'resize', 'keydown', 'pointerdown', 'blur', 'beforetoggle', 'close']) {
+        window.addEventListener(type, hide, { capture: true, signal: controller.signal });
+      }
+    }
+    for (const row of root.querySelectorAll('.task-row')) {
+      const anchor = row.querySelector('.period') || row.querySelector('.track-label');
+      anchor.onpointerenter = event => {
+        if (event.pointerType === 'mouse' && !event.buttons) show(row, anchor);
+      };
+      anchor.onpointerleave = row.onblur = () => {
+        if (row === active) hide();
+      };
+      row.onfocus = event => {
+        if (!event.relatedTarget || event.relatedTarget.closest('dialog')) return;
+        requestAnimationFrame(() => {
+          if (row.matches(':focus-visible') && !sheet.open) show(row, anchor);
+        });
+      };
+    }
+  }
+
   function roadmap(tasks) {
     if (!tasks.length) return '<p>Нет задач с этим статусом. Измените фильтр или создайте задачу.</p>';
     const day = 86400000;
@@ -220,7 +372,7 @@
     const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
     const min = dates.length ? Date.parse(dates[0]) - day : today - 3 * day;
     const end = dates.length ? Date.parse(dates.at(-1)) : today;
-    const range = Math.max(8 * day, end - min + 2 * day);
+    const range = Math.ceil((end - min + 2 * day) / (8 * day)) * 8 * day;
     const position = day => ((Date.parse(day) - min) / range) * 100;
     const marker = (today - min + day / 2) / range * 100;
     const ticks = Array.from({ length: 8 }, (_, i) => {
@@ -240,16 +392,15 @@
         const interval = t.start && t.due;
         const start = position(t.start || t.due);
         const width = position(t.due) - start + 100 * day / range;
-        const period = [t.start, t.due].filter(Boolean).map(date).join(' – ') || 'Без дат';
+        const period = periodText(t);
         const label = NB.esc(t.title);
-        const tooltip = [t.id, label, labels[t.status], period, t.assignee].filter(Boolean).join('\n');
-        return `<button class="task-row ${t.status}" data-task="${t.id}" title="${tooltip}">
+        return `<button class="task-row ${t.status}" data-task="${t.id}">
           <span class="track-label">
             ${statusIcon(t.status)}
             <span class="nb-clip">${label}<small>${period}</small></span>
           </span>
           <span class="task-track">${Number.isFinite(start) ?
-            `<span class="period ${interval ? '' : 'milestone'}" style="left:${start}%;width:${interval ? width : 0}%">
+            `<span class="period ${interval ? '' : 'milestone'}" data-sheen style="left:${interval ? start : start + 50 * day / range}%;width:${interval ? width : 0}%">
               ${interval ? `<span>${t.id}</span>${NB.avatar(t.assignee)}` : ''}
             </span>` : ''}</span>
         </button>`;

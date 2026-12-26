@@ -10,7 +10,7 @@
 
   function cardBody(task) {
     const date = task.due && new Date(task.due + 'T12:00:00').toLocaleDateString('ru', { day: 'numeric', month: 'short' });
-    return `<button class="canvas-task" data-task-id="${NB.esc(task.id)}" title="${NB.esc(task.title)}" aria-description="Перетащите карточку или сдвиньте её стрелками">
+    return `<button class="canvas-task ${task.status}" data-sheen data-task-id="${NB.esc(task.id)}" title="${NB.esc(task.title)}" aria-description="Перетащите карточку или сдвиньте её стрелками">
       <span>${NB.statusIcon(task.status)}${NB.esc(task.id)}</span>
       <strong>${NB.esc(task.title)}</strong>
       <span>${date ? NB.icon('calendar', 14) + date : ''}${NB.avatar(task.assignee)}</span>
@@ -152,7 +152,7 @@
         move(point(card).x + delta[0] * 16, point(card).y + delta[1] * 16);
         keepVisible(point(card));
         connect();
-        save();
+        save(true);
       };
       remove.onclick = () => {
         cards.splice(cards.indexOf(card), 1);
@@ -160,7 +160,7 @@
         connect();
         updateMenu();
         add.querySelector('summary').focus();
-        save();
+        save(true);
       };
       draggable(open, (dx, dy) => {
         move(point(card).x + dx / view.scale, point(card).y + dy / view.scale);
@@ -178,6 +178,7 @@
           if (e.pointerId !== id) return;
           const dx = e.clientX - x, dy = e.clientY - y;
           if (!moved && Math.hypot(dx, dy) < 4) return;
+          if (!moved && control !== surface) control.classList.add('dragging');
           moved = true;
           change(dx, dy);
           x = e.clientX;
@@ -189,7 +190,8 @@
             const suppress = e => e.stopImmediatePropagation();
             control.addEventListener('click', suppress, { capture: true, once: true });
             setTimeout(() => control.removeEventListener('click', suppress, true), 0);
-            save();
+            control.classList.remove('dragging');
+            save(control !== surface);
           }
         };
       };
@@ -214,14 +216,22 @@
           if (view.scale < .75) view.scale = 1;
           keepVisible(point(card));
           stage.lastChild.firstChild.focus();
-          save();
+          save(true);
         };
         list.append(entry);
       }
       if (!list.children.length) list.textContent = 'Все задачи уже на доске.';
       surface.querySelector('.canvas-empty')?.remove();
-      if (!cards.length) surface.insertAdjacentHTML('beforeend',
-        '<p class="canvas-empty">Доска пуста. Нажмите «Добавить задачу», чтобы разместить первую карточку.</p>');
+      if (!cards.length) {
+        const empty = document.createElement('button');
+        empty.className = 'canvas-empty';
+        empty.innerHTML = icon('plus') + 'Добавить первую задачу';
+        empty.onclick = () => {
+          add.open = true;
+          list.firstElementChild.focus();
+        };
+        surface.append(empty);
+      }
     }
 
     cards.forEach(attach);

@@ -42,7 +42,7 @@
 #task-sheet.creating header {
   padding-top: 65px;
   color: white;
-  background: linear-gradient(#0000, #000b), url("prism.webp") center / cover, #181819;
+  background: linear-gradient(#0000, #000b), var(--prism-image) center / cover, #181819;
 }
 #task-sheet.creating header button { color: white; background: #14141799; border-radius: 50%; outline-color: white; }
 #task-sheet.creating header button:hover { background: #141417; }
@@ -83,21 +83,57 @@
   .creating .task-fields { padding-top: 8px; margin-top: 8px; gap: 8px; }
 }
 
-.task-overview, .task-summary, .task-toolbar, .task-toolbar > div, .task-toolbar label, .task-date, .task-group h3 {
+.task-overview, .task-summary, .task-toolbar, .task-toolbar > div, .task-date, .task-group h3 {
   display: flex;
   align-items: center;
   gap: 7px;
 }
 .task-overview { padding: 32px 28px 10px; justify-content: space-between; flex-wrap: wrap; }
 .task-overview h1 { font-size: 30px; font-weight: 640; letter-spacing: -.035em; margin: 0; }
-.task-summary { gap: 12px; color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.task-summary {
+  gap: 9px;
+  padding: 8px 12px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: var(--satin), color-mix(in srgb, var(--bg), black 35%);
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 4px #0001, inset 0 1px #ffffff0b;
+}
+html[data-theme=light] .task-summary { background-color: var(--panel); }
+.task-summary:hover, .task-summary:has(+ :popover-open) { border-color: var(--muted); }
+.task-summary > svg { color: var(--muted); }
 .task-meter {
   display: flex;
-  width: 132px;
+  width: 112px;
   height: 16px;
-  mask: repeating-linear-gradient(90deg, black 0 3px, transparent 3px 5px);
+  mask: radial-gradient(ellipse 2px 2px at 2px 2px, black 75%, transparent 100%) top left / 7px 4px repeat-x,
+    radial-gradient(ellipse 2px 2px at 2px 2px, black 75%, transparent 100%) bottom left / 7px 4px repeat-x,
+    repeating-linear-gradient(90deg, black 0 4px, transparent 4px 7px) left center / 100% calc(100% - 4px) no-repeat;
 }
-.task-meter i { background-color: var(--stage); }
+.task-meter i { background: linear-gradient(#ffffff20, transparent 58%, #0002), var(--stage); }
+#task-filter {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  padding: 5px;
+  width: 224px;
+  background: var(--satin), var(--raised);
+  color: var(--text);
+  box-shadow: var(--elevation);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+#task-filter button { width: 100%; justify-content: flex-start; gap: 10px; min-height: 34px; }
+#task-filter button > span:last-of-type { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+#task-filter button[aria-pressed=false] > svg:last-child { visibility: hidden; }
+#task-filter button[aria-pressed=true] { background: var(--selection); }
+@media (prefers-reduced-motion: no-preference) {
+  .task-meter i { animation: meter-adjust 280ms cubic-bezier(.23,.8,.28,1); }
+  @keyframes meter-adjust { from { width: var(--before); } }
+  #task-filter:popover-open, .period-preview { animation: nb-show 135ms ease-out; }
+}
 .task-toolbar {
   flex-wrap: wrap;
   justify-content: space-between;
@@ -107,10 +143,6 @@
 }
 .task-toolbar > div { margin-right: auto; color: var(--muted); flex-wrap: wrap; gap: 2px; }
 .task-toolbar button[aria-pressed=true] { color: var(--text); background: var(--selection); }
-.task-toolbar label { gap: 2px; color: var(--secondary); padding-left: 7px; border-radius: 6px; }
-.task-toolbar label:hover { background: var(--hover); }
-.task-toolbar select { background: transparent; border: 0; padding: 6px 0; }
-.task-toolbar option { background: var(--bg); }
 .task-kanban { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 22px 24px; gap: 14px; }
 .task-group h3 { color: var(--secondary); font-size: 13px; margin: 0 0 9px; padding: 0 4px; font-weight: 550; }
 .task-group h3 small { color: var(--muted); font-size: 12px; font-weight: 450; }
@@ -124,7 +156,11 @@
   padding: 10px 12px;
 }
 .task-kanban .task-group { min-height: 240px; border-radius: 9px; }
-.task-kanban .accept { background: var(--tint); outline: 2px dashed var(--accent); }
+.task-kanban .accept {
+  background: color-mix(in srgb, var(--stage) 6%, transparent);
+  outline: 1px dashed var(--stage);
+  outline-offset: 4px;
+}
 .task-kanban .task-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -138,15 +174,52 @@
   box-shadow: inset 0 1px #ffffff04, 0 2px 3px #00000009;
   cursor: grab;
 }
-.task-kanban .task-row:active { cursor: grabbing; }
-.task-kanban .task-row:hover { border-color: color-mix(in srgb, var(--stage) 50%, var(--edge)); }
+.task-kanban .task-row, .canvas-task {
+  position: relative;
+  cursor: grab;
+  transition: translate 155ms cubic-bezier(.23,1,.32,1), box-shadow 180ms, border-color 180ms;
+}
+.task-kanban .task-row:active, .canvas-task:active { cursor: grabbing; }
+.task-kanban .task-row.dragging { opacity: .4; }
+@media (hover:hover) and (pointer:fine) {
+  :is(.task-kanban .task-row, .canvas-task):is(:hover, :focus-visible) {
+    border-color: color-mix(in srgb, var(--stage) 24%, var(--edge));
+    box-shadow: inset 0 1px #ffffff0d, 0 7px 16px #0002;
+  }
+}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion: no-preference) {
+  :is(.task-kanban .task-row, .canvas-task):hover { translate: 0 -2px; }
+  :is(.task-kanban .task-row, .canvas-task):active { translate: 0 0; }
+  :is(.task-kanban .task-row, .canvas-task)::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: -1px;
+    padding: 1px;
+    border-radius: inherit;
+    background: radial-gradient(115px at var(--light-x, 50%) var(--light-y, 0%), var(--text), transparent);
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: 0;
+    transition: opacity 140ms;
+  }
+  :is(.task-kanban .task-row, .canvas-task):hover::before { opacity: .58; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .task-kanban .landed { animation: land 235ms ease-out; }
+  @keyframes land {
+    from { translate: 0 -6px; scale: 1.02; }
+    60% { translate: 0 1px; scale: .997; }
+  }
+}
 .task-kanban .task-row .nb-status { display: none; }
 .task-id, .task-date, .empty-task { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .task-title { font-size: 14px; line-height: 1.42; font-weight: 510; min-width: 0; overflow-wrap: anywhere; }
 .task-kanban .task-title { grid-column: 1 / -1; margin-bottom: 7px; }
 .task-kanban .task-date { grid-column: 1; }
 .task-kanban .nb-avatar { grid-column: 2; }
-.empty-task { width: 100%; min-height: 46px; border: 1px dashed var(--line); }
+.empty-task { width: 100%; min-height: 46px; border: 1px dashed var(--edge); }
+.empty-task:hover { border-color: var(--muted); }
 .task-kanban .task-group:only-child { grid-column: 1 / -1; max-width: 380px; }
 .task-list { padding-bottom: 40px; }
 .task-list .task-group h3 { background: var(--panel); margin: 0; padding: 6px 28px; border-bottom: 1px solid var(--line); }
@@ -155,7 +228,7 @@
 .task-list .task-date { margin-left: auto; }
 .task-list .task-date:last-child { margin-right: 34px; }
 .task-roadmap { padding: 0 28px 30px; --axis: 69%; --division: 12.5%; }
-.task-roadmap .task-row { padding: 12px 0; border-bottom: 1px solid var(--line); border-radius: 0; gap: 0; }
+.task-roadmap .task-row { padding: 11px 0; border-bottom: 1px solid var(--line); border-radius: 0; gap: 0; }
 .track-label { display: flex; align-items: center; gap: 12px; min-width: 0; padding-right: 22px; font-weight: 510; }
 .task-roadmap small { display: block; color: var(--muted); font-size: 12px; font-weight: 420; margin-top: 3px; }
 .task-roadmap .dates { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; padding: 16px 0; border-bottom: 1px solid var(--line); }
@@ -171,8 +244,9 @@
 }
 .today { position: absolute; background: var(--todo); width: 1px; inset-block: 0; }
 .today::before { content: ""; position: absolute; width: 7px; height: 7px; left: -3px; top: -3px; border-radius: 50%; background: inherit; }
-.task-track { position: relative; flex: 0 0 var(--axis); height: 26px; margin-left: auto; }
+.task-track { position: relative; flex: 0 0 var(--axis); height: 28px; margin-left: auto; }
 .period {
+  --rim: inset 0 1px #ffffff6b, inset 0 -1px #0004, inset 0 0 0 1px #ffffff1f;
   display: flex;
   position: absolute;
   container-type: inline-size;
@@ -182,14 +256,52 @@
   font-weight: 560;
   height: 100%;
   min-width: 3px;
-  background: linear-gradient(#ffffff18, transparent), var(--stage);
+  background: linear-gradient(178deg, #ffffff21, transparent 48%, #00000019), var(--stage);
+  background-color: oklch(from var(--stage) l calc(c * 1.24) h);
   color: var(--on-primary);
   border-radius: 6px;
-  box-shadow: inset 0 1px #ffffff25, 0 2px 5px #0002;
+  box-shadow: var(--rim), 0 2px 5px #0002;
+  transition: box-shadow 150ms;
+}
+.previewing .period {
+  box-shadow: var(--rim), 0 4px 22px color-mix(in srgb, var(--stage) 42%, transparent);
+  background-image: radial-gradient(90px 32px at var(--light-x, 50%) var(--light-y, 30%), #fff3, transparent);
+}
+.period-preview {
+  position: fixed;
+  z-index: 12;
+  pointer-events: none;
+  width: min(302px, 100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  background: var(--satin), var(--raised);
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  box-shadow: var(--elevation);
+  font-size: 12px;
+  color: var(--secondary);
+}
+.period-preview div { display: flex; gap: 8px; align-items: center; margin-top: 7px; }
+.period-preview div:first-child { margin: 0; }
+.period-preview div:first-child > span:last-child { margin-left: auto; color: var(--muted); }
+.period-preview strong, .period-preview p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.period-preview strong { -webkit-line-clamp: 4; font-weight: 570; font-size: 14px; margin: 9px 0 11px; color: var(--text); }
+.period-preview p { margin: 11px 0 0; border-top: 1px solid var(--edge); padding-top: 10px; color: var(--muted); }
+.period-preview .nb-avatar { width: 18px; height: 18px; font-size: 9px; }
+@media (max-height: 460px) {
+  .period-preview p, .period-preview .period-source { display: none; }
+  .period-preview strong { -webkit-line-clamp: 2; }
 }
 .period > span:first-child { margin-left: 10px; }
 .period .nb-avatar { margin-right: 4px; width: 18px; height: 18px; font-size: 9px; }
-.period.milestone { min-width: 14px; height: 14px; top: 6px; transform: translateX(-50%) rotate(45deg); border-radius: 3px; }
+.period.milestone { min-width: 14px; height: 14px; top: 7px; transform: translateX(-50%) rotate(45deg); border-radius: 3px; }
 @container (width < 80px) {
   .period .nb-avatar { display: none; }
 }
@@ -204,15 +316,15 @@
   .task-axis > :nth-child(even) { display: none; }
 }
 @media (max-width: 760px), (pointer: coarse) {
-  .task-toolbar button, .task-toolbar select { min-height: 44px; }
+  .task-toolbar button, .task-summary, #task-filter button { min-height: 44px; }
 }
 @media (max-width: 760px) {
   .task-overview { padding: 20px 16px 8px; }
   .task-overview h1 { font-size: 24px; }
-  .task-summary { gap: 6px; }
-  .task-meter { width: 68px; }
+  .task-summary { gap: 6px; padding: 6px 10px; margin-left: auto; }
+  .task-meter { width: 56px; }
   .task-toolbar { padding: 7px 12px; gap: 4px; }
-  .task-toolbar > div { width: 100%; justify-content: space-between; }
+  .task-toolbar > div { justify-content: space-between; }
   .task-toolbar > div button { padding: 4px 6px; }
   .task-roadmap { padding: 0 16px 20px; --axis: 100%; }
   .task-roadmap .dates strong { display: none; }
@@ -228,6 +340,8 @@
   #task-sheet.creating :is(input,select) { padding: 4px; width: 100%; }
   .creating .task-fields { column-gap: 8px; }
   .task-toolbar > div svg { display: none; }
+  .task-toolbar > div { width: 100%; }
+  .task-toolbar > button { margin-left: auto; }
   .task-kanban { display: block; padding: 14px; }
   .task-kanban .task-group { min-height: 0; margin-bottom: 20px; }
   .task-list .task-row { display: grid; grid-template-columns: auto auto 1fr auto; padding: 10px 16px; gap: 8px; }

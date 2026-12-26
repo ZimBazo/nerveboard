@@ -1,14 +1,20 @@
 (() => {
   const byId = id => document.getElementById(id);
+  for (const id of ['prism', 'optic']) {
+    document.documentElement.style.setProperty('--' + id + '-image', `url("${byId(id).href}")`);
+  }
   const content = byId('content');
   const sidebar = byId('sidebar');
   const mobile = matchMedia('(max-width: 760px)');
   const menu = byId('page-menu');
   const palette = byId('palette');
   const settings = byId('settings');
-  const key = 'nervboard.workspace.optics.v1';
+  const key = 'nervboard.workspace.lustre.v1';
   const project = 'Запуск каталога';
   const paths = {
+    home: 'M2 7l8-4.5L18 7l-8 4.5ZM2 10.5l8 4.5 8-4.5M2 14l8 4.5 8-4.5',
+    northeast: 'M4 16 16 4M5 4h11v11',
+    recent: 'M2 4v5h5M2.4 8.6A7.7 7.7 0 1 1 4 15M10 6v4l3 2',
     plus: 'M10 3v14M3 10h14',
     minus: 'M3 10h14',
     check: 'M3 10l4.5 4.5L17 5',
@@ -32,7 +38,7 @@
     star: 'M10 1.5l2.6 5.3 5.9.9-4.2 4.1.9 5.9-5.2-2.8-5.2 2.8.9-5.9-4.2-4.1 5.9-.9z',
     settings: 'M8 2h4l.5 2 2 .9 2-.5 2 3.3-1.6 1.5v1.9l1.6 1.4-2 3.3-2-.6-2 .9L12 18H8l-.5-1.9-2-.9-2 .6-2-3.3 1.6-1.4V9.2L1.5 7.7l2-3.3 2 .5 2-.9zM13 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
     panel: 'M3 3h14q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V4q0-1 1-1zM7.5 3v14',
-    folder: 'M2 6V4q0-1 1-1h5l2.5 3H17q1 0 1 1v9q0 1-1 1H3q-1 0-1-1zM2 8h16',
+    folder: 'M2 8V5q0-2 2-2h4l2.5 2.5H16q2 0 2 2V15q0 2-2 2H4q-2 0-2-2zM2 8.5h16M5 12h3',
     mine: 'M8 9a3.2 3.2 0 1 1 0-6.4A3.2 3.2 0 1 1 8 9M2 17c0-6 6-6 8-5M12 14l2 2 4-5',
     moon: 'M17 12a7.4 7.4 0 1 1-9-9 7.4 7.4 0 0 0 9 9z',
     sun: 'M14 10a4 4 0 1 1-8 0 4 4 0 1 1 8 0M10 1v2M10 17v2M1 10h2M17 10h2M4 4l1.3 1.3M14.7 14.7L16 16M4 16l1.3-1.3M14.7 5.3L16 4',
@@ -51,6 +57,11 @@
   function esc(text) {
     return String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  }
+  function plainText(markup) {
+    const template = document.createElement('template');
+    template.innerHTML = markup;
+    return template.content.textContent;
   }
   function action(name, label, attr, size = 16, style = '') {
     return `<button class="nb-icon ${style}" aria-label="${esc(label)}" title="${esc(label)}" ${attr}>${icon(name, size)}</button>`;
@@ -71,18 +82,37 @@
       byId('storage-warning').hidden = false;
     }
     return {
-      notes: NBNotes(), tasks: NBTasks.seed(people), people, noteId: 'plan', view: 'note',
+      notes: NBNotes(), tasks: NBTasks.seed(people), people, noteId: 'plan', view: 'home', recent: [],
       favorites: [], folded: [], theme: 'dark', mode: 'kanban', mine: false, collapsed: false
     };
   }
   const state = load();
-  function save() {
+  const saved = byId('saved');
+  let hideSaved, clearSaved;
+  function dismissSaved() {
+    saved.classList.remove('visible');
+    clearSaved = setTimeout(() => saved.replaceChildren(), 280);
+  }
+  function save(announce = false) {
     try {
       localStorage.setItem(key, JSON.stringify(state));
       byId('storage-warning').hidden = true;
     } catch {
+      clearTimeout(hideSaved);
+      clearTimeout(clearSaved);
+      saved.classList.remove('visible');
+      saved.replaceChildren();
       byId('storage-warning').hidden = false;
+      return;
     }
+    if (!announce) return;
+    clearTimeout(clearSaved);
+    if (!saved.classList.contains('visible')) {
+      saved.innerHTML = `${icon('check', 14)}<span>Сохранено локально</span>`;
+      saved.classList.add('visible');
+    }
+    clearTimeout(hideSaved);
+    hideSaved = setTimeout(dismissSaved, 1750);
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
@@ -91,11 +121,17 @@
   const history = [here()];
   let cursor = 0;
   let mobileOpen = false;
-  function go(view, id) {
-    state.mine = view === 'tasks' && id === 'mine';
+  function rememberPage(id) {
+    state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
+  }
+  function go(view, id, created = false) {
+    const mine = view === 'tasks' && id === 'mine';
+    if (view === 'tasks' && (state.view !== view || state.mine !== mine)) NBTasks.resetFilter();
+    state.mine = mine;
     state.view = view;
     if (view === 'note') {
       state.noteId = id;
+      rememberPage(id);
       for (let note = findNote(id); note?.parent; note = findNote(note.parent)) {
         state.folded = state.folded.filter(item => item !== note.parent);
       }
@@ -105,7 +141,7 @@
       history.splice(++cursor, Infinity, here());
     }
     mobileOpen = false;
-    save();
+    save(created);
     render();
     content.scrollTop = 0;
     content.focus({ preventScroll: true });
@@ -113,10 +149,11 @@
   function newPage(parent = null, source = null) {
     const page = {
       id: crypto.randomUUID(), title: source ? titleOf(source.id) + ' (копия)' : '',
+      date: new Date().toLocaleDateString('sv-SE'),
       blocks: source ? structuredClone(source.blocks) : [], cover: source?.cover, parent
     };
     state.notes.push(page);
-    go('note', page.id);
+    go('note', page.id, true);
     if (!source) content.querySelector('h1[contenteditable]')?.focus();
   }
   function updateTitle(id, title) {
@@ -127,7 +164,7 @@
       node.title = titleOf(id);
     });
     if (state.noteId === id) document.title = titleOf(id) + ' · Nervboard';
-    save();
+    save(true);
   }
 
   function destination(name, text, attr, extra = '') {
@@ -161,10 +198,11 @@
     const projectOpen = !state.folded.includes('project');
     byId('tree').innerHTML = `
       ${destination('search', 'Поиск', 'data-action="search"', '<kbd>⌘ K</kbd>')}
-      ${destination('plus', 'Новая задача', 'data-action="create"', '<kbd>⌘ ↵</kbd>')}
+      ${destination('plus', 'Новая задача', 'data-action="create" data-sheen', '<kbd>⌘ ↵</kbd>')}
+      ${row('home', 'Студия', 'data-action="home"', state.view === 'home')}
       ${row('mine', 'Мои задачи', 'data-action="mine"', mine)}
       ${favorites ? '<div class="nb-group">Избранное</div>' + favorites : ''}
-      <div class="nb-group">Студия</div>
+      <div class="nb-group">Проекты</div>
       <div class="nb-nav-row folder">
         ${destination('folder', project, `data-fold="project" aria-expanded="${projectOpen}"`, icon('chevron-down', 14))}
       </div>
@@ -184,7 +222,7 @@
   }
   function toolbar() {
     const { view, noteId, mine } = state;
-    const name = view === 'note' ? titleOf(noteId) : view === 'board' ? 'Доска' : mine ? 'Мои задачи' : 'Задачи';
+    const name = view === 'home' ? 'Студия' : view === 'note' ? titleOf(noteId) : view === 'board' ? 'Доска' : mine ? 'Мои задачи' : 'Задачи';
     const favorite = state.favorites.includes(noteId);
     document.title = name + ' · Nervboard';
     byId('topbar').innerHTML = `
@@ -194,9 +232,10 @@
         ${action('forward', 'Вперёд', 'data-action="forward"' + (cursor === history.length - 1 ? ' disabled' : ''), 14)}
       </div>
       <div class="nb-path">
-        <span class="nb-project nb-clip">${project}</span><i>${icon('forward', 12)}</i>
-        ${icon(view === 'note' ? 'file' : view === 'board' ? 'board' : mine ? 'mine' : 'task', 16)}
-        ${view === 'note' ? titleLabel(noteId) : name}
+        ${view === 'home' ? icon('folder') + project : `
+          <span class="nb-project nb-clip">${project}</span><i>${icon('forward', 12)}</i>
+          ${icon(view === 'note' ? 'file' : view === 'board' ? 'board' : mine ? 'mine' : 'task', 16)}
+          ${view === 'note' ? titleLabel(noteId) : name}`}
       </div>
       ${view === 'note' ? `
         ${action('star', favorite ? 'Убрать из избранного' : 'Добавить в избранное', `data-action="star" aria-pressed="${favorite}"`, 17)}
@@ -228,6 +267,7 @@
     layout();
     content.replaceChildren();
     content.dataset.view = state.view;
+    if (state.view === 'home') renderHome(content);
     if (state.view === 'note') renderEditor(content, findNote(state.noteId));
     if (state.view === 'tasks') NBTasks.render(content);
     if (state.view === 'board') renderBoard(content);
@@ -266,21 +306,22 @@
     palette.innerHTML = `
       <div class="nb-query">${icon('search', 20)}
         <input type="search" aria-label="Поиск" placeholder="Поиск и команды">
-        ${action('close', 'Закрыть поиск', 'data-dismiss')}
+        <button class="nb-icon" aria-label="Закрыть поиск" title="Закрыть поиск" data-dismiss><kbd>Esc</kbd></button>
       </div>
       <div id="results"></div>
-      <footer><kbd>↑ ↓</kbd>Выбрать <kbd>↵</kbd>Открыть <kbd>esc</kbd>Закрыть</footer>`;
+      <footer><kbd>↑ ↓</kbd>Выбрать <kbd>↵</kbd>Открыть</footer>`;
     const input = palette.querySelector('input');
     const results = byId('results');
     const choices = [
       ...state.notes.map(n => ({
         name: titleOf(n.id), mark: icon('file'), type: 'Страница',
-        extra: n.blocks.map(b => b.text?.replace(/<[^>]+>/g, '')).join(' '), run: () => go('note', n.id)
+        extra: plainText(n.blocks.map(b => b.text).join(' ')), run: () => go('note', n.id)
       })),
       ...state.tasks.map(t => ({
         name: t.title, mark: NB.statusIcon(t.status), type: t.id, extra: t.description, run: () => NB.openTask(t.id)
       })),
       ...[
+        ['Студия', 'home', () => go('home')],
         ['Новая страница', 'plus', () => newPage()],
         ['Новая задача', 'plus', () => NB.newTask()],
         ['Мои задачи', 'mine', () => go('tasks', 'mine')],
@@ -339,11 +380,14 @@
   function move(delta) {
     cursor += delta;
     Object.assign(state, history[cursor]);
+    if (state.view === 'tasks') NBTasks.resetFilter();
+    if (state.view === 'note') rememberPage(state.noteId);
     save();
     render();
     content.scrollTop = 0;
   }
   const commands = {
+    home: () => go('home'),
     back: () => move(-1),
     forward: () => move(1),
     tasks: () => go('tasks'),
@@ -393,6 +437,33 @@
   [sidebar, byId('topbar'), menu].forEach(node => node.addEventListener('click', onClick));
   byId('veil').onclick = toggleSidebar;
   mobile.onchange = () => { mobileOpen = false; layout(); };
+  const sheen = matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+  let frame, pointer;
+  function trackLight(event) {
+    const target = event.target.closest('[data-sheen]');
+    if (!target || event.pointerType === 'touch') return;
+    pointer = { target, x: event.clientX, y: event.clientY };
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      const { target, x, y } = pointer;
+      pointer = null;
+      if (!target.isConnected || !target.matches(':hover')) return;
+      const bounds = target.getBoundingClientRect();
+      target.style.setProperty('--light-x', (x - bounds.left) / bounds.width * 100 + '%');
+      target.style.setProperty('--light-y', (y - bounds.top) / bounds.height * 100 + '%');
+    });
+  }
+  function updateTracking() {
+    if (sheen.matches) document.addEventListener('pointermove', trackLight, { passive: true });
+    else {
+      document.removeEventListener('pointermove', trackLight);
+      cancelAnimationFrame(frame);
+      frame = pointer = null;
+    }
+  }
+  sheen.onchange = updateTracking;
+  updateTracking();
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
@@ -416,7 +487,7 @@
   });
 
   window.NB = {
-    state, save, render, esc, icon, avatar, go, updateTitle, action,
+    state, save, render, esc, plainText, icon, avatar, go, updateTitle, action,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   render();

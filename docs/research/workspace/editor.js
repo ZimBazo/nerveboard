@@ -82,10 +82,10 @@
     </button>`;
   }
 
-  const spectrum = 'optic.webp';
+  const spectrum = document.getElementById('optic').href;
   const covers = [
     ['spectrum', 'Спектр', spectrum],
-    ['prism', 'Призма', 'prism.webp'],
+    ['prism', 'Призма', document.getElementById('prism').href],
     ['silver', 'Монохром', spectrum],
     ['none', 'Без обложки'],
   ];
@@ -124,9 +124,10 @@
     }
     for (const button of buttons) {
       button.onclick = () => {
+        if (cover.dataset.mode === button.dataset.cover) return close();
         note.cover = button.dataset.cover;
         sync();
-        NB.save();
+        NB.save(true);
         close();
       };
     }
@@ -194,7 +195,6 @@
     const article = document.createElement('article');
     article.className = 'doc';
     const author = NB.state.people[0];
-    note.date ??= new Date().toLocaleDateString('sv-SE');
     const date = new Date(note.date + 'T12:00:00').toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
     article.innerHTML = `
       <h1 contenteditable="plaintext-only" aria-label="Название страницы" data-hint="Без названия">${esc(note.title)}</h1>
@@ -233,7 +233,7 @@
       hide();
       if (!items.length || items.at(-1).kind === 'task') items.push(paragraph(''));
       content.replaceChildren(...items.map(row));
-      save();
+      save(true);
       focusBlock(Math.min(i, items.length - 1), end);
     }
 
@@ -241,6 +241,7 @@
       if (to < 0 || to >= items.length || from === to) return;
       items.splice(to, 0, items.splice(from, 1)[0]);
       redraw(to, true);
+      lineAt(to).classList.add('moved');
     }
 
     function place(box, above = false) {
@@ -395,7 +396,7 @@
         if (!field.textContent && field.innerHTML === '<br>') field.replaceChildren();
         block.text = markup(field);
       }
-      save();
+      save(true);
     };
     content.onpaste = event => {
       event.preventDefault();
@@ -476,9 +477,12 @@
       if (!event.target.matches('[draggable="true"]')) return;
       const line = event.target.closest('.doc-block');
       dragged = Number(line.dataset.index);
+      event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', '');
       event.dataTransfer.setDragImage(line, 8, 8);
-      event.dataTransfer.effectAllowed = 'move';
+      requestAnimationFrame(() => {
+        if (dragged != null) line.classList.add('moving');
+      });
     };
     content.ondragover = event => {
       if (dragged == null) return;
@@ -495,6 +499,7 @@
     };
     content.ondragend = () => {
       dragged = null;
+      content.querySelector('.moving')?.classList.remove('moving');
       content.querySelector('[data-drop]')?.removeAttribute('data-drop');
     };
     document.addEventListener('selectionchange', selectionTools, { signal });

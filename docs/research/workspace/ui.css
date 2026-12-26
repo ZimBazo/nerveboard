@@ -56,6 +56,7 @@ body {
   background: var(--panel);
   color: var(--text);
   font: 13px/1.45 -apple-system, BlinkMacSystemFont, Inter, system-ui, sans-serif;
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -126,8 +127,12 @@ kbd {
   flex: none;
   flex-direction: column;
   width: var(--rail);
-  background: var(--satin), var(--panel);
-  border-right: 1px solid var(--line);
+  background:
+    radial-gradient(ellipse 115% 21% at 5% 0, color-mix(in srgb, var(--text) 5%, transparent), transparent),
+    repeating-linear-gradient(122deg, #fff0 0 1px, #ffffff03 1px 1.5px, #00000002 1.5px 3px),
+    var(--satin), var(--panel);
+  border-right: 1px solid var(--edge);
+  box-shadow: inset -1px 0 #ffffff05;
   color: var(--secondary);
   padding: 0 14px;
   font-size: 14px;
@@ -135,7 +140,7 @@ kbd {
 }
 #brand, #account > div, #topbar, .nb-group, .nb-nav-row { display: flex; align-items: center; }
 #brand { height: 70px; flex: none; gap: 9px; padding: 0 3px 0 7px; color: var(--text); }
-#brand b { font-size: 18px; letter-spacing: -.7px; font-weight: 630; }
+#brand b { font-size: 19px; letter-spacing: -.8px; font-weight: 600; }
 html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding: 3px; }
 #brand button, .nb-group > button, #account .nb-icon, #sidebar kbd { margin-left: auto; }
 #tree { flex: 1; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
@@ -162,12 +167,13 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 #sidebar [data-action=search]:hover { border-color: var(--edge); color: var(--text); }
 #sidebar [data-action=create] {
   position: relative;
-  background: var(--satin), var(--hover);
-  border-radius: 3px;
-  margin: 15px 0 4px;
+  background: linear-gradient(180deg, #fff1, transparent 82%), var(--hover);
+  border-radius: 4px;
+  margin: 13px 0 10px;
   height: 39px;
   color: var(--text);
-  box-shadow: inset 0 0 10px #ffffff05;
+  box-shadow: inset 0 1px #ffffff1f, inset 0 -1px #0002, 0 2px 6px #0001;
+  font-weight: 520;
 }
 #sidebar [data-action=create]::after {
   content: "";
@@ -183,6 +189,16 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 #sidebar [data-action=create]:hover { background-color: var(--selection); }
 #sidebar [data-action=create]:hover::after { opacity: 1; }
 #sidebar [data-action=create] svg { color: currentColor; }
+#sidebar [data-action=create]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(88px 57px at var(--light-x, 50%) var(--light-y, 50%), #ffffff26, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .16s ease;
+}
 .nb-group {
   height: 28px;
   margin: 21px 0 3px;
@@ -193,7 +209,12 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 }
 .nb-nav-row { border-radius: 8px; min-width: 0; position: relative; padding-left: var(--indent, 0); }
 .nb-nav-row:hover { background: var(--hover); }
-.nb-nav-row.active { background: var(--satin), var(--selection); box-shadow: inset 0 1px #ffffff08; color: var(--text); }
+.nb-nav-row.active {
+  background: linear-gradient(112deg, #ffffff0c, transparent 75%), var(--selection);
+  box-shadow: inset 0 1px #ffffff12, inset 0 -1px #0001, 0 1px 3px #0001;
+  color: var(--text);
+}
+#sidebar .active .nb-destination > svg { filter: drop-shadow(0 0 5px #fff3); }
 #sidebar .nb-nav-row.active .nb-destination { font-weight: 550; }
 #sidebar .active .nb-destination svg { color: var(--accent); }
 #sidebar .nb-nav-row button { background: transparent; }
@@ -221,6 +242,7 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 #account .nb-avatar { width: 26px; height: 26px; font-size: 11px; }
 #account small { font-size: 11px; color: var(--muted); }
 #workspace {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -253,6 +275,50 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 #content:focus-visible, #palette .nb-query input:focus-visible { outline-color: transparent; }
 #workspace:has(#content:focus-visible) .nb-path { box-shadow: 0 3px var(--bg), 0 4px var(--muted); }
 #storage-warning { position: fixed; inset: auto 12px 12px; background: var(--raised); padding: 12px; z-index: 30; }
+#saved {
+  display: flex;
+  position: absolute;
+  left: 50%;
+  bottom: max(22px, env(safe-area-inset-bottom));
+  transform: translate(-50%, 6px);
+  z-index: 15;
+  opacity: 0;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  box-shadow: inset 0 1px #fff1, 0 6px 18px #0002;
+  background: color-mix(in srgb, var(--raised) 94%, transparent);
+  backdrop-filter: blur(10px);
+  border-radius: 40px;
+  font-size: 12px;
+  font-weight: 510;
+  white-space: nowrap;
+  transition: opacity .15s .12s, width .22s ease-in-out, transform .25s;
+}
+#saved svg { position: absolute; left: 9px; color: var(--done); stroke-width: 2; }
+#saved span { opacity: 0; padding-left: 18px; transition: opacity .1s; }
+#saved.visible {
+  opacity: 1;
+  width: 170px;
+  transform: translate(-50%, 0);
+  transition: opacity .12s, width .28s cubic-bezier(.23,1,.32,1), transform .23s;
+}
+#saved.visible span { opacity: 1; transition-delay: .1s; }
+#workspace:has(#content[data-view=note]) #saved {
+  inset: 12px 96px auto auto;
+  transform: none;
+}
+#workspace:has(#content[data-view=note], #saved.visible) #topbar .nb-path { overflow: hidden; }
+#workspace:has(#content[data-view=note]):has(#saved.visible) .nb-path { padding-right: 185px; }
+@media (max-width: 940px) {
+  #workspace:has(#content[data-view=note]) #saved { width: 32px; right: 98px; top: 10px; }
+  #workspace:has(#content[data-view=note]) #saved span { opacity: 0; }
+  #workspace:has(#content[data-view=note]):has(#saved.visible) .nb-path { padding-right: 40px; }
+}
 dialog, #page-menu {
   border: 1px solid var(--edge);
   border-radius: 18px;
@@ -266,7 +332,7 @@ dialog::backdrop, #veil { background: rgb(0 0 0 / 38%); backdrop-filter: blur(4p
 #page-menu { margin: 0; inset: 50px 17px auto auto; padding: 5px; border-radius: 8px; }
 #page-menu button, #palette #results button { display: flex; justify-content: flex-start; gap: 10px; width: 100%; text-align: left; }
 #page-menu button { padding: 8px 11px; }
-#page-menu svg, #palette svg { color: var(--muted); }
+#page-menu svg, #palette svg:not(.nb-status svg) { color: var(--muted); }
 #palette { width: min(580px, 94vw); margin-top: 14dvh; max-height: 78dvh; }
 #palette .nb-query, #settings header { display: flex; align-items: center; padding: 14px 19px; gap: 8px; border-bottom: 1px solid var(--edge); }
 #palette .nb-query input { border: 0; flex: 1; background: transparent; font-size: 15px; }
@@ -289,8 +355,17 @@ dialog::backdrop, #veil { background: rgb(0 0 0 / 38%); backdrop-filter: blur(4p
 #settings h3 { font-size: 13px; margin: 22px 0 10px; padding-top: 20px; border-top: 1px solid var(--edge); }
 #settings small, #settings p { color: var(--muted); }
 @media (prefers-reduced-motion: no-preference) {
+  #sidebar button, .nb-primary, .nb-icon { transition: transform .14s, color .11s, background-color .14s, box-shadow .14s; }
+  #sidebar button:enabled:active, .nb-primary:enabled:active, .nb-icon:enabled:active { transform: scale(.976); }
+  #sidebar [data-action=create]:active { box-shadow: inset 0 2px 7px #0002; }
+  .nb-nav-row { transition: background-color .13s; }
+  #content > .studio-home, #content > .doc { animation: nb-enter .18s ease-out; }
+  @keyframes nb-enter { from { opacity: .4; transform: translateY(3px); } }
   dialog[open], #page-menu:popover-open { animation: nb-show .13s ease-out; }
   @keyframes nb-show { from { opacity: .2; transform: translateY(-5px); } }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  #sidebar [data-action=create]:hover::before { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -299,7 +374,7 @@ dialog::backdrop, #veil { background: rgb(0 0 0 / 38%); backdrop-filter: blur(4p
   #brand { height: 54px; }
   #sidebar .nb-destination { height: 32px; }
   #sidebar [data-action=create] { height: 34px; margin: 9px 0 3px; }
-  .nb-group { margin-top: 10px; }
+  .nb-group { margin-top: 8px; }
   #account { padding-bottom: 10px; }
   #account > div { padding-top: 10px; }
 }
