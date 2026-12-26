@@ -652,6 +652,8 @@ async fn wire_json_errors_and_model_limits_never_enable_input_or_bypass_disk() -
     let dir = tempdir()?;
     let path = dir.path().join("outbox.db");
     let (server, scope) = server().await?;
+    // Keep the cost of encoding the oversized fixture outside the client's connection deadlines.
+    let oversized = server.snapshot_frame(0, vec![0; nerveboard_core::MAX_SNAPSHOT_BYTES + 1])?;
     let live = open(&scope, &path, BlockAccess::ReadWrite)?;
     let mut socket = server.accept().await?;
     socket
@@ -663,9 +665,8 @@ async fn wire_json_errors_and_model_limits_never_enable_input_or_bypass_disk() -
     assert!(!malformed.ready && malformed.pending == 0);
     assert!(malformed.error.unwrap().contains("Invalid page sync JSON"));
     drop(socket);
-    let mut socket = server
-        .snapshot(0, vec![0; nerveboard_core::MAX_SNAPSHOT_BYTES + 1])
-        .await?;
+    let mut socket = server.accept().await?;
+    socket.send(oversized).await?;
     let stopped = wait(&live, |s| {
         s.error
             .as_deref()

@@ -31,8 +31,7 @@ impl Server {
         Ok(timeout(LIMIT, accept_async(tcp)).await??)
     }
 
-    async fn snapshot(&self, revision: i64, update: Vec<u8>) -> Result<Socket> {
-        let mut socket = self.accept().await?;
+    fn snapshot_frame(&self, revision: i64, update: Vec<u8>) -> Result<Message> {
         let page = Page {
             id: self.page,
             space_id: Uuid::nil(),
@@ -40,21 +39,24 @@ impl Server {
             revision,
             archived: false,
         };
-        send(
-            &mut socket,
-            ServerMessage::Snapshot {
-                snapshot: Snapshot { page, update },
-            },
-        )
-        .await?;
+        frame(&ServerMessage::Snapshot {
+            snapshot: Snapshot { page, update },
+        })
+    }
+
+    async fn snapshot(&self, revision: i64, update: Vec<u8>) -> Result<Socket> {
+        let mut socket = self.accept().await?;
+        socket.send(self.snapshot_frame(revision, update)?).await?;
         Ok(socket)
     }
 }
 
+fn frame(message: &ServerMessage) -> Result<Message> {
+    Ok(Message::text(serde_json::to_string(message)?))
+}
+
 async fn send(socket: &mut Socket, message: ServerMessage) -> Result<()> {
-    socket
-        .send(Message::text(serde_json::to_string(&message)?))
-        .await?;
+    socket.send(frame(&message)?).await?;
     Ok(())
 }
 
