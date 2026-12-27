@@ -404,10 +404,15 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
   z-index: 4;
   box-shadow: -28px 0 var(--bg);
 }
-@media (min-width: 761px) {
+@container (min-width: 761px) {
   .time-scale:not(.fit) .track-label { align-self: stretch; margin-block: -11px; padding-block: 11px; }
 }
 .task-edges { position: absolute; width: 100%; height: 100%; inset: 0; pointer-events: none; stroke: var(--muted); stroke-width: 1.2px; fill: none; opacity: .7; z-index: 1; }
+.timeline[data-chain]:not([data-moving]) .task-edges { opacity: 1; }
+.timeline[data-chain] path.chain { stroke: var(--text); stroke-width: 1.7px; }
+.timeline[data-chain]:not([data-moving]) .task-edges path:not(.chain) { opacity: .22; }
+.timeline[data-chain]:not([data-moving]) .task-row:not([data-chain]) .period { opacity: .48; }
+.timeline .task-row[data-chain] .track-label small { color: var(--stage); }
 .timeline output {
   position: fixed;
   z-index: 18;
@@ -457,11 +462,13 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
 }
 
 .task-roadmap .task-row { padding: 11px 0; border-bottom: 1px solid var(--line); border-radius: 0; gap: 0; }
-.track-label { display: flex; align-items: center; gap: 12px; min-width: 0; padding-right: 22px; font-weight: 510; }
+.track-label { display: flex; align-items: center; gap: 10px; min-width: 0; padding-right: 16px; font-weight: 510; }
 .task-roadmap small { display: block; color: var(--muted); font-size: 12px; font-weight: 420; margin-top: 3px; }
-.task-roadmap .dates { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; padding: 16px 0; border-bottom: 1px solid var(--line); }
-.dates strong { font-weight: 540; color: var(--secondary); }
-.task-axis { display: grid; grid-template-columns: repeat(8, 1fr); width: var(--axis); }
+.task-roadmap .dates { display: flex; justify-content: space-between; color: var(--muted); padding: 16px 0 8px; border-bottom: 1px solid var(--line); }
+.dates strong { font-weight: 540; color: var(--secondary); padding-right: 8px; }
+.task-axis { display: grid; position: relative; grid-template-columns: repeat(8, 1fr); width: var(--axis); flex: none; white-space: nowrap; }
+.task-axis:has(b) { padding-bottom: 21px; }
+.task-axis b { color: var(--todo); position: absolute; bottom: 0; transform: translateX(-50%); font-weight: 550; }
 .timeline { position: relative; }
 .task-grid {
   position: absolute;
@@ -473,6 +480,17 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
 .today { position: absolute; background: var(--todo); width: 1px; inset-block: 0; }
 .today::before { content: ""; position: absolute; width: 7px; height: 7px; left: -3px; top: -3px; border-radius: 50%; background: inherit; }
 .task-track { position: relative; flex: 0 0 var(--axis); height: 28px; margin-left: auto; }
+.task-track [data-set-dates] {
+  display: inline-flex;
+  gap: 7px;
+  height: 100%;
+  align-items: center;
+  padding-inline: 9px;
+  color: var(--muted);
+  position: sticky;
+  left: 265px;
+}
+.task-row:is(:hover,:focus-visible) [data-set-dates] { color: var(--text); }
 .period {
   --rim: inset 0 1px #ffffff6b, inset 0 -1px #0004, inset 0 0 0 1px #ffffff1f;
   display: flex;
@@ -579,21 +597,22 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
 @container (width < 56px) {
   .period > span:first-child { display: none; }
 }
-@media (max-width: 1060px) {
+@container (max-width: 835px) {
   .task-roadmap { --division: 25%; }
   .task-axis { grid-template-columns: repeat(4, 1fr); }
-  .fit .task-axis > :nth-child(even) { display: none; }
+  .fit .task-axis span:nth-child(even) { display: none; }
 }
 @media (max-width: 760px), (pointer: coarse) {
   .task-toolbar button, .task-summary, #task-filter :is(button,select), .task-selection button { min-height: 44px; }
 }
-@media (max-width: 760px) {
+@container (max-width: 760px) {
   .task-roadmap { padding: 0 16px 20px; --axis: 100%; }
   .time-scale:not(.fit) { --axis: 100%; }
-  .time-scale:not(.fit) .track-label { width: calc(100vw - 40px); box-shadow: none; }
+  .time-scale:not(.fit) .track-label { width: calc(100cqw - 40px); box-shadow: none; }
   .task-edges { opacity: .42; }
 
-  .task-roadmap .dates strong { display: none; }
+  .task-roadmap .dates { flex-direction: column; gap: 9px; }
+  .task-track [data-set-dates] { left: 0; }
   .task-roadmap .task-row { flex-wrap: wrap; }
   .track-label { position: relative; z-index: 4; width: 100%; margin-bottom: 10px; padding: 0; background: var(--bg); }
   .track-label .nb-clip { white-space: normal; overflow-wrap: anywhere; }
@@ -601,7 +620,7 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
   .task-track { height: 22px; background-color: var(--panel); border-radius: 6px; }
   :is(.period, .period-origin).milestone { top: 4px; }
 }
-@media (max-width: 530px) {
+@container (max-width: 530px) {
   .task-list .task-row { display: grid; grid-template-columns: auto auto 1fr auto; padding: 10px 16px; gap: 8px; }
   .task-list .task-title { grid-column: 1 / -1; grid-row: 2; }
   .task-list .task-date:last-child { margin-right: 0; }

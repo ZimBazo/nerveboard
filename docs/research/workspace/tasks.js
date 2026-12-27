@@ -345,7 +345,10 @@
       button.onclick = () => NBFocus.show(tasks.find(t => t.id === button.dataset.links), button.previousElementSibling);
     });
     root.querySelectorAll('[data-task]').forEach(button => {
-      button.onclick = () => open(button.dataset.task);
+      button.onclick = event => {
+        open(button.dataset.task);
+        if (event.target.closest('[data-set-dates]')) sheet.querySelector('[name=start]').focus();
+      };
     });
     if (state.mode === 'kanban') {
       bindKanban(root, tasks, by, groups, line);
@@ -619,6 +622,31 @@
     const rows = new Map([...timeline.querySelectorAll('.task-row')].map(row => [row.dataset.task, row]));
     const edges = timeline.querySelector('.task-edges');
     const notice = timeline.querySelector('output');
+    const work = new Map(tasks.map(t => [t.id, t]));
+    let chain;
+    function trace(id) {
+      if (id === timeline.dataset.chain) return;
+      if (id) timeline.dataset.chain = id;
+      else delete timeline.dataset.chain;
+      chain = new Set();
+      // Отдельный проход в каждом направлении исключает соседние ветви общего предшественника.
+      if (id) for (const previous of [true, false]) {
+        const path = new Set([id]);
+        for (const key of path) {
+          chain.add(key);
+          const links = previous ? work.get(key).depends : tasks.filter(t => t.depends.includes(key)).map(t => t.id);
+          for (const link of links) if (work.has(link)) path.add(link);
+        }
+      }
+      for (const [key,row] of rows) row.toggleAttribute('data-chain', chain.has(key));
+      drawEdges();
+    }
+    for (const [id,row] of rows) {
+      row.onpointerenter = event => { if (event.pointerType === 'mouse' && !event.buttons) trace(id); };
+      row.onpointerleave = () => trace(timeline.querySelector('.task-row:focus-visible')?.dataset.task);
+      row.addEventListener('focus', () => trace(id));
+      row.addEventListener('blur', () => trace());
+    }
     let pending;
     function clearImpact() {
       pending?.abort();
@@ -667,7 +695,8 @@
           const dy = b > y ? 1 : -1;
           const path = a-x >= 18 ? `M${x} ${y} H${turn} V${b} H${a-2}` :
             `M${x} ${y} h7 v${dy*22} H${a-8} V${b} h6`;
-          const effect = timeline.dataset.moving === id ? rows.get(task.id).dataset.impact : '';
+          const effect = timeline.dataset.moving === id ? rows.get(task.id).dataset.impact :
+            !timeline.dataset.moving && chain?.has(task.id) && chain.has(id) ? 'chain' : '';
           paths.push(`<path class="${effect}" d="${path} m-4 -3 l4 3 -4 3"/>`);
         }
       }
@@ -693,7 +722,7 @@
       });
     }
     for (const [id, period] of periods) {
-      const task = tasks.find(t => t.id === id);
+      const task = work.get(id);
       const row = period.closest('button');
       row.setAttribute('aria-description', 'Сдвинуть сроки на день: Alt и стрелки вправо или влево');
       function shifted(days) {
@@ -704,6 +733,7 @@
         const scroller = root.querySelector('.task-roadmap');
         const offset = scroller.scrollLeft;
         update(task, shifted(days), 'Дорожная карта');
+        lastTask = id;
         NBStudio.notify(task, 'Сроки изменены');
         NB.save(true);
         render(root, { id, days });
@@ -758,11 +788,10 @@
   }
 
   function roadmap(tasks) {
-    if (!tasks.length) return '<p>Нет задач с этим статусом. Измените фильтр или создайте задачу.</p>';
+    if (!tasks.length) return '<p>Создайте задачу, чтобы запланировать сроки.</p>';
     const day = 86400000;
     const dates = tasks.flatMap(task => [task.start, task.due]).filter(Boolean).sort();
-    const now = new Date();
-    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const today = localDay();
     const min = dates.length ? Date.parse(dates[0]) - day : today - 3 * day;
     const end = dates.length ? Date.parse(dates.at(-1)) : today;
     const scale = NB.state.scale || 'fit';
@@ -777,33 +806,35 @@
       return `<span>${date(value)}</span>`;
     }).join('');
     const rows = [...tasks].sort((a, b) => (a.start || a.due || 'z').localeCompare(b.start || b.due || 'z'));
-    const startDate = date(min);
-    const endDate = date(min + range - day);
+    const showYear = value => date(value) + ' ' + new Date(value).getUTCFullYear();
+    const inRange = marker > 0 && marker < 100;
     const width = scale === 'fit' ? '100%' : 265 + divisions * (scale === 'day' ? 62 : 146) + 'px';
     return `<div class="time-scale ${scale}" style="min-width:${width};--count:${divisions}">
       <div class="dates">
-        <strong>${startDate} – ${endDate}</strong><div class="task-axis">${ticks}</div>
+        <strong>${showYear(min)} – ${showYear(min + range - day)}</strong>
+        <div class="task-axis">${ticks}
+          ${inRange ? `<b style="left:clamp(54px, ${marker}%, 100% - 54px)">Сегодня, ${date(today)}</b>` : ''}
+        </div>
       </div>
       <div class="timeline" data-days="${range/day}">
       <svg class="task-edges" aria-hidden="true"></svg>
       <output hidden></output>
-      <div class="task-grid">${marker > 0 && marker < 100 ?
-        `<span class="today" title="Сегодня, ${date(today)}" style="left:${marker}%"></span>` : ''}</div>
+      <div class="task-grid">${inRange ? `<span class="today" style="left:${marker}%"></span>` : ''}</div>
       ${rows.map(t => {
         const interval = t.start && t.due;
         const start = position(t.start || t.due);
         const width = position(t.due) - start + 100 * day / range;
         const period = periodText(t);
         const label = NB.esc(t.title);
-        return `<button class="task-row ${t.status}" data-task="${t.id}">
+        return `<button class="task-row ${t.status}" data-task="${t.id}" aria-label="${t.id} · ${label} · ${labels[t.status]} · ${periodText(t, true)}">
           <span class="track-label">
             ${statusIcon(t.status)}
-            <span class="nb-clip">${label}<small>${period}</small></span>
+            <span class="nb-clip">${label}<small>${t.id} · ${period}</small></span>
           </span>
           <span class="task-track">${Number.isFinite(start) ?
             `<span class="period ${interval ? '' : 'milestone'}" data-sheen style="left:${interval ? start : start + 50 * day / range}%;width:${interval ? width : 0}%">
               ${interval ? `<span>${t.id}</span>${NB.avatar(t.assignee)}` : ''}
-            </span>` : ''}</span>
+            </span>` : `<span data-set-dates>${NB.icon('calendar',14)}Указать даты</span>`}</span>
         </button>`;
       }).join('')}</div></div>`;
   }
