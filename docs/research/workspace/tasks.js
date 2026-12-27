@@ -36,181 +36,49 @@
       `<option value="${NB.esc(key)}" ${key === value ? 'selected' : ''}>${NB.esc(label)}</option>`
     ).join('');
   }
-  function wouldCycle(task, candidate) {
-    const { tasks, archivedTasks, trashedTasks } = NB.state;
-    const all = [...tasks, ...archivedTasks, ...trashedTasks];
-    const queue = [candidate.id], visited = new Set();
-    for (const id of queue) {
-      if (id === task.id || id === task.parent) return true;
-      if (visited.has(id)) continue;
-      visited.add(id);
-      const node = all.find(t => t.id === id);
-      queue.push(...(node?.depends || []), ...all.filter(t => t.parent === id).map(t => t.id));
-    }
-    return false;
+  function record(task, action, source = '', changes) {
+    (task.history ??= []).unshift({at:Date.now(), author:NB.state.people[0], source, action, changes});
   }
-  function taskSheet(task, creating, callback) {
-    const { state, esc, action, icon } = NB;
-    const fromDeadlines = document.activeElement.closest('.studio-tasks-block');
-    const assignees = Object.fromEntries(state.people.map(name => [name, name]));
-    const sources = state.notes.filter(n => n.blocks.some(block => block.kind === 'task' && block.id === task.id));
-    const children = state.tasks.filter(t => t.parent === task.id);
-    const parent = state.tasks.find(t => t.id === task.parent);
-    const candidates = state.tasks.filter(t => t.id !== task.id);
-    const unavailable = task.depends.filter(id => !candidates.some(t => t.id === id));
-    function linked(entry) {
-      return `<button type="button" data-related="${entry.id}">${statusIcon(entry.status)}
-        ${entry.id} · ${esc(entry.title)}</button>`;
+  function recordCreation(task, source, tasks = NB.state.tasks) {
+    record(task, 'Задача создана', source);
+    const parent = task.parent && tasks.find(t => t.id === task.parent);
+    if (parent) record(parent, 'Добавлена подзадача ' + task.id, source);
+  }
+  function update(task, values, source = '') {
+    const changes = [];
+    for (const [key, after] of Object.entries(values)) {
+      const before = task[key] ?? '';
+      if (JSON.stringify(before) === JSON.stringify(after)) continue;
+      changes.push({key, before, after});
+      task[key] = after;
     }
-    function locateCard() {
-      const card = !creating && document.querySelector(`.task-kanban .task-row[data-task="${task.id}"]`);
-      const rect = card && card.getBoundingClientRect();
-      const visible = rect && rect.bottom > 0 && rect.top < innerHeight;
-      sheet.classList.toggle('from-card', !!visible);
-      if (!visible) return;
-      sheet.style.setProperty('--card-x', rect.left + 'px');
-      sheet.style.setProperty('--card-y', rect.top + 'px');
-      sheet.style.setProperty('--card-w', rect.width + 'px');
-      sheet.style.setProperty('--card-h', rect.height + 'px');
+    if (!changes.length) return false;
+    // После предложения помощника пользователь может переписать черновик.
+    if (typeof source === 'object') {
+      source = changes.some(({key, after}) => source[key] === after) ? 'NervBot' : '';
     }
-    locateCard();
-    sheet.classList.toggle('creating', creating);
-    sheet.setAttribute('aria-label', creating ? 'Новая задача' : 'Карточка задачи ' + task.id);
-    sheet.innerHTML = `
-      <form>
-        <header>
-          <span id="task-mark">${statusIcon(task.status)}</span>
-          <h2 tabindex="-1" ${creating ? '' : 'autofocus'}>${creating ? 'Новая задача' : esc(task.id)}</h2>
-          ${creating ? '' : `<button type="button" data-links>${icon('link',15)}Связи</button>`}
-          ${action('close', 'Закрыть карточку', 'type="button" data-dismiss')}
-        </header>
-        <section>
-          <textarea name="title" aria-label="Название" rows="1" placeholder="Название задачи" required ${creating ? 'autofocus' : ''}>${esc(task.title)}</textarea>
-          <textarea name="description" aria-label="Описание" placeholder="Добавить описание" rows="2">${esc(task.description)}</textarea>
-          <div class="task-fields">
-            <label>Статус<select name="status">${options(labels, task.status)}</select></label>
-            <label>Исполнитель<select name="assignee">${options({'': 'Не назначен', ...assignees}, task.assignee)}</select></label>
-            <label>Начало<input type="date" name="start" value="${esc(task.start)}"></label>
-            <label>Срок<input type="date" name="due" value="${esc(task.due)}"></label>
-            <label>Приоритет<select name="priority">${options(priorities,task.priority)}</select></label>
-            <label>Метки<input name="tags" maxlength="128" placeholder="Через запятую" value="${esc(task.tags.join(', '))}"></label>
-          </div>
-          ${parent ? `<div class="task-sources"><h3>Родительская задача</h3>${linked(parent)}</div>` : ''}
-          ${creating ? '' : `<div class="task-sources">
-            <h3>Подзадачи ${children.length ? children.filter(t => t.status === 'done').length + ' из ' + children.length : ''}</h3>
-            ${children.map(linked).join('')}
-            <button type="button" data-subtask>${icon('plus')}Добавить подзадачу</button>
-          </div>`}
-          ${candidates.length || unavailable.length ? `<details class="task-dependencies">
-            <summary>${icon('link')}Зависит от <span>${task.depends.join(', ') || 'Добавить'}</span></summary>
-            ${candidates.map(t => {
-              const cyclic = wouldCycle(task, t);
-              return `<label><input type="checkbox" name="depends" value="${t.id}" ${task.depends.includes(t.id) ? 'checked' : ''} ${cyclic ? 'disabled' : ''}>
-                <span>${t.id} · ${esc(t.title)}${cyclic ? ' (создаст цикл)' : ''}</span></label>`;
-            }).join('')}
-            ${unavailable.map(id => `<label><input type="checkbox" name="depends" value="${id}" checked>${id} · недоступна</label>`).join('')}
-          </details>` : ''}
-          ${sources.length ? `<div class="task-sources"><h3>На страницах</h3>${sources.map(n =>
-            `<button type="button" data-source="${n.id}">${icon('file')}${esc(n.title || 'Без названия')}</button>`
-          ).join('')}</div>` : ''}
-        </section>
-        <footer>
-          ${creating ? '' : action('archive', 'В архив', 'type="button" data-store="archived"') +
-            action('trash', 'В корзину', 'type="button" data-store="trashed"')}
-          <button type="button" data-dismiss>Отмена</button>
-          <button type="submit" class="nb-primary">${creating ? 'Создать задачу' : 'Сохранить'}</button>
-        </footer>
-      </form>`;
-    const form = sheet.querySelector('form');
-    const { title, start, due, status } = form.elements;
-    function fit(text) {
-      text.style.height = 'auto';
-      text.style.height = text.scrollHeight + 'px';
-    }
-    const snapshot = () => JSON.stringify([...new FormData(form)]);
-    const initial = snapshot();
-    form.oninput = event => {
-      if (event.target.tagName === 'TEXTAREA') fit(event.target);
-      document.getElementById('task-mark').innerHTML = statusIcon(status.value);
-      const dirty = snapshot() !== initial;
-      const selected = new FormData(form).getAll('depends');
-      const summary = form.querySelector('.task-dependencies summary span');
-      if (summary) summary.textContent = selected.join(', ') || 'Добавить';
-      form.querySelectorAll('[data-source],[data-subtask],[data-related],[data-store],[data-links]').forEach(button => {
-        button.disabled = dirty;
-        button.title = dirty ? 'Сначала сохраните изменения' : '';
-      });
-    };
-    if (!creating) form.querySelector('[data-links]').onclick = () => NBFocus.show(task);
-    form.querySelectorAll('[data-source]').forEach(button => {
-      button.onclick = () => {
-        sheet.close();
-        NB.go('note', button.dataset.source);
-      };
-    });
-    for (const button of form.querySelectorAll('[data-subtask],[data-related],[data-store]')) {
-      button.onclick = () => {
-        sheet.close();
-        const { related, store } = button.dataset;
-        if (store) return NBStudio.move('Tasks', task.id, store);
-        if (related) return open(related);
-        create(null, '', state.prefs.status, { parent: task.id });
-      };
-    }
-    title.onkeydown = event => {
-      if (event.key === 'Enter' && !event.isComposing) {
-        event.preventDefault();
-        form.requestSubmit();
-      }
-    };
-    title.oninput = () => title.setCustomValidity(title.value.trim() ? '' : 'Укажите название задачи');
-    title.oninput();
-    start.oninput = () => { due.min = start.value; };
-    start.oninput();
-    form.onsubmit = event => {
-      event.preventDefault();
-      const formData = new FormData(form);
-      const changes = Object.fromEntries(formData);
-      changes.depends = formData.getAll('depends');
-      changes.tags = [...new Set(changes.tags.split(',').map(tag => tag.trim()).filter(Boolean))];
-      changes.title = changes.title.trim();
-      const dirty = creating || Object.keys(changes).some(key => JSON.stringify(task[key]) !== JSON.stringify(changes[key]));
-      Object.assign(task, changes);
-      if (creating) {
-        state.tasks.push(task);
-        state.nextTask++;
-        lastTask = task.id;
-      }
-      if (dirty) NBStudio.notify(task, creating ? 'Задача создана' : 'Задача изменена');
-      sheet.close();
-      if (callback) callback(task.id);
-      if (dirty) NB.save(true);
-      NB.render();
-      const links = [...document.querySelectorAll(`#content :is([data-task-id="${task.id}"], [data-task="${task.id}"])`)]
-        .filter(node => !node.closest('[inert], [hidden]'));
-      const link = fromDeadlines && links.find(node => node.closest('.studio-tasks-block')) || links[0];
-      (link || document.querySelector('.task-summary') || document.getElementById('content')).focus();
-      locateCard();
-    };
-    sheet.showModal();
-    sheet.scrollTop = 0;
-    form.querySelectorAll('textarea').forEach(fit);
+    record(task, 'Задача изменена', source, changes);
+    return true;
   }
   function open(id) {
     lastTask = id;
     NBPrism(document.querySelector(`.task-kanban .task-row[data-task="${id}"]`));
     document.querySelector('.task-locator')?.replaceChildren();
-    taskSheet(NB.state.tasks.find(task => task.id === id), false);
+    NBTaskSheet(NB.state.tasks.find(task => task.id === id), false);
   }
   function create(callback, title = '', status = NB.state.prefs.status, fields = {}) {
     const { state } = NB;
     const assignee = state.mine || state.prefs.assign ? state.people[0] : '';
-    taskSheet({ id: 'ЗАП-' + state.nextTask, title, status, assignee,
-      parent: '', tags: [], depends: [], priority: 'none', ...fields }, true, callback);
+    NBTaskSheet({ id: 'ЗАП-' + state.nextTask, title, status, assignee,
+      parent: '', tags: [], depends: [], priority: 'none', ...fields }, true, id => {
+        lastTask = id;
+        callback?.(id);
+      });
   }
 
   window.NBTasks = {
-    seed, modes, statusIcon, open, create, render, switchMode,
+    seed, modes, statusIcon, labels, priorities, options, open, create, render, switchMode,
+    record, recordCreation, update,
     resetFilter(status = '') { filter = status; }
   };
 
@@ -510,7 +378,7 @@
         if (dragged?.dataset.task !== id || slot.parentElement !== column) return;
         const task = tasks.find(t => t.id === id);
         const from = task[by], to = column.dataset.group;
-        task[by] = to;
+        update(task, { [by]:to }, 'Канбан');
         lastTask = id;
         NBStudio.notify(task, groups[to]);
         const saved = NB.save(true);
@@ -760,7 +628,7 @@
       function commit(days) {
         const scroller = root.querySelector('.task-roadmap');
         const offset = scroller.scrollLeft;
-        Object.assign(task, shifted(days));
+        update(task, shifted(days), 'Дорожная карта');
         NBStudio.notify(task, 'Сроки изменены');
         NB.save(true);
         render(root, { id, days });

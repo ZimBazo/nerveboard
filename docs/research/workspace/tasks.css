@@ -23,104 +23,12 @@
 }
 .nb-status.done { background: var(--stage); border: none; color: var(--on-primary); }
 .nb-status.done svg { stroke-width: 2.6; }
-#task-sheet:not(.creating) {
-  width: min(460px, 100vw);
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  margin: 0 0 0 auto;
-  border-radius: 0;
-  background: var(--satin), var(--panel);
-}
-#task-sheet.creating { width: min(544px, 94vw); max-width: 94vw; }
-#task-sheet form { min-height: 100%; display: flex; flex-direction: column; }
-#task-sheet header, #task-sheet footer { display: flex; align-items: center; gap: 10px; padding: 15px 22px; }
-#task-sheet header { border-bottom: 1px solid var(--edge); color: var(--secondary); }
-#task-sheet h2 { font-size: 13px; font-weight: 550; margin: 0; outline-color: transparent; }
-#task-mark { display: flex; }
-#task-sheet header h2 { margin-right: auto; }
-#task-sheet header [data-links] { font-size: 12px; }
-#task-sheet.creating header {
-  padding-top: 65px;
-  color: white;
-  background: linear-gradient(#0000, #000b), var(--prism-image) center / cover, #181819;
-}
-#task-sheet.creating header button { color: white; background: #14141799; border-radius: 50%; outline-color: white; }
-#task-sheet.creating header button:hover { background: #141417; }
-#task-sheet section { padding: 22px 24px; flex: 1; }
-#task-sheet label { display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: center; gap: 6px; color: var(--muted); }
-#task-sheet :is(input,textarea,select) { background: transparent; color: var(--text); border: 0; resize: none; }
-#task-sheet :is(input,textarea,select):hover { background-color: var(--hover); }
-#task-sheet :is(input,textarea,select):focus-visible { outline: 1px solid var(--muted); }
-#task-sheet textarea:focus-visible { outline-color: transparent; box-shadow: 0 1px var(--muted); border-radius: 0; }
-#task-sheet option { background-color: var(--panel); }
-#task-sheet textarea {
-  display: block;
-  width: calc(100% + 14px);
-  margin: 0 -7px 8px;
-  padding: 5px 7px;
-  font-size: 14px;
-  line-height: 1.55;
-  color: var(--secondary);
-}
-#task-sheet textarea[name=title] { color: var(--text); font-size: 21px; line-height: 1.3; font-weight: 620; letter-spacing: -.02em; }
-.task-fields, .task-sources { border-top: 1px solid var(--edge); padding-top: 16px; margin-top: 18px; }
-.task-fields { display: grid; gap: 5px; }
-.creating .task-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-#task-sheet.creating label { grid-template-columns: 100%; font-size: 12px; }
-#task-sheet.creating :is(input,select) { background-color: var(--panel); border: 1px solid var(--edge); font-size: 13px; height: 36px; }
-#task-sheet.creating :is(input,select):hover { border-color: var(--muted); }
-.task-sources h3 { font-size: 13px; color: var(--muted); margin: 0 0 8px; font-weight: 500; }
-.task-sources button { display: flex; width: 100%; margin-left: -7px; text-align: left; justify-content: flex-start; overflow-wrap: anywhere; }
-.task-sources svg { color: var(--muted); }
-.task-dependencies { border-top: 1px solid var(--edge); margin-top: 14px; padding-top: 12px; color: var(--secondary); }
-.task-dependencies summary { display: flex; align-items: center; gap: 9px; cursor: pointer; padding: 6px 0; }
-.task-dependencies summary span { margin-left: auto; color: var(--accent); overflow-wrap: anywhere; }
-#task-sheet .task-dependencies label { display: flex; gap: 9px; padding: 6px 0; cursor: pointer; overflow-wrap: anywhere; }
-#task-sheet .task-dependencies label:has(:checked) { color: var(--text); }
-#task-sheet .task-dependencies label:has(:disabled) { opacity: .65; }
-#task-sheet .task-dependencies input { width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
-#task-sheet [data-store=trashed] { margin-right: auto; }
-#task-sheet footer { position: sticky; bottom: 0; z-index: 1; background: var(--panel); }
-#task-sheet.creating footer { background: var(--raised); }
 .task-meta { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; margin-top: 7px; }
 .task-meta small { padding: 2px 6px; background: var(--selection); color: var(--secondary); font-size: 11px; border-radius: 5px; }
 .task-meta .priority-high { color: var(--doing); background: color-mix(in srgb,var(--doing) 10%,transparent); }
 .task-meta .priority-medium { color: var(--todo); background: color-mix(in srgb,var(--todo) 10%,transparent); }
 .task-meta .priority-low { color: var(--muted); }
 
-#task-sheet footer { border-top: 1px solid var(--edge); justify-content: flex-end; color: var(--secondary); }
-@media (prefers-reduced-motion: no-preference) {
-  #task-sheet[open]:not(.creating,.from-card) { animation: nb-slide .16s ease-out; }
-  @keyframes nb-slide { from { transform: translateX(32px); opacity: 0; } }
-  html[data-motion=on] #task-sheet.from-card {
-    animation: none;
-    clip-path: inset(0 round 0);
-    transition: display .32s allow-discrete, overlay .32s allow-discrete,
-      clip-path .32s cubic-bezier(.22,.75,.23,1), transform .32s cubic-bezier(.22,.75,.23,1), opacity .18s;
-    --fold: inset(0 max(0px, 100% - var(--card-w)) max(0px, 100% - var(--card-h)) 0 round 7px);
-    --origin: translate(calc(var(--card-x) - 100vw + 100%), var(--card-y));
-  }
-  html[data-motion=on] #task-sheet.from-card:not([open]) {
-    clip-path: var(--fold);
-    transform: var(--origin);
-    pointer-events: none;
-    opacity: 0;
-    transition-delay: 0s, 0s, 0s, 0s, .14s;
-  }
-  @starting-style {
-    html[data-motion=on] #task-sheet.from-card[open] {
-      clip-path: var(--fold);
-      transform: var(--origin);
-      opacity: 0;
-    }
-  }
-}
-@media (max-height: 580px) {
-  #task-sheet.creating header { background: #181819; padding-block: 6px; }
-  #task-sheet.creating section, #task-sheet.creating footer { padding-block: 10px; }
-  .creating .task-fields { padding-top: 8px; margin-top: 8px; gap: 8px; }
-}
 
 .task-overview, .task-summary, .task-toolbar, .task-toolbar > div, .task-date, .task-group h3 {
   display: flex;
@@ -599,7 +507,7 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
 :is(.period, .period-origin).milestone { min-width: 14px; height: 14px; top: 7px; transform: translateX(-50%) rotate(45deg); border-radius: 3px; }
 .task-group h3 small, .task-unit [data-links], #task-filter button > span:last-of-type,
 .task-id, .task-date, .task-trace span, .period > span:first-child,
-.task-roadmap small, .task-roadmap .dates, #task-sheet:not(.creating) h2, #task-sheet input[type=date] {
+.task-roadmap small, .task-roadmap .dates {
   font-family: var(--font-numeric, system-ui), sans-serif;
   font-variant-numeric: tabular-nums;
   font-size: 13px;
@@ -669,9 +577,6 @@ html[data-density=compact] .task-kanban .task-row { padding-block: 11px; gap: 6p
   :is(.period, .period-origin).milestone { top: 4px; }
 }
 @media (max-width: 530px) {
-  #task-sheet header, #task-sheet section, #task-sheet footer { padding-inline: 16px; }
-  #task-sheet.creating :is(input,select) { padding: 4px; width: 100%; }
-  .creating .task-fields { column-gap: 8px; }
   .task-list .task-row { display: grid; grid-template-columns: auto auto 1fr auto; padding: 10px 16px; gap: 8px; }
   .task-list .task-title { grid-column: 1 / -1; grid-row: 2; }
   .task-list .task-date:last-child { margin-right: 0; }

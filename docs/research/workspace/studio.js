@@ -28,6 +28,10 @@
     }
     if (!to && !destination.some(row => row.id === item.parent)) item.parent = null;
     for (const entry of batch) {
+      if (type === 'Tasks') {
+        const action = !to ? 'Задача восстановлена' : to === 'archived' ? 'Перенесена в архив' : 'Перенесена в корзину';
+        NBTasks.record(entry, action);
+      }
       source.splice(source.indexOf(entry), 1);
       destination.push(entry);
     }
