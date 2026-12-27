@@ -2,7 +2,7 @@
   const labels = { backlog: 'Бэклог', todo: 'К выполнению', doing: 'В работе', done: 'Готово' };
   const modes = { kanban: 'Канбан', list: 'Список', roadmap: 'Дорожная карта' };
   const sheet = document.getElementById('task-sheet');
-  let filter = '';
+  let filter = '', ownerFilter = null, tagFilter = '';
   // Смена пространства перезагружает страницу. Выбор остаётся только в этой вкладке.
   let lastTask, clearTrace;
   const priorities = { high: 'Высокий', medium: 'Средний', low: 'Низкий', none: 'Без приоритета' };
@@ -79,7 +79,11 @@
   window.NBTasks = {
     seed, modes, statusIcon, labels, priorities, options, open, create, render, switchMode,
     record, recordCreation, update,
-    resetFilter(status = '') { filter = status; }
+    resetFilter(status = '') {
+      filter = status;
+      ownerFilter = null;
+      tagFilter = '';
+    }
   };
 
   function switchMode(root, mode) {
@@ -222,28 +226,47 @@
     clearTrace?.();
     const { state, icon, action, avatar, esc } = NB;
     const all = state.mine ? state.tasks.filter(t => t.assignee === state.people[0]) : state.tasks;
-    const tasks = filter ? all.filter(t => filter === t.status) : all;
+    const selected = all.filter(t => (ownerFilter == null || t.assignee === ownerFilter) && (!tagFilter || t.tags.includes(tagFilter)));
+    const tasks = filter ? selected.filter(t => filter === t.status) : selected;
+    const selection = [ownerFilter === null ? '' : ownerFilter || 'Без исполнителя', tagFilter].filter(Boolean).join(' · ');
+    const empty = !tasks.length && (filter || selection);
+    const today = localDay();
     const by = state.mine && state.group === 'assignee' ? 'status' : state.group || 'status';
     const groups = by === 'assignee' ? Object.fromEntries([...state.people, ''].map(name => [name, name || 'Без исполнителя'])) :
       by === 'priority' ? priorities : labels;
-    function line(task, draggable = false) {
+    const visible = by === 'status' && filter ? [filter] : Object.keys(groups);
+    function line(task, kanban) {
+      const draggable = kanban && visible.length > 1;
       const name = task.assignee;
       const owner = name ? `<span class="task-owner nb-clip" title="${esc(name)}" aria-label="${esc(name)}">${esc(name.split(' ')[0])}</span>` : '';
-      const row = `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ? 'draggable="true"' : ''}>
-        ${statusIcon(task.status)}<span class="task-id">${task.id}</span>
+      const waiting = task.status === 'done' ? [] : state.tasks.filter(t => t.status !== 'done' && task.depends.includes(t.id));
+      const children = state.tasks.filter(t => t.parent === task.id);
+      const completed = children.filter(t => t.status === 'done').length;
+      const move = 'В соседнюю колонку · Alt + ← или →';
+      const due = task.due && Date.parse(task.due);
+      const late = due && due < today && task.status !== 'done';
+      const row = `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ?
+        `draggable="true" aria-description="${move}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"` : ''}>
+        ${statusIcon(task.status)}<span class="task-id">${task.id}${draggable ?
+          `<span title="${move}">${icon('grip',14)}</span>` : ''}</span>
         <span class="task-title"><span class="task-name">${esc(task.title)}</span>
-          ${task.tags.length || task.priority !== 'none' || task.parent || !draggable && task.depends.length ?
+          ${task.tags.length || task.priority !== 'none' || task.parent || !kanban && task.depends.length ?
             `<span class="task-meta">
               ${task.priority !== 'none' ? `<small class="priority-${task.priority}">${priorities[task.priority]}</small>` : ''}
               ${task.tags.map(tag => `<small>${esc(tag)}</small>`).join('')}
               ${task.parent ? `<small>↳ ${task.parent}</small>` : ''}
-              ${!draggable && task.depends.length ? `<small>${icon('link',12)} ${task.depends.length}</small>` : ''}
+              ${!kanban && task.depends.length && !waiting.length ? `<small>${icon('link',12)} ${task.depends.length}</small>` : ''}
             </span>` : ''}
+          ${waiting.length ? `<small class="task-wait" title="${esc(waiting.map(t => t.title).join(' · '))}">${icon('lock',13)}Ждёт ${waiting.map(t => t.id).join(', ')}</small>` : ''}
+          ${children.length ? `<small class="task-children"><progress max="${children.length}" value="${completed}" aria-label="Готово подзадач"></progress>${completed} из ${children.length}</small>` : ''}
         </span>
-        <span class="task-date">${task.due ? (draggable ? '' : icon('calendar', 14)) + date(task.due) : 'Без срока'}</span>
-        ${draggable ? owner : avatar(name)}
+        <span class="task-date${late ? ' late' : ''}" title="${periodText(task, true)}">
+          ${late ? `<span aria-label="Срок прошёл">!</span>` : !kanban && due ? icon('calendar',14) : ''}
+          ${!task.due ? 'Без срока' : due === today ? 'Сегодня' : due === today + 86400000 ? 'Завтра' : date(task.due)}
+        </span>
+        ${kanban ? owner : avatar(name)}
       </button>`;
-      if (!draggable) return row;
+      if (!kanban) return row;
       const count = NBFocus.related(task).length;
       const hint = 'Показать связи' + (state.prefs.shortcuts ? ' · удерживайте G над задачей' : '');
       return `<div class="task-unit">${row}
@@ -266,11 +289,10 @@
         ${rows.length ? '' : `<button class="empty-task" ${createAttrs}>${icon('plus')}Добавить задачу</button>`}
       </section>`;
     }
-    const visible = by === 'status' && filter ? [filter] : Object.keys(groups);
     root.innerHTML = `
       <header class="task-overview">
         <h1>${state.mine ? 'Мои задачи' : esc(state.project)}</h1>
-        ${progress(all, by === 'status' && (moved?.from === 'done' || moved?.to === 'done'))}
+        ${progress(selected, all, by === 'status' && (moved?.from === 'done' || moved?.to === 'done'))}
         <button class="nb-primary" data-create="${filter || state.prefs.status}" aria-label="Новая задача">${icon('plus', 15)}<span>Новая задача</span></button>
       </header>
       <div class="task-toolbar">
@@ -282,8 +304,12 @@
           ${options({fit:'Весь период',week:'Недели',day:'Дни'}, state.scale || 'fit')}</select>` :
           `<select aria-label="Группировка" data-sort>${options(state.mine ? {status:grouping.status,priority:grouping.priority} : grouping, by)}</select>`}
       </div>
+      ${selection || empty ? `<div class="task-selection">
+        <span>${esc(selection)}${empty ? (selection ? ' · ' : '') + 'Нет подходящих задач' : ''}</span>
+        <button data-clear-filters>${icon('close',14)}Сбросить фильтры</button>
+      </div>` : ''}
       <div class="task-${state.mode}" data-grouping="${by}">
-        ${state.mode === 'roadmap' ? roadmap(tasks) : visible.map(group).join('')}
+        ${empty ? '' : state.mode === 'roadmap' ? roadmap(tasks) : visible.map(group).join('')}
       </div>`;
     const toolbar = root.querySelector('.task-toolbar');
     toolbar.querySelector('select').onchange = event => {
@@ -293,8 +319,7 @@
       root.querySelector('.task-toolbar select').focus();
       showLastTask(root);
     };
-    bindFilter(root, value => {
-      filter = value;
+    bindFilter(root, () => {
       render(root);
       root.querySelector('.task-summary').focus();
       showLastTask(root);
@@ -309,7 +334,11 @@
     root.querySelectorAll('[data-create]').forEach(button => {
       button.onclick = () => {
         const {create: status, group} = button.dataset;
-        create(null, '', status, group == null ? {} : { [by]: group });
+        const fields = {};
+        if (ownerFilter !== null) fields.assignee = ownerFilter;
+        if (tagFilter) fields.tags = [tagFilter];
+        if (group != null) fields[by] = group;
+        create(null, '', status, fields);
       };
     });
     root.querySelectorAll('[data-links]').forEach(button => {
@@ -336,7 +365,29 @@
       slot.parentElement?.classList.remove('accept');
       slot.remove();
     }
-    for (const button of root.querySelectorAll('.task-row')) {
+    function move(id, to) {
+      const task = tasks.find(t => t.id === id);
+      const from = task[by];
+      update(task, { [by]:to }, 'Канбан');
+      lastTask = id;
+      NBStudio.notify(task, groups[to]);
+      const saved = NB.save(true);
+      if (!saved) previousWidths = null;
+      render(root, saved ? { from, to } : null);
+      const row = root.querySelector(`[data-task="${id}"]`);
+      if (saved) row?.classList.add('landed');
+      (row || root.querySelector('.task-summary')).focus();
+      if (!row) showLastTask(root);
+    }
+    const columns = [...root.querySelectorAll('.task-kanban .task-group')];
+    for (const button of root.querySelectorAll('.task-row[draggable]')) {
+      button.onkeydown = event => {
+        if (!event.altKey || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+        event.preventDefault();
+        const current = columns.indexOf(button.closest('.task-group'));
+        const next = columns[current + (event.key === 'ArrowRight' ? 1 : -1)];
+        if (next) move(button.dataset.task, next.dataset.group);
+      };
       button.ondragstart = event => {
         dragged = button;
         event.dataTransfer.effectAllowed = 'move';
@@ -350,7 +401,7 @@
         dragged = null;
       };
     }
-    for (const column of root.querySelectorAll('.task-kanban .task-group')) {
+    for (const column of columns) {
       column.ondragenter = column.ondragover = event => {
         if (!dragged || column.contains(dragged)) return;
         event.preventDefault();
@@ -376,23 +427,19 @@
         event.preventDefault();
         const id = event.dataTransfer.getData('application/x-nb-task');
         if (dragged?.dataset.task !== id || slot.parentElement !== column) return;
-        const task = tasks.find(t => t.id === id);
-        const from = task[by], to = column.dataset.group;
-        update(task, { [by]:to }, 'Канбан');
-        lastTask = id;
-        NBStudio.notify(task, groups[to]);
-        const saved = NB.save(true);
-        if (!saved) previousWidths = null;
-        render(root, saved ? { from, to } : null);
-        if (saved) root.querySelector(`[data-task="${id}"]`).classList.add('landed');
+        move(id, column.dataset.group);
       };
     }
   }
   function date(value) {
     return new Date(value).toLocaleDateString('ru', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   }
+  function localDay() {
+    const now = new Date();
+    return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  }
   let previousWidths;
-  function progress(tasks, recount) {
+  function progress(tasks, all, recount) {
     const counts = { '': tasks.length, backlog: 0, todo: 0, doing: 0, done: 0 };
     for (const task of tasks) counts[task.status]++;
     const widths = {};
@@ -403,31 +450,44 @@
     }).join('');
     previousWidths = widths;
     const label = filter ? labels[filter] : 'Все статусы';
+    const owners = new Set([...NB.state.people, ownerFilter].filter(Boolean));
+    const tags = [...new Set([...all.flatMap(task => task.tags),tagFilter].filter(Boolean))].sort((a,b) => a.localeCompare(b, 'ru'));
+    const choices = (values, current) => options(Object.fromEntries([...values].map(v => [v, v])), current);
     return `
-      <button class="task-summary" popovertarget="task-filter" title="Фильтр по статусу · ${label}"
-        aria-label="Фильтр по статусу. ${label}. Готово ${counts.done} из ${tasks.length}">
+      <button class="task-summary" popovertarget="task-filter" title="Фильтры задач · ${label}"
+        aria-label="Фильтры задач. ${label}. Готово ${counts.done} из ${tasks.length}">
         ${filter ? statusIcon(filter) + label + ' · ' + counts[filter] :
           `<span${recount ? ' class="done-count"' : ''}>Готово ${counts.done} из ${tasks.length}</span>`}
         <span class="task-meter" aria-hidden="true">${segments}</span>
         ${NB.icon('filter', 15)}
       </button>
-      <div id="task-filter" popover role="group" aria-label="Фильтр по статусу">
+      <div id="task-filter" popover role="group" aria-label="Фильтры задач">
         ${Object.entries({ '': 'Все статусы', ...labels }).map(([key, name]) => `
           <button data-filter="${key}" aria-pressed="${key === filter}">
             ${key ? statusIcon(key) : NB.icon('list', 14)}${name}
             <span>${counts[key]}</span>${NB.icon('check', 14)}
           </button>`).join('')}
+        ${!NB.state.mine || tags.length ? `<form>
+          ${NB.state.mine ? '' : `<label>Исполнитель<select name="owner">
+            <option>Все</option><option value="" ${ownerFilter === '' ? 'selected' : ''}>Без исполнителя</option>
+            ${choices(owners, ownerFilter)}</select></label>`}
+          ${tags.length ? `<label>Метка<select name="tag">
+            <option value="">Все</option>${choices(tags, tagFilter)}</select></label>` : ''}
+          <button type="submit">Применить</button>
+        </form>` : ''}
       </div>`;
   }
 
   function bindFilter(root, select) {
     const trigger = root.querySelector('.task-summary');
     const popup = root.querySelector('#task-filter');
-    const options = [...popup.children];
+    const options = [...popup.querySelectorAll('[data-filter]')];
+    const form = popup.querySelector('form');
     let controller;
     popup.onbeforetoggle = event => {
       controller?.abort();
       if (event.newState !== 'open') return;
+      form?.reset();
       const place = () => {
         const anchor = trigger.getBoundingClientRect();
         if (anchor.bottom < root.getBoundingClientRect().top) {
@@ -455,6 +515,7 @@
     };
     popup.onkeydown = event => {
       const active = options.indexOf(event.target);
+      if (active < 0) return;
       const next = { ArrowDown: active + 1, ArrowUp: active - 1, Home: 0, End: options.length - 1 }[event.key];
       if (next == null) return;
       event.preventDefault();
@@ -463,9 +524,23 @@
     popup.addEventListener('focusout', event => {
       if (event.relatedTarget && event.relatedTarget !== trigger && !popup.contains(event.relatedTarget)) popup.hidePopover();
     });
-    for (const button of options) button.onclick = () => {
+    function apply(status) {
+      filter = status;
+      const owner = form?.elements.owner;
+      ownerFilter = owner?.selectedIndex ? owner.value : null;
+      tagFilter = form?.elements.tag?.value || '';
       popup.hidePopover();
-      select(button.dataset.filter);
+      select();
+    }
+    for (const button of options) button.onclick = () => apply(button.dataset.filter);
+    if (form) form.onsubmit = event => {
+      event.preventDefault();
+      apply(filter);
+    };
+    const clear = root.querySelector('[data-clear-filters]');
+    if (clear) clear.onclick = () => {
+      NBTasks.resetFilter();
+      select();
     };
   }
   function periodText(task, full = false) {
