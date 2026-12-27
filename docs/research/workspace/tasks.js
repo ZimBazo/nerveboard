@@ -195,6 +195,7 @@
   }
   function open(id) {
     lastTask = id;
+    NBPrism(document.querySelector(`.task-kanban .task-row[data-task="${id}"]`));
     document.querySelector('.task-locator')?.replaceChildren();
     taskSheet(NB.state.tasks.find(task => task.id === id), false);
   }
@@ -355,9 +356,11 @@
     const groups = by === 'assignee' ? Object.fromEntries([...state.people, ''].map(name => [name, name || 'Без исполнителя'])) :
       by === 'priority' ? priorities : labels;
     function line(task, draggable = false) {
-      const row = `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ? 'draggable="true" data-sheen' : ''}>
+      const name = task.assignee;
+      const owner = name ? `<span class="task-owner nb-clip" title="${esc(name)}" aria-label="${esc(name)}">${esc(name.split(' ')[0])}</span>` : '';
+      const row = `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ? 'draggable="true"' : ''}>
         ${statusIcon(task.status)}<span class="task-id">${task.id}</span>
-        <span class="task-title">${esc(task.title)}
+        <span class="task-title"><span class="task-name">${esc(task.title)}</span>
           ${task.tags.length || task.priority !== 'none' || task.parent || !draggable && task.depends.length ?
             `<span class="task-meta">
               ${task.priority !== 'none' ? `<small class="priority-${task.priority}">${priorities[task.priority]}</small>` : ''}
@@ -366,8 +369,8 @@
               ${!draggable && task.depends.length ? `<small>${icon('link',12)} ${task.depends.length}</small>` : ''}
             </span>` : ''}
         </span>
-        <span class="task-date">${task.due ? icon('calendar', 14) + date(task.due) : 'Без срока'}</span>
-        ${avatar(task.assignee)}
+        <span class="task-date">${task.due ? (draggable ? '' : icon('calendar', 14)) + date(task.due) : 'Без срока'}</span>
+        ${draggable ? owner : avatar(name)}
       </button>`;
       if (!draggable) return row;
       const count = NBFocus.related(task).length;
@@ -395,8 +398,9 @@
     const visible = by === 'status' && filter ? [filter] : Object.keys(groups);
     root.innerHTML = `
       <header class="task-overview">
-        <h1>${state.mine ? 'Мои задачи' : 'Задачи'}</h1>
+        <h1>${state.mine ? 'Мои задачи' : esc(state.project)}</h1>
         ${progress(all, by === 'status' && (moved?.from === 'done' || moved?.to === 'done'))}
+        <button class="nb-primary" data-create="${filter || state.prefs.status}" aria-label="Новая задача">${icon('plus', 15)}<span>Новая задача</span></button>
       </header>
       <div class="task-toolbar">
         <div>${Object.entries(modes).map(([key, text]) =>
@@ -406,7 +410,6 @@
         ${state.mode === 'roadmap' ? `<select aria-label="Масштаб времени" data-scale>
           ${options({fit:'Весь период',week:'Недели',day:'Дни'}, state.scale || 'fit')}</select>` :
           `<select aria-label="Группировка" data-sort>${options(state.mine ? {status:grouping.status,priority:grouping.priority} : grouping, by)}</select>`}
-        <button class="nb-primary" data-create="${filter || state.prefs.status}">${icon('plus', 15)}Новая задача</button>
       </div>
       <div class="task-${state.mode}" data-grouping="${by}">
         ${state.mode === 'roadmap' ? roadmap(tasks) : visible.map(group).join('')}
@@ -444,7 +447,13 @@
     root.querySelectorAll('[data-task]').forEach(button => {
       button.onclick = () => open(button.dataset.task);
     });
-    if (state.mode === 'kanban') bindKanban(root, tasks, by, groups, line);
+    if (state.mode === 'kanban') {
+      bindKanban(root, tasks, by, groups, line);
+      // У демо есть образец до первого выбора. Фильтр не меняет выбор пользователя.
+      const card = lastTask ? root.querySelector(`.task-row[data-task="${lastTask}"]`) :
+        state.demo ? root.querySelector('.task-row.doing') : null;
+      NBPrism(card);
+    } else NBPrism(null);
   }
 
   function bindKanban(root, tasks, by, groups, line) {
@@ -499,6 +508,7 @@
         const task = tasks.find(t => t.id === id);
         const from = task[by], to = column.dataset.group;
         task[by] = to;
+        lastTask = id;
         NBStudio.notify(task, groups[to]);
         const saved = NB.save(true);
         if (!saved) previousWidths = null;
@@ -525,9 +535,9 @@
     return `
       <button class="task-summary" popovertarget="task-filter" title="Фильтр по статусу · ${label}"
         aria-label="Фильтр по статусу. ${label}. Готово ${counts.done} из ${tasks.length}">
-        <span class="task-meter" aria-hidden="true">${segments}</span>
         ${filter ? statusIcon(filter) + label + ' · ' + counts[filter] :
           `<span${recount ? ' class="done-count"' : ''}>Готово ${counts.done} из ${tasks.length}</span>`}
+        <span class="task-meter" aria-hidden="true">${segments}</span>
         ${NB.icon('filter', 15)}
       </button>
       <div id="task-filter" popover role="group" aria-label="Фильтр по статусу">
@@ -554,7 +564,7 @@
           return;
         }
         const top = Math.max(8, Math.min(anchor.bottom + 6, innerHeight - 110));
-        popup.style.right = Math.max(8, innerWidth - anchor.right) + 'px';
+        popup.style.right = Math.max(8, Math.min(innerWidth - 232, innerWidth - anchor.right)) + 'px';
         popup.style.top = top + 'px';
         popup.style.maxHeight = innerHeight - top - 8 + 'px';
       };
