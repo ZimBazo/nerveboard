@@ -1,4 +1,34 @@
+/* Fontsource Variable 6.0.0, SIL OFL 1.1. Лицензии в fonts/. */
+@font-face {
+  font-family: Onest;
+  src: url("fonts/onest-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: Onest;
+  src: url("fonts/onest-cyrillic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0400-04FF, U+2116;
+}
+@font-face {
+  font-family: "Roboto Condensed";
+  src: url("fonts/roboto-condensed-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Roboto Condensed";
+  src: url("fonts/roboto-condensed-cyrillic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0400-04FF, U+2116;
+}
 :root {
+  --font-system: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-ui: Onest, var(--font-system);
+  --font-numeric: "Roboto Condensed", var(--font-ui);
   color-scheme: dark;
   --bg: #0c0c0d;
   --panel: #151516;
@@ -55,7 +85,7 @@ body {
   overflow: hidden;
   background: var(--panel);
   color: var(--text);
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, Inter, system-ui, sans-serif;
+  font: 13px/1.45 var(--font-ui);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
 }
@@ -88,7 +118,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 svg { flex: none; vertical-align: middle; }
 kbd {
-  font: 500 11px/19px -apple-system, system-ui, sans-serif;
+  font: 500 11px/19px var(--font-system);
   color: var(--muted);
   background: color-mix(in srgb, var(--text) 6%, transparent);
   border-radius: 5px;
@@ -140,7 +170,7 @@ kbd {
 }
 #brand, #account > div, #topbar, .nb-group, .nb-nav-row { display: flex; align-items: center; }
 #brand { height: 70px; flex: none; gap: 9px; padding: 0 3px 0 7px; color: var(--text); }
-#brand b { font-size: 19px; letter-spacing: -.8px; font-weight: 600; }
+#brand b { font-size: 19px; letter-spacing: -.04em; font-weight: 650; }
 html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding: 3px; }
 #brand button, .nb-group > button, #account .nb-icon, #sidebar kbd { margin-left: auto; }
 #tree { flex: 1; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
@@ -373,6 +403,8 @@ html[data-motion=off] *, html[data-motion=off] *::before, html[data-motion=off] 
 html[data-density=compact] #tree .nb-destination { height: 29px; }
 html[data-density=compact] .task-list .task-row { padding-block: 6px; }
 html[data-density=compact] .studio-task { padding-block: 9px; }
+html[data-font=system] :is(.doc, .pref-preview main) { font-family: var(--font-system); }
+html[data-font=system] :is(.doc h1, .doc h2, .pref-preview main strong) { font-family: var(--font-ui); }
 html[data-font=serif] :is(.doc, .pref-preview main) { font-family: Georgia, serif; }
 html[data-font=mono] :is(.doc, .pref-preview main) { font-family: ui-monospace, monospace; }
 @media (prefers-reduced-motion: no-preference) {
