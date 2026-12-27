@@ -194,11 +194,28 @@
 }
 .doc-check-block input:focus-visible { outline-offset: 3px; }
 .doc-check-block input:checked + .doc-text { color: var(--muted); text-decoration: line-through; }
+.doc-check-block input:checked + .doc-text:has(+ .doc-strike) { text-decoration: none; }
+.doc-strike {
+  position: absolute;
+  right: 0;
+  width: fit-content;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  color: transparent;
+  text-decoration: line-through var(--muted);
+  animation: doc-strike 180ms ease-out;
+}
+.doc-strike a { color: transparent; }
+@keyframes doc-strike {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
 .doc-block.moving { opacity: .45; }
 @media (prefers-reduced-motion: no-preference) {
   .doc-check-block input { transition: transform 160ms cubic-bezier(.22,1.75,.44,1), background-color 135ms; }
   .doc-check-block .doc-text { transition: color 140ms; }
-  .doc-check-block input:focus:checked::after { animation: doc-check 180ms ease-out; }
+  .doc-check-block:has(.doc-strike) input:checked::after { animation: doc-check 180ms ease-out; }
   .doc-block.moved { animation: doc-move 260ms ease-out; }
   .doc-menu, .cover-choices { animation: nb-show 125ms ease-out; }
   @keyframes doc-check {
@@ -317,6 +334,7 @@
   .doc-task-block .doc-handles { top: 0; }
   .doc-check-block { gap: 0; }
   .doc-check-block input { margin: -9px 0 -9px -12px; width: 44px; height: 44px; border: none; }
+  .doc-check-block input:focus-visible { outline-offset: -4px; }
   .doc-check-block input::before {
     content: '';
     grid-area: 1/1;

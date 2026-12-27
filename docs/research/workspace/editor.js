@@ -265,6 +265,20 @@
     return el;
   }
 
+  function strikeThrough(text) {
+    if (document.documentElement.dataset.motion !== 'on') return;
+    // Copy only the inline formatting so the moving line follows the same wraps.
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const line = document.createElement('div');
+    line.className = 'doc-strike';
+    line.inert = true;
+    line.style.left = text.offsetLeft + 'px';
+    line.append(range.cloneContents());
+    text.after(line);
+    Promise.allSettled(line.getAnimations().map(a => a.finished)).then(() => line.remove());
+  }
+
   let lastSession;
   window.renderEditor = (root, note) => {
     lastSession?.abort();
@@ -580,9 +594,13 @@
     };
     content.oninput = event => {
       const field = event.target;
-      const block = items[field.closest('.doc-block').dataset.index];
-      if (field.type === 'checkbox') block.checked = field.checked;
-      else if (field.matches('td,th')) block.cells[field.parentElement.rowIndex][field.cellIndex] = field.innerText;
+      const row = field.closest('.doc-block');
+      const block = items[row.dataset.index];
+      if (block.kind === 'check') row.querySelector('.doc-strike')?.remove();
+      if (field.type === 'checkbox') {
+        block.checked = field.checked;
+        if (field.checked) strikeThrough(field.nextElementSibling);
+      } else if (field.matches('td,th')) block.cells[field.parentElement.rowIndex][field.cellIndex] = field.innerText;
       else {
         if (!field.textContent && field.innerHTML === '<br>') field.replaceChildren();
         block.text = markup(field);

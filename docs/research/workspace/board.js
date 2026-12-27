@@ -151,6 +151,7 @@
 
     function pan() {
       stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+      stage.style.setProperty('--board-inverse', 1 / view.scale);
       const step = 20 * view.scale * (view.scale < .6 ? 2 : 1);
       surface.style.backgroundSize = `${step}px ${step}px`;
       surface.style.backgroundPosition = `${view.x}px ${view.y}px`;
@@ -616,6 +617,23 @@
       if (tool === 'frame') item.text = 'Фрейм ' + (board.items.filter(t => t.kind === 'frame').length + 1);
       return item;
     }
+    function preview(g,p,end) {
+      const item = draft(g,p,end);
+      if (item.from || item.to) B.reconnect([item,item.from && g.item,item.to && end].filter(Boolean));
+      g.preview?.remove();
+      g.preview = B.node(item);
+      g.preview.classList.add('board-draft');
+      for (const [index,id] of [item.from,item.to].entries()) {
+        if (!id) continue;
+        const [x,y] = item.points[index];
+        const point = document.createElement('i');
+        point.className = 'board-anchor';
+        point.style.left = x * 100 + '%';
+        point.style.top = y * 100 + '%';
+        g.preview.append(point);
+      }
+      stage.append(g.preview);
+    }
     function redrawPositions() {
       B.reconnect(board.items);
       for (const t of board.items) B.position(nodes.get(t.id),t);
@@ -678,7 +696,7 @@
       const mode = pan ? 'pan' : tool === 'select' ? (item || handle ? 'move' : 'marquee') : tool;
       const toggle = e.shiftKey || e.metaKey || e.ctrlKey;
       const before = mode === 'pan' || mode === 'marquee' ? null : structuredClone(board.items);
-      const g = gesture = { mode, a, pos, item, handle, toggle, before, moved:false };
+      const g = gesture = { mode, a, pos, item, handle, toggle, before, moved:false, pointerId:e.pointerId };
       if (mode === 'pan') {
         g.view = {...view};
         surface.classList.add('panning');
@@ -721,13 +739,7 @@
         surface.classList.add('moving');
         move(g,p,e);
       } else if (g.mode === 'erase') erase(g,hit(e.clientX,e.clientY));
-      else {
-        const next = draft(g,p,hit(e.clientX,e.clientY));
-        g.preview?.remove();
-        g.preview = B.node(next);
-        g.preview.classList.add('board-draft');
-        stage.append(g.preview);
-      }
+      else preview(g,p,hit(e.clientX,e.clientY));
     };
 
     function cancel() {
@@ -739,6 +751,10 @@
       paint();
     }
     surface.onpointercancel = e => { touches.delete(e.pointerId); cancel(); };
+    surface.onlostpointercapture = e => {
+      touches.delete(e.pointerId);
+      if (gesture?.pointerId === e.pointerId) cancel();
+    };
     surface.onpointerup = e => {
       touches.delete(e.pointerId);
       if (!gesture || !surface.hasPointerCapture(e.pointerId)) return;

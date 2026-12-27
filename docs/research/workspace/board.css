@@ -59,6 +59,16 @@ html[data-theme=light] :is(.board-pen,.board-text,.board-arrow,.board-connector,
 .canvas[data-tool=select]:not(.moving) .board-item { cursor: move; }
 .canvas[data-tool=select]:not(.moving) :is(.board-task,.board-note,.board-comment,.board-file) { cursor: pointer; }
 .board-draft, .board-draft * { pointer-events: none !important; }
+.board-anchor {
+  position: absolute;
+  transform: translate(-50%,-50%) scale(var(--board-inverse));
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--bg);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 5px var(--tint);
+}
 .board-item:has(svg > .board-hit), .board-item svg:has(.board-hit) { overflow: visible; pointer-events: none; }
 .board-item svg:has(.board-hit) { display: block; }
 .board-hit { pointer-events: stroke; }
