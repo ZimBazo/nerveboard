@@ -79,6 +79,15 @@
     },
   ];
 
+  NBNotes.reveal = index => {
+    const row = document.querySelector('.doc-content')?.children[index];
+    if (!row) return;
+    row.querySelector('.doc-text, .doc-task, th, .doc-board button, .doc-image, .doc-file, hr')?.focus({preventScroll:true});
+    row.scrollIntoView({block:'center'});
+    row.classList.add('agent-origin');
+    setTimeout(() => row.classList.remove('agent-origin'), 3000);
+  };
+
   // Keep only the inline formatting supported by this prototype.
   function markup(node) {
     if (node.nodeType === Node.TEXT_NODE) return NB.esc(node.nodeValue);
@@ -259,7 +268,7 @@
       text.contentEditable = 'true';
       text.spellcheck = block.kind !== 'code' && NB.state.prefs.spellcheck;
       text.setAttribute('aria-label', blocks.find(([key]) => key === block.kind)[1]);
-      text.dataset.hint = block.kind === 'paragraph' ? 'Введите текст или / для команд' : 'Введите текст';
+      text.dataset.hint = block.kind === 'paragraph' ? '/ для команд, @ для задачи' : 'Введите текст';
       el.append(text);
     }
     return el;
@@ -297,6 +306,7 @@
     const author = NB.state.people[0];
     const date = new Date(note.date + 'T12:00:00').toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
     article.innerHTML = `
+      <nav class="doc-outline" aria-label="Содержание страницы"><div></div></nav>
       <h1 contenteditable="plaintext-only" spellcheck="${spellcheck}" aria-label="Название страницы" data-hint="Без названия">${esc(note.title)}</h1>
       <div class="doc-meta">
         <span>${NB.avatar(author)}${esc(author)}</span>
@@ -310,6 +320,7 @@
     const title = article.querySelector('h1');
     const content = article.querySelector('.doc-content');
     const popup = article.querySelector('.doc-popup');
+    const outline = article.querySelector('.doc-outline > div');
     const lineAt = i => content.children[i];
     const fieldAt = i => lineAt(i)?.querySelector('.doc-text, .doc-task, th, .doc-board button, .doc-image, .doc-file, hr')
       || lineAt(i)?.querySelector('[data-do=options]');
@@ -340,10 +351,42 @@
       }
     }
 
+    function markSection(current) {
+      if (!outline.offsetWidth) return;
+      const top = root.getBoundingClientRect().top + 64;
+      const links = [...outline.children];
+      const active = links.findLast(link => current == null ?
+        lineAt(link.dataset.section).getBoundingClientRect().top <= top : link.dataset.section === String(current));
+      for (const link of links) {
+        if (link === active) link.setAttribute('aria-current','location');
+        else link.removeAttribute('aria-current');
+      }
+    }
+
+    function headings() {
+      const entries = [...content.querySelectorAll('h2.doc-text')];
+      outline.replaceChildren();
+      if (entries.length < 2) return;
+      for (const heading of entries) {
+        const i = Number(heading.closest('.doc-block').dataset.index);
+        const entry = document.createElement('button');
+        entry.dataset.section = i;
+        entry.textContent = heading.textContent.trim() || 'Без заголовка';
+        entry.onclick = () => {
+          focusBlock(i);
+          heading.scrollIntoView({block:'start'});
+          markSection(i);
+        };
+        outline.append(entry);
+      }
+      markSection();
+    }
+
     function redraw(i, end = false) {
       hide();
       ensureTail();
       content.replaceChildren(...items.map(row));
+      headings();
       save(true);
       focusBlock(Math.min(i, items.length - 1), end);
     }
@@ -365,13 +408,13 @@
     }
 
     let menuScrollTop;
-    function menu(box, options, back, searchable = false) {
+    function menu(box, options, back, search = '') {
       hide();
       menuScrollTop = root.scrollTop;
       popup.className = 'doc-popup doc-menu';
       popup.scrollTop = 0;
-      if (searchable) popup.innerHTML = `<label>${icon('search')}<input type="text" aria-label="Найти блок"
-        placeholder="Найти блок" spellcheck="false"></label>`;
+      if (search) popup.innerHTML = `<label>${icon('search')}<input type="text" aria-label="${search}"
+        placeholder="${search}" spellcheck="false"></label>`;
       for (const [label, glyph, action] of options) {
         const entry = document.createElement('button');
         entry.type = 'button';
@@ -386,7 +429,7 @@
       const entries = [...popup.querySelectorAll('button')];
       if (filter) {
         const empty = document.createElement('small');
-        empty.textContent = 'Нет подходящих блоков';
+        empty.textContent = 'Ничего не найдено';
         empty.hidden = true;
         popup.append(empty);
         filter.oninput = () => {
@@ -403,7 +446,7 @@
           visible[0]?.click();
         } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && visible.length) {
           event.preventDefault();
-          const n = Math.max(0, visible.indexOf(event.target));
+          const n = event.target === filter && event.key === 'ArrowUp' ? 0 : visible.indexOf(event.target);
           visible[(n + (event.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length].focus();
         } else if (event.key === 'Escape') {
           event.preventDefault();
@@ -416,7 +459,7 @@
       (filter || entries[0]).focus({ preventScroll: true });
     }
 
-    function insertMenu(i, box, replace) {
+    function insertMenu(i, box, replace, tasks = false) {
       const at = replace ? i : i + 1;
       const back = () => focusBlock(i, true);
       const add = block => {
@@ -427,16 +470,19 @@
         back();
         NB.newTask(id => items.splice(at, replace ? 1 : 0, link(id)));
       };
+      function pickTask() {
+        const choices = NB.state.tasks.map(task => [
+          `${task.id}  ${task.title}`, NB.statusIcon(task.status), () => add(link(task.id)),
+        ]);
+        choices.push(['Создать задачу', icon('plus'), createTask]);
+        menu(box, choices, back, 'Номер или название задачи');
+      }
+      if (tasks) return pickTask();
       menu(box, blocks.map(([kind, label, mark]) => [
         label, glyph(mark), () => {
           if (kind === 'create') return createTask();
-          if (kind === 'task') {
-            const choices = NB.state.tasks.map(t => [
-              `${t.id}  ${t.title}`, NB.statusIcon(t.status), () => add(link(t.id)),
-            ]);
-            choices.push(['Создать задачу', icon('plus'), createTask]);
-            menu(box, choices, back);
-          } else if (kind === 'image' || kind === 'file') {
+          if (kind === 'task') return pickTask();
+          if (kind === 'image' || kind === 'file') {
             back();
             NBMedia.choose(kind === 'image',file => {
               if (article.isConnected) add({ kind, file });
@@ -452,12 +498,18 @@
           else if (kind === 'divider') add({ kind });
           else add({ kind, text: '' });
         },
-      ]), back, true);
+      ]), back, 'Найти блок');
     }
 
     function optionsMenu(i, trigger) {
       const options = [['Добавить блок ниже', icon('plus'), () => insertMenu(i, trigger.getBoundingClientRect(), false)]];
       const block = items[i];
+      if (window.NBAgent && !embedded(block) && NB.plainText(block.text).trim()) {
+        options.push(['Передать в NervBot', NBAgent.mark(), () => {
+          trigger.focus({preventScroll:true});
+          NBAgent.open({noteId:note.id, blockIndex:i, text:NB.plainText(block.text).trim()});
+        }]);
+      }
       if (block.kind !== 'divider' && (embedded(block) || NB.plainText(block.text).trim())) {
         options.push([block.kind === 'board' ? 'Открыть доску' : 'На доску',icon('board'),() => NBBoard.placeBlock(block,note)]);
       }
@@ -529,21 +581,37 @@
       if (!article.isConnected || popup.contains(document.activeElement)) return;
       if (!popup.hidden && popup.classList.contains('doc-menu')) return;
       const selection = getSelection();
-      const field = document.activeElement;
-      if (selection.isCollapsed || !field.matches('.doc-text') ||
-          !content.contains(field) || !field.contains(selection.anchorNode) || !field.contains(selection.focusNode)) {
-        hide();
-        return;
-      }
+      if (selection.isCollapsed || !content.contains(selection.anchorNode) || !content.contains(selection.focusNode) ||
+          !content.contains(document.activeElement)) return hide();
       const range = selection.getRangeAt(0).cloneRange();
-      const i = Number(field.parentElement.dataset.index);
+      const fields = [...content.querySelectorAll('.doc-text')].filter(field => range.intersectsNode(field));
+      const field = fields[0];
+      if (!field) return hide();
+      const inline = field.contains(range.startContainer) && field.contains(range.endContainer);
+      const clip = fields.map(field => {
+        const part = range.cloneRange();
+        if (!field.contains(part.startContainer)) part.setStart(field, 0);
+        if (!field.contains(part.endContainer)) part.setEnd(field, field.childNodes.length);
+        return part.toString();
+      }).join('\n').trim();
+      if (!clip) return hide();
+      const i = Number(field.closest('.doc-block').dataset.index);
+      const end = Number(fields.at(-1).closest('.doc-block').dataset.index);
+      function restore() {
+        if (NB.state.view !== 'note' || NB.state.noteId !== note.id) return;
+        if (!field.isConnected || !content.contains(range.startContainer)) return NBNotes.reveal(i);
+        field.focus({preventScroll:true});
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
       popup.className = 'doc-popup doc-format';
-      popup.innerHTML = button('bold', 'Жирный', '<b>B</b>') +
+      popup.innerHTML = (inline ? button('bold', 'Жирный', '<b>B</b>') +
         button('italic', 'Курсив', '<i>I</i>') +
         button('underline', 'Подчёркнутый', '<u>U</u>') +
         button('strikeThrough', 'Зачёркнутый', '<s>S</s>') +
-        button('link', 'Ссылка', icon('link')) +
-        button('create', 'Создать задачу', icon('task'), 'Задача');
+        button('link', 'Ссылка', icon('link')) : '') +
+        button('create', 'Создать задачу', icon('task'), 'Задача') +
+        (window.NBAgent ? button('agent', 'Передать выделение в NervBot', NBAgent.mark(), 'NervBot') : '');
       popup.onkeydown = event => {
         if (event.key === 'Escape') {
           event.stopPropagation();
@@ -554,18 +622,20 @@
       };
       for (const control of popup.children) {
         const command = control.dataset.do;
-        if (!['create','link'].includes(command)) control.setAttribute('aria-pressed', document.queryCommandState(command));
+        if (!['create','link','agent'].includes(command)) control.setAttribute('aria-pressed', document.queryCommandState(command));
         control.onmousedown = event => event.preventDefault();
         control.onclick = () => {
-          field.focus();
-          selection.removeAllRanges();
-          selection.addRange(range);
+          if (command === 'agent') {
+            hide();
+            NBAgent.open({noteId:note.id, blockIndex:i, text:clip, onClose:restore});
+            return;
+          }
+          restore();
           if (command === 'link') return editLink(field,range);
           if (command === 'create') {
-            const text = selection.toString().trim();
             selection.collapseToEnd();
             hide();
-            NB.newTask(id => items.splice(i + 1, 0, link(id)), text);
+            NB.newTask(id => items.splice(end + 1, 0, link(id)), clip);
           } else {
             document.execCommand(command);
             selectionTools();
@@ -586,10 +656,11 @@
       }
     };
     content.replaceChildren(...items.map(row));
+    headings();
     content.onbeforeinput = event => {
-      if (event.target.matches('.doc-text') && event.data === '/' && !event.target.textContent && !event.isComposing && event.cancelable) {
+      if (event.target.matches('.doc-text') && ['/', '@'].includes(event.data) && !event.target.textContent && !event.isComposing && event.cancelable) {
         event.preventDefault();
-        insertMenu(Number(event.target.parentElement.dataset.index), event.target.getBoundingClientRect(), true);
+        insertMenu(Number(event.target.parentElement.dataset.index), event.target.getBoundingClientRect(), true, event.data === '@');
       }
     };
     content.oninput = event => {
@@ -604,6 +675,7 @@
       else {
         if (!field.textContent && field.innerHTML === '<br>') field.replaceChildren();
         block.text = markup(field);
+        if (block.kind === 'heading') headings();
       }
       save(true);
     };
@@ -675,15 +747,27 @@
       }
       if (!field.isContentEditable || !getSelection().rangeCount) return;
       const range = getSelection().getRangeAt(0);
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === 'Space' && !popup.hidden) {
+        event.preventDefault();
+        popup.firstChild.focus();
+        return;
+      }
+      if (!field.contains(range.startContainer) || !field.contains(range.endContainer)) {
+        if (key === 'Escape') {
+          getSelection().collapseToEnd();
+          hide();
+        }
+        return;
+      }
       const before = document.createRange();
       before.selectNodeContents(field);
       before.setEnd(range.startContainer, range.startOffset);
       const after = document.createRange();
       after.selectNodeContents(field);
       after.setStart(range.endContainer, range.endOffset);
-      if (key === '/' && !event.metaKey && !event.ctrlKey && !field.textContent) {
+      if (['/', '@'].includes(key) && !event.metaKey && !event.ctrlKey && !field.textContent) {
         event.preventDefault();
-        insertMenu(i, field.getBoundingClientRect(), true);
+        insertMenu(i, field.getBoundingClientRect(), true, key === '@');
       } else if (key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
         if (!field.textContent && block.kind !== 'paragraph') {
@@ -714,9 +798,6 @@
       } else if (key === 'Escape') {
         hide();
         getSelection().collapseToEnd();
-      } else if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === 'Space' && !popup.hidden) {
-        event.preventDefault();
-        popup.firstChild.focus();
       }
     };
     let dragged;
@@ -760,6 +841,7 @@
     document.addEventListener('pointerdown', dismiss, { signal });
     document.addEventListener('focusin', dismiss, { signal });
     root.addEventListener('scroll', () => {
+      markSection();
       if (!popup.hidden && popup.classList.contains('doc-menu') && root.scrollTop !== menuScrollTop) hide();
       else selectionTools();
     }, { signal });
