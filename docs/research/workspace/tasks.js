@@ -3,6 +3,8 @@
   const modes = { kanban: 'Канбан', list: 'Список', roadmap: 'Дорожная карта' };
   const sheet = document.getElementById('task-sheet');
   let filter = '';
+  // Смена пространства перезагружает страницу. Выбор остаётся только в этой вкладке.
+  let lastTask, clearTrace;
   const priorities = { high: 'Высокий', medium: 'Средний', low: 'Низкий', none: 'Без приоритета' };
   const grouping = { status: 'По статусу', assignee: 'По исполнителю', priority: 'По приоритету' };
 
@@ -176,6 +178,7 @@
       if (creating) {
         state.tasks.push(task);
         state.nextTask++;
+        lastTask = task.id;
       }
       if (dirty) NBStudio.notify(task, creating ? 'Задача создана' : 'Задача изменена');
       sheet.close();
@@ -191,6 +194,8 @@
     form.querySelectorAll('textarea').forEach(fit);
   }
   function open(id) {
+    lastTask = id;
+    document.querySelector('.task-locator')?.replaceChildren();
     taskSheet(NB.state.tasks.find(task => task.id === id), false);
   }
   function create(callback, title = '', status = NB.state.prefs.status, fields = {}) {
@@ -201,10 +206,148 @@
   }
 
   window.NBTasks = {
-    seed, modes, statusIcon, open, create, render,
+    seed, modes, statusIcon, open, create, render, switchMode,
     resetFilter(status = '') { filter = status; }
   };
+
+  function switchMode(root, mode) {
+    const changed = mode !== NB.state.mode;
+    const source = changed && lastTask && currentPosition(root);
+    if (changed) {
+      NB.state.mode = mode;
+      NB.save();
+      render(root);
+    }
+    root.querySelector('.task-toolbar [aria-pressed=true]').focus();
+    if (changed) showLastTask(root, source);
+  }
+
+  sheet.onclose = () => {
+    const root = document.getElementById('content');
+    if (sheet.open || sheet.classList.contains('creating') || NB.state.view !== 'tasks') return;
+    if (!root.querySelector('.task-trace')) showLastTask(root);
+  };
+
+  function taskPosition(root, row) {
+    const view = root.getBoundingClientRect();
+    const bar = row.querySelector('.period');
+    const box = (bar || row).getBoundingClientRect();
+    // В масштабе дней и недель подпись слева может закрывать часть полосы.
+    const label = row.querySelector('.track-label')?.getBoundingClientRect();
+    const left = bar && label.bottom > box.top ? label.right : view.left;
+    const visible = (!bar || box.left >= left - 1 && box.left + Math.min(box.width, view.right - left) <= view.right + 1) &&
+      box.top >= view.top - 1 && box.top + Math.min(box.height, view.height) <= view.bottom + 1;
+    const pad = bar ? 5 : 0;
+    const x1 = Math.max(left, box.left - pad);
+    const y1 = Math.max(view.top, box.top - pad);
+    const frame = new DOMRect(x1, y1, Math.min(view.right, box.right + pad) - x1,
+      Math.min(view.bottom, box.bottom + pad) - y1);
+    const number = row.querySelector('.task-id, .period > span:first-child')?.getBoundingClientRect();
+    let x, y;
+    if (number?.width) {
+      x = number.left;
+      y = number.top + number.height / 2;
+    } else if (bar) {
+      x = box.right + 16;
+      y = box.top + box.height / 2;
+    } else {
+      const lane = row.querySelector('.task-track').getBoundingClientRect();
+      x = Math.max(lane.left, label.bottom > lane.top ? label.right : view.left) + 12;
+      y = lane.top + lane.height / 2;
+    }
+    return { view, box, left, frame, visible, x, y, number };
+  }
+
+  function currentPosition(root) {
+    const trace = root.querySelector('.task-trace');
+    if (trace) {
+      const stamp = trace.firstChild.getBoundingClientRect();
+      return { frame: trace.getBoundingClientRect(), x: stamp.left, y: stamp.top + stamp.height / 2 };
+    }
+    const row = root.querySelector(`.task-row[data-task="${lastTask}"]`);
+    if (!row) return;
+    const source = taskPosition(root, row);
+    if (source.visible) return source;
+  }
+
+  function showLastTask(root, source) {
+    const task = NB.state.tasks.find(t => t.id === lastTask);
+    if (!task) return;
+    const row = root.querySelector(`.task-row[data-task="${task.id}"]`);
+    const locator = root.querySelector('.task-locator');
+    if (!row) {
+      locator.textContent = task.id + (NB.state.mine && task.assignee !== NB.state.people[0] ?
+        ' не назначена вам' : ' скрыта фильтром');
+      return;
+    }
+    const target = taskPosition(root, row);
+    if (target.visible) return highlightTask(root, row, task, target, source);
+    const reveal = document.createElement('button');
+    reveal.innerHTML = NB.icon('expand', 14) + 'Показать ' + NB.esc(task.id);
+    locator.replaceChildren(reveal);
+    reveal.onclick = () => {
+      locator.replaceChildren();
+      row.focus({ preventScroll: true });
+      const { box, view, left } = taskPosition(root, row);
+      root.scrollTop += box.top - view.top - Math.max(0, (view.height - box.height) / 2);
+      const map = root.querySelector('.task-roadmap');
+      if (map) map.scrollLeft += box.left - left - Math.max(0, (view.right - left - box.width) / 2);
+      highlightTask(root, row, task, taskPosition(root, row));
+    };
+  }
+
+  function highlightTask(root, row, task, target, source) {
+    clearTrace?.();
+    const { frame, view, y } = target;
+    const trace = document.createElement('div');
+    trace.className = 'task-trace ' + task.status;
+    trace.classList.toggle('numbered', !!target.number?.width);
+    trace.setAttribute('aria-hidden', 'true');
+    const stamp = document.createElement('span');
+    stamp.textContent = task.id;
+    trace.append(stamp);
+    root.append(trace);
+    const width = stamp.offsetWidth;
+    const x = target.x + width <= view.right - 8 ? target.x : Math.max(view.left + 8, frame.left - width - 12);
+    Object.assign(trace.style, {
+      left: frame.left + 'px', top: frame.top + 'px', width: frame.width + 'px', height: frame.height + 'px'
+    });
+    stamp.style.left = x - frame.left + 'px';
+    stamp.style.top = y - frame.top + 'px';
+    if (source && document.documentElement.dataset.motion === 'on') {
+      trace.classList.add('travel');
+      trace.style.setProperty('--from-x', source.frame.left - frame.left + 'px');
+      trace.style.setProperty('--from-y', source.frame.top - frame.top + 'px');
+      trace.style.setProperty('--from-w', source.frame.width + 'px');
+      trace.style.setProperty('--from-h', source.frame.height + 'px');
+      stamp.style.setProperty('--shift-x', source.x - source.frame.left - (x - frame.left) + 'px');
+      stamp.style.setProperty('--shift-y', source.y - source.frame.top - (y - frame.top) + 'px');
+    }
+    row.classList.add('traced');
+    const events = new AbortController();
+    function clear() {
+      clearTimeout(timer);
+      events.abort();
+      trace.remove();
+      row.classList.remove('traced');
+      clearTrace = null;
+    }
+    clearTrace = clear;
+    const timer = setTimeout(clear, 1800);
+    const scroll = root.scrollTop;
+    const map = root.querySelector('.task-roadmap');
+    const offset = map?.scrollLeft;
+    for (const type of ['scroll', 'resize', 'pointerdown', 'keydown', 'beforetoggle']) {
+      window.addEventListener(type, event => {
+        if (type === 'scroll' && root.scrollTop === scroll && map?.scrollLeft === offset) return;
+        if (event.target.closest?.('[data-mode]')) return;
+        clear();
+      }, { capture: true, signal: events.signal });
+    }
+  }
+
   function render(root, moved) {
+    clearTrace?.();
     const { state, icon, action, avatar, esc } = NB;
     const all = state.mine ? state.tasks.filter(t => t.assignee === state.people[0]) : state.tasks;
     const tasks = filter ? all.filter(t => filter === t.status) : all;
@@ -258,6 +401,7 @@
         <div>${Object.entries(modes).map(([key, text]) =>
           `<button data-mode="${key}" aria-pressed="${state.mode === key}">${icon(key, 15)}${text}</button>`).join('')}
         </div>
+        <output class="task-locator"></output>
         ${state.mode === 'roadmap' ? `<select aria-label="Масштаб времени" data-scale>
           ${options({fit:'Весь период',week:'Недели',day:'Дни'}, state.scale || 'fit')}</select>` :
           `<select aria-label="Группировка" data-sort>${options(state.mine ? {status:grouping.status,priority:grouping.priority} : grouping, by)}</select>`}
@@ -272,23 +416,20 @@
       NB.save();
       render(root);
       root.querySelector('.task-toolbar select').focus();
+      showLastTask(root);
     };
     bindFilter(root, value => {
       filter = value;
       render(root);
       root.querySelector('.task-summary').focus();
+      showLastTask(root);
     });
     if (state.mode === 'roadmap' && tasks.length) {
       if (state.prefs.preview) bindPreview(root, tasks);
       bindSchedule(root, tasks, moved);
     }
     toolbar.querySelectorAll('[data-mode]').forEach(button => {
-      button.onclick = () => {
-        state.mode = button.dataset.mode;
-        NB.save();
-        render(root);
-        root.querySelector('.task-toolbar [aria-pressed=true]').focus();
-      };
+      button.onclick = () => switchMode(root, button.dataset.mode);
     });
     root.querySelectorAll('[data-create]').forEach(button => {
       button.onclick = () => {

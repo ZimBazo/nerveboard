@@ -183,6 +183,67 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
 }
 .task-toolbar > div { margin-right: auto; color: var(--muted); flex-wrap: wrap; gap: 2px; }
 .task-toolbar button[aria-pressed=true] { color: var(--text); background: var(--selection); }
+.task-locator { color: var(--secondary); font-size: 13px; }
+.task-locator:empty { display: none; }
+.task-locator button { background: var(--tint); color: var(--accent); font-weight: 550; }
+@media (max-width: 1080px) {
+  .task-locator:not(:empty) { order: 1; flex-basis: 100%; }
+}
+.task-trace {
+  position: fixed;
+  pointer-events: none;
+  z-index: 8;
+  color: color-mix(in srgb, var(--stage) 78%, var(--text));
+  background: color-mix(in srgb, var(--stage) 8%, transparent);
+  border-radius: 7px;
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--stage) 7%, transparent);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--stage) 55%, transparent));
+  animation: trace-out 450ms 1.3s forwards;
+}
+.task-trace::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid currentColor;
+  --corner: linear-gradient(black, black);
+  mask: var(--corner) left top, var(--corner) right top, var(--corner) left bottom, var(--corner) right bottom;
+  mask-size: 11px 11px;
+  mask-repeat: no-repeat;
+}
+.task-trace span {
+  position: absolute;
+  translate: 0 -50%;
+  white-space: nowrap;
+  text-shadow: 0 0 5px var(--bg), 0 0 2px var(--bg);
+}
+#content[data-view=tasks] { --flight: 330ms cubic-bezier(.42, .02, .18, 1); }
+.task-trace.travel { animation: trace-frame var(--flight), trace-out 450ms 1.3s forwards; }
+.task-trace.numbered span { opacity: 0; }
+.task-trace.travel span { animation: trace-number var(--flight); }
+.traced :is(.task-id, .track-label small, .task-date) { color: var(--stage); }
+#content:has(> .task-trace.travel) .traced :is(.task-id, .period > span:first-child) {
+  animation: trace-wait var(--flight);
+}
+@keyframes trace-wait { from, 85% { opacity: 0; } }
+@keyframes trace-frame {
+  from {
+    transform: translate(var(--from-x), var(--from-y));
+    width: var(--from-w);
+    height: var(--from-h);
+  }
+  45% { background: color-mix(in srgb, var(--stage) 12%, transparent); }
+}
+@keyframes trace-number {
+  from { transform: translate(var(--shift-x), var(--shift-y)); }
+  from, 85% { opacity: 1; }
+  45% {
+    scale: 1.09;
+    background-color: var(--panel);
+    box-shadow: 0 0 0 5px var(--panel), 0 0 18px #0004;
+    border-radius: 2px;
+  }
+}
+@keyframes trace-out { to { opacity: 0; } }
 .task-kanban { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 22px 24px; gap: 14px; }
 .task-group h3 { color: var(--secondary); font-size: 13px; margin: 0 0 9px; padding: 0 4px; font-weight: 550; }
 .task-group h3 small { color: var(--muted); font-size: 12px; font-weight: 450; }
@@ -398,6 +459,14 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
 .period > span:first-child { margin-left: 10px; }
 .period .nb-avatar { margin-right: 4px; width: 18px; height: 18px; font-size: 9px; }
 .period.milestone { min-width: 14px; height: 14px; top: 7px; transform: translateX(-50%) rotate(45deg); border-radius: 3px; }
+.task-group h3 small, .task-unit [data-links], #task-filter button > span:last-of-type,
+.task-id, .task-date, .task-trace span, .period > span:first-child,
+.task-roadmap small, .task-roadmap .dates, #task-sheet:not(.creating) h2, #task-sheet input[type=date] {
+  font-family: var(--font-numeric, system-ui), sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+}
 @container (width < 80px) {
   .period .nb-avatar { display: none; }
 }

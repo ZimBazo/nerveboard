@@ -365,6 +365,10 @@
         ['Архив', 'archive', commands.archive],
         ['Корзина', 'trash', commands.trash],
         ...Object.entries(NBTasks.modes).map(([mode, name]) => [name, mode, () => {
+          if (state.view === 'tasks') {
+            if (mobileOpen) toggleSidebar();
+            return NBTasks.switchMode(content, mode);
+          }
           state.mode = mode;
           go('tasks');
         }]),
