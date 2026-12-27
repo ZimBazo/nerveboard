@@ -1,0 +1,109 @@
+.project-orbit {
+  position: relative;
+  container-type: inline-size;
+  padding: 17px 22px 12px;
+  background: var(--satin), var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 19px;
+  box-shadow: 0 2px 3px #00000008, 0 12px 30px -13px #0003, inset 0 1px #ffffff0c;
+  font-variant-numeric: tabular-nums;
+}
+.project-orbit header, .project-orbit footer, .orbit-nav, .orbit-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.project-orbit header { gap: 10px; flex-wrap: wrap; }
+.orbit-switch { padding: 3px; border-radius: 11px; background: var(--bg); }
+.orbit-switch button { flex: 1; padding: 6px 13px; border-radius: 8px; font-weight: 500; color: var(--muted); }
+.orbit-switch [aria-pressed=true] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 1px 3px #0002, inset 0 1px #ffffff0e;
+}
+.orbit-stage { position: relative; height: clamp(269px, 52cqw, 292px); }
+.orbit-stage > * { position: absolute; inset: 0; height: 100%; width: 100%; }
+.orbit-plot { overflow: visible; pointer-events: none; }
+.orbit-summary { display: grid; grid-template-columns: 54% 46%; place-items: center; }
+.orbit-dial { width: min(100%, 264px); aspect-ratio: 1; display: grid; place-items: center; container-type: inline-size; }
+.orbit-disc {
+  display: grid;
+  width: 62%;
+  aspect-ratio: 1;
+  padding: 3.1%;
+  border-radius: 50%;
+  background: conic-gradient(from -30deg,#fafbfe,#a6aab1 41deg,#eaecef 79deg,#fff 86deg,#bec1c6 104deg,#868a91 157deg,#e8e9eb 204deg,#fafafa 224deg,#a4a7af 259deg,#dddfe2 312deg,#fff 345deg,#fafbfe);
+  box-shadow: inset 0 1px 1px #fffd, inset 0 -1px 1px #0003, 0 4px 9px -3px #0004;
+  grid-template-columns: 1fr;
+}
+.orbit-disc > span {
+  display: grid;
+  place-content: center;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  background: var(--panel);
+  border-radius: 50%;
+  box-shadow: inset 0 3px 9px #0003, 0 0 1px 1px #1114;
+}
+.orbit-disc:hover > span { background: var(--hover); }
+.orbit-disc strong { font-size: 16cqw; font-weight: 590; line-height: 1.06; letter-spacing: -.045em; }
+.orbit-disc small { font-size: clamp(10px,5cqw,13px); }
+.orbit-legend { width: 89%; }
+.orbit-legend button { width: 100%; gap: 10px; justify-content: start; padding: 13px 6px; font-size: 14px; }
+.orbit-legend button + button { border-top: 1px solid var(--line); }
+.orbit-legend i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--ink);
+  border-radius: 50%;
+  box-shadow: inset 0 1px 1px #fff6, inset 0 -1px 1px #0003;
+}
+.orbit-legend b { font-weight: 550; margin-left: auto; }
+.orbit-calendar, .orbit-summary { pointer-events: none; }
+.orbit-calendar:not([inert]) button, .orbit-summary:not([inert]) button { pointer-events: auto; }
+.orbit-calendar { opacity: 0; }
+.orbit-axis span {
+  position: absolute;
+  top: 10px;
+  bottom: 0;
+  transform: translateX(-50%);
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.orbit-axis span::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 20px;
+  bottom: 0;
+  border-left: 1px dashed var(--edge);
+}
+.orbit-rows { position: absolute; inset: 30px 0 0; display: grid; grid-template-rows: repeat(8, 1fr); }
+.orbit-rows button { display: grid; grid-template-columns: var(--label); justify-content: start; align-content: center; text-align: left; gap: 1px; font-size: 13px; padding: 0; line-height: 1.1; }
+.orbit-rows small { font-size: 11px; }
+.project-orbit footer { border-top: 1px solid var(--edge); margin-top: 6px; padding-top: 8px; }
+.project-orbit footer > button { color: var(--secondary); padding-left: 0; }
+.orbit-nav { gap: 3px; }
+@container (max-width: 480px) {
+  .orbit-stage { height: 353px; }
+  .orbit-summary { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  .orbit-dial { width: min(100%, 239px); }
+  .orbit-legend { width: 100%; display: grid; grid-template-columns: 1fr 1fr; column-gap: 4%; }
+  .orbit-legend button { font-size: 12px; gap: 6px; padding: 10px 0; }
+  .orbit-legend button + button { border: 0; }
+  .orbit-legend i { width: 8px; height: 8px; }
+  .orbit-rows small { font-size: 10px; }
+}
+@container (max-width: 360px) {
+  .orbit-switch { width: 100%; }
+  .orbit-legend button { font-size: 11px; }
+  .project-orbit footer { flex-wrap: wrap; }
+  .orbit-nav { margin-left: auto; }
+}
+@media (pointer: coarse) {
+  .orbit-stage { min-height: 384px; }
+  .orbit-switch button, .orbit-legend button, .project-orbit footer button { min-height: 44px; }
+}

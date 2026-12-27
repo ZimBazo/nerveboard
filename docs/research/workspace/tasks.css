@@ -38,7 +38,8 @@
 #task-sheet header { border-bottom: 1px solid var(--edge); color: var(--secondary); }
 #task-sheet h2 { font-size: 13px; font-weight: 550; margin: 0; outline-color: transparent; }
 #task-mark { display: flex; }
-#task-sheet header button { margin-left: auto; }
+#task-sheet header h2 { margin-right: auto; }
+#task-sheet header [data-links] { font-size: 12px; }
 #task-sheet.creating header {
   padding-top: 65px;
   color: white;
@@ -91,8 +92,30 @@
 
 #task-sheet footer { border-top: 1px solid var(--edge); justify-content: flex-end; color: var(--secondary); }
 @media (prefers-reduced-motion: no-preference) {
-  #task-sheet[open]:not(.creating) { animation: nb-slide .16s ease-out; }
+  #task-sheet[open]:not(.creating,.from-card) { animation: nb-slide .16s ease-out; }
   @keyframes nb-slide { from { transform: translateX(32px); opacity: 0; } }
+  html[data-motion=on] #task-sheet.from-card {
+    animation: none;
+    clip-path: inset(0 round 0);
+    transition: display .32s allow-discrete, overlay .32s allow-discrete,
+      clip-path .32s cubic-bezier(.22,.75,.23,1), transform .32s cubic-bezier(.22,.75,.23,1), opacity .18s;
+    --fold: inset(0 max(0px, 100% - var(--card-w)) max(0px, 100% - var(--card-h)) 0 round 11px);
+    --origin: translate(calc(var(--card-x) - 100vw + 100%), var(--card-y));
+  }
+  html[data-motion=on] #task-sheet.from-card:not([open]) {
+    clip-path: var(--fold);
+    transform: var(--origin);
+    pointer-events: none;
+    opacity: 0;
+    transition-delay: 0s, 0s, 0s, 0s, .14s;
+  }
+  @starting-style {
+    html[data-motion=on] #task-sheet.from-card[open] {
+      clip-path: var(--fold);
+      transform: var(--origin);
+      opacity: 0;
+    }
+  }
 }
 @media (max-height: 580px) {
   #task-sheet.creating header { background: #181819; padding-block: 6px; }
@@ -173,6 +196,20 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
   padding: 10px 12px;
 }
 .task-kanban .task-group { min-height: 240px; border-radius: 9px; }
+.task-unit { position: relative; }
+.task-unit [data-links] {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  gap: 5px;
+  min-height: 30px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.task-unit [data-links]:hover { color: var(--text); }
+@media (pointer: coarse) {
+  .task-unit [data-links] { min-width: 44px; min-height: 44px; top: 1px; right: 4px; }
+}
 .task-kanban .accept {
   background: color-mix(in srgb, var(--stage) 6%, transparent);
   outline: 1px dashed var(--stage);
@@ -258,7 +295,32 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
   .time-scale:not(.fit) .track-label { align-self: stretch; margin-block: -11px; padding-block: 11px; }
 }
 .task-edges { position: absolute; width: 100%; height: 100%; inset: 0; pointer-events: none; stroke: var(--muted); stroke-width: 1.2px; fill: none; opacity: .7; z-index: 1; }
-.timeline output { position: fixed; z-index: 18; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--raised); box-shadow: var(--elevation); pointer-events: none; }
+.timeline output {
+  position: fixed;
+  z-index: 18;
+  display: grid;
+  max-width: calc(100vw - 12px);
+  gap: 5px;
+  padding: 12px 15px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--elevation);
+  pointer-events: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.timeline output b { font-weight: 560; font-size: 13px; }
+.timeline output small { margin: 4px 0 0; padding-top: 8px; border-top: 1px solid var(--edge); }
+.timeline output .conflict { color: var(--doing); }
+.timeline[data-moving] .task-edges { opacity: 1; }
+.timeline[data-moving] .task-edges path:not(.linked,.conflict) { opacity: .22; }
+.task-edges :is(.linked,.conflict) { stroke: var(--todo); stroke-width: 2; }
+.task-edges .conflict { stroke: var(--doing); }
+.timeline[data-moving] .task-row:not([data-impact]) .period { opacity: .55; }
+.timeline [data-impact=conflict] .period { outline: 2px dashed var(--doing); outline-offset: 3px; }
+.timeline [data-impact=linked] .period { outline: 1px solid var(--todo); outline-offset: 3px; }
+#content:has(.timeline[data-moving]) .period-preview { display: none; }
 .period { touch-action: pan-y; cursor: grab; z-index: 2; }
 .period.rescheduling { cursor: grabbing; opacity: .85; z-index: 3; }
 

@@ -280,6 +280,19 @@ html[data-theme=light] #mark { background: #171719; border-radius: 7px; padding:
 .nb-path svg { color: var(--muted); }
 #topbar .nb-icon[aria-pressed=true] svg { fill: var(--doing); color: var(--doing); }
 #content { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.opening-board :is(.studio-board, #content[data-view=board] > .canvas) { view-transition-name: nb-board; }
+.opening-board #content > .studio-home { animation: none; }
+.opening-board::view-transition-old(root), .opening-board::view-transition-new(root) { animation-duration: 80ms; }
+::view-transition-group(nb-board) { animation-duration: 430ms; animation-timing-function: cubic-bezier(.23,1,.32,1); }
+::view-transition-image-pair(nb-board) { background: var(--bg); overflow: clip; }
+::view-transition-old(nb-board), ::view-transition-new(nb-board) {
+  animation: none;
+  mix-blend-mode: normal;
+  height: 100%;
+  object-fit: cover;
+}
+:root:has(#content[data-view=board])::view-transition-old(nb-board),
+:root:has(#content[data-view=project])::view-transition-new(nb-board) { display: none; }
 #content:focus-visible, #palette .nb-query input:focus-visible { outline-color: transparent; }
 #workspace:has(#content:focus-visible) .nb-path { box-shadow: 0 3px var(--bg), 0 4px var(--muted); }
 #storage-warning { position: fixed; inset: auto 12px 12px; background: var(--raised); padding: 12px; z-index: 30; }
@@ -403,6 +416,6 @@ html[data-font=mono] :is(.doc, .pref-preview main) { font-family: ui-monospace, 
   #palette footer { display: none; }
   #topbar { padding: 0 5px; gap: 0; height: 52px; }
   #topbar .nb-path { margin-left: 5px; gap: 6px; }
-  #topbar .nb-project, #topbar i, #topbar .nb-history { display: none; }
+  #topbar .nb-project, #topbar i, #topbar .nb-history button:is(:disabled, [data-action=forward]) { display: none; }
   #page-menu { right: 6px; }
 }

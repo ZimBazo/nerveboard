@@ -1,7 +1,27 @@
 function renderHome(root) {
-  const { state, esc, icon, go, avatar, openTask, statusIcon } = NB;
-  const today = new Date().toLocaleDateString('ru', { weekday: 'long', day: 'numeric', month: 'long' });
-  const pages = state.recent.map(id => state.notes.find(note => note.id === id));
+  const { state, esc, icon, go, avatar, openTask, statusIcon, action } = NB;
+  const project = state.view === 'project';
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(),now.getMonth(),now.getDate());
+  const day = 86400000;
+  const pages = state.recent.map(id => state.notes.find(note => note.id === id)).filter(Boolean);
+  const all = state.tasks;
+  const active = all.filter(task => task.status !== 'done');
+  const done = all.length - active.length;
+  const views = {
+    progress: 'Ход проекта', dates: project ? 'Сроки' : 'Неделя', load: 'Загрузка',
+    pages: project ? 'Страницы' : 'Продолжить', tasks: project ? 'Ближайшие задачи' : 'Задачи'
+  };
+  if (project) views.board = 'Доска';
+  const visible = state.widgets[state.view] ??= Object.keys(views);
+  const show = id => visible.includes(id);
+  const covers = { spectrum:'Спектр', prism:'Призма', silver:'Серебро', none:'Без обложки' };
+  const cover = state.projectCover || 'spectrum';
+  const soonest = (a,b) => (a.due || 'z').localeCompare(b.due || 'z');
+  const month = new Intl.DateTimeFormat('ru', { day:'numeric',month:'long',timeZone:'UTC' });
+  const week = new Intl.DateTimeFormat('ru', { weekday:'short',timeZone:'UTC' });
+  const range = new Intl.DateTimeFormat('ru', { weekday:'long',day:'numeric',month:'long',timeZone:'UTC' });
+
   const samples = state.notes.filter(note => !pages.includes(note)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const date = value => new Date(value).toLocaleDateString('ru', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   const plural = new Intl.PluralRules('ru');
@@ -23,32 +43,14 @@ function renderHome(root) {
     </button>`;
   }
   function taskLink(task) {
+    const title = esc(task.title);
+    const dateLabel = task.due ? date(task.due) : task.start ? 'С ' + date(task.start) : 'Без срока';
     return `<button class="studio-task" data-task="${task.id}">
-      ${statusIcon(task.status)}<small>${task.id}</small>
-      <span class="nb-clip" title="${esc(task.title)}">${esc(task.title)}</span>
-      <span class="studio-person">${avatar(task.assignee)}${esc(task.assignee || 'Не назначен')}</span>
-      <time datetime="${task.due}">${date(task.due)}</time>
+      ${statusIcon(task.status)}
+      <span title="${title}">${title}
+        <small>${task.id}${task.tags.length ? ' · ' + esc(task.tags.join(' · ')) : ''}</small></span>
+      <time>${dateLabel}</time>${avatar(task.assignee)}
     </button>`;
-  }
-
-  const project = state.view === 'project';
-  const all = state.tasks;
-  const active = all.filter(task => task.status !== 'done');
-  const dated = active.filter(task => task.due).sort((a, b) => a.due.localeCompare(b.due));
-  const done = all.length - active.length;
-  const pct = value => all.length ? 100 * value / all.length : 0;
-  const views = { progress: 'Ход проекта', dates: 'Задачи по дням', load: 'Загрузка', pages: 'Страницы', tasks: 'Ближайшие задачи' };
-  if (project) views.board = 'Доска';
-  const visible = state.widgets[state.view] ??= Object.keys(views);
-  function progress() {
-    const count = status => all.filter(task => task.status === status).length;
-    const a = pct(done);
-    const b = a + pct(count('doing'));
-    const c = b + pct(count('todo'));
-    return `<div class="studio-progress">
-      <div style="--a:${a}%;--b:${b}%;--c:${c}%"><strong>${Math.round(a)}%</strong></div>
-      <span>${done} из ${all.length} готово<small>${count('doing')} в работе</small></span>
-    </div>`;
   }
   function load() {
     const people = [...state.people];
@@ -59,64 +61,80 @@ function renderHome(root) {
       <span class="nb-clip" title="${esc(person)}">${esc(person.split(' ')[0] || 'Свободно')}</span>
       <i><b style="width:${100 * n / max}%"></b></i>${n}</span>`).join('');
   }
-  function deadlines() {
-    if (!dated.length) return '<p>Пока нет сроков</p>';
-    const day = 86400000;
-    const start = Math.min(...dated.map(t => Date.parse(t.start || t.due)));
-    const step = Math.max(1, Math.floor((Date.parse(dated.at(-1).due) - start) / (day * 24)) + 1);
-    const buckets = Array.from({length:24}, (_,i) => {
-      const first = start + day * step * i;
-      const last = first + day * (step - 1);
-      const label = date(first) + (step > 1 ? ' – ' + date(last) : '');
-      const n = dated.filter(t => Date.parse(t.due) >= first && Date.parse(t.start || t.due) <= last).length;
-      return { label, n };
-    });
-    const max = Math.max(1, ...buckets.map(b => b.n));
-    return `<div class="studio-dates">${buckets.map(({label,n}) =>
-      `<i title="${label} · задач в плане ${n}" style="--h:${n * 100 / max}%" class="${n ? 'filled' : ''}"></i>`
-    ).join('')}</div><div class="studio-range"><small>${date(start)}</small><small>${date(start + day * (step * 24 - 1))}</small></div>`;
-  }
-  function summary(key, html) {
-    if (!visible.includes(key)) return '';
-    return `<button class="studio-summary" data-view="${key}" data-sheen>
-      <strong>${views[key]}${icon('northeast', 14)}</strong>${html}</button>`;
-  }
-  function block(id, contents, extra) {
-    return visible.includes(id) ? `<section>
-      <div class="studio-section"><h2>${views[id]}</h2>${extra}</div>${contents}
+  function section(id, body, extra = '') {
+    return show(id) ? `<section class="studio-${id}-block">
+      <div class="studio-section"><h2>${views[id]}</h2>${extra}</div>${body}
     </section>` : '';
   }
-  const pageList = project ? `<div class="studio-docs">${state.notes.map(n =>
-    `<button data-open="${n.id}">${icon('file')}<span class="nb-clip">${esc(n.title || 'Без названия')}</span>${icon('forward',13)}</button>`).join('')}</div>` :
-    `<div class="studio-pages">${[...pages, ...samples].slice(0,3).map(pageLink).join('')}</div>`;
-  const pageBlock = block('pages', state.notes.length ? pageList : '<p>Здесь пока нет страниц.</p>',
-    '<button class="studio-all" data-jump="page">' + icon('plus',14) + 'Новая страница</button>');
-  const boardBlock = block('board', '<button class="studio-board" data-jump="board" aria-label="Открыть доску"></button>', icon('northeast'));
-  const taskBlock = block('tasks', dated.slice(0,project ? 8 : 4).map(taskLink).join('') || '<p>Нет незавершённых задач со сроком.</p>',
-    '<button class="studio-all" data-jump="tasks">Все задачи ' + icon('northeast',14) + '</button>');
-  root.innerHTML = `<article class="studio-home ${project ? 'studio-project' : ''}">
-    <header>
-      <div class="studio-section">
-        <h1>${esc(project ? state.project : state.name)}</h1>
+  function hero() {
+    const heading = esc(project ? state.project : month.format(today));
+    const weekday = now.toLocaleDateString('ru',{weekday:'long'});
+    return `<header class="studio-hero" data-sheen data-cover="${project ? cover : 'prism'}">
+      <div class="studio-actions">
+        ${project ? `<button popovertarget="covers" aria-label="Выбрать обложку" title="Выбрать обложку">${icon('palette')}</button>` : ''}
         <button class="studio-config" aria-label="Настроить виджеты" title="Настроить виджеты" popovertarget="widgets">${icon('filter',18)}</button>
       </div>
-      ${project ? `<div class="studio-jump">
-        <button data-jump="tasks">${icon('task')}Задачи</button><button data-jump="board">${icon('board')}Доска</button>
-        <button data-jump="roadmap">${icon('roadmap')}Дорожная карта</button></div>` : `<p>${today}</p>`}
-      <div id="widgets" popover>
-        <h3>Виджеты</h3>
-        ${Object.entries(views).map(([id, name]) => `<label><input type="checkbox" data-widget="${id}" ${visible.includes(id) ? 'checked' : ''}>${name}</label>`).join('')}
-      </div>
+      <div class="studio-byline">${project ? state.people.map(avatar).join('') :
+        avatar(state.people[0]) + '<span class="nb-clip">' + esc(state.people[0]) + ' ·</span> ' + weekday}</div>
+      <h1 class="studio-title"><span>${heading}</span><span aria-hidden="true">${heading}</span></h1>
+      ${project ? `<nav aria-label="Разделы проекта">
+        <button data-jump="tasks">${icon('task')}Задачи</button>
+        ${!show('dates') && !show('progress') ? `<button data-view="dates">${icon('roadmap')}Дорожная карта</button>` : ''}
+        <button data-jump="board">${icon('board')}Доска</button></nav>` :
+        `<button class="studio-link" data-jump="project" data-cover="${cover}">
+          <i>${icon('folder',18)}</i><span class="nb-clip">${esc(state.project)}</span>${icon('northeast',16)}
+        </button>`}
     </header>
-    ${all.length ? `<div class="studio-stats">
-      ${summary('progress',progress())}${summary('dates',deadlines())}${summary('load',load())}
-    </div>` : `<div class="studio-start"><h2>С чего начнём?</h2>
-      <button data-jump="page">${icon('file')}Написать заметку</button>
-      <button data-jump="create">${icon('plus')}Создать задачу</button>
-      <button data-jump="board">${icon('board')}Открыть доску</button></div>`}
-    ${project ? `<div class="studio-assets">${boardBlock}${pageBlock}</div>` : pageBlock}
-    ${taskBlock}
+    <div id="widgets" popover>
+      <h3>Виджеты</h3>
+      ${Object.entries(views).map(([id, name]) => `<label><input type="checkbox" data-widget="${id}" ${show(id) ? 'checked' : ''}>${name}</label>`).join('')}
+    </div>
+    ${project ? `<div id="covers" popover>
+      <h3>Обложка проекта</h3>${Object.entries(covers).map(([id,name]) =>
+        `<button data-cover="${id}" aria-pressed="${id === cover}"><i></i>${name}${id === cover ? icon('check') : ''}</button>`).join('')}
+    </div>` : ''}`;
+  }
+  const addPage = `<button data-jump="page" aria-label="Новая страница" title="Новая страница">${icon('plus',17)}</button>`;
+  const taskAction = `<button data-jump="tasks">Все задачи ${icon('northeast',14)}</button>`;
+  const empty = !all.length ? `<div class="studio-start">
+    <button data-jump="create" class="nb-primary">${icon('plus')}Создать задачу</button>
+    <button data-jump="page">${icon('file')}Написать заметку</button>
+    <button data-jump="board">${icon('board')}Открыть доску</button></div>` : '';
+  const documents = project ? state.notes : [...pages,...samples].slice(0,3);
+  const pageBlock = section('pages', documents.map(pageLink).join('') || '<p>Здесь пока нет страниц.</p>',addPage);
+  const team = show('load') ? `<button class="studio-team" data-view="load">
+    <span>Загрузка ${icon('northeast',14)}</span>${load()}
+  </button>` : '';
+  function projectView() {
+    const taskList = active.filter(t => t.due).sort(soonest).slice(0,8).map(taskLink).join('');
+    const board = section('board', '<button class="studio-board" data-jump="board" aria-label="Открыть доску"></button>',
+      `<button data-jump="board" title="Открыть доску" aria-label="Открыть доску">${icon('expand',16)}</button>`);
+    const gauge = show('progress') || show('dates') ? '<section class="project-orbit"></section>' : '';
+    const deadlines = section('tasks',taskList || '<p>Нет незавершённых задач со сроком.</p>', taskAction);
+    return `<div class="studio-columns">
+      <div>${gauge}${deadlines}</div>
+      <div>${board}${pageBlock}${team}</div>
+    </div>`;
+  }
+  function desk() {
+    const schedule = show('dates') || show('tasks') ? '<section class="studio-schedule"></section>' : '';
+    const progress = show('progress') ? `<button class="studio-meter" data-view="progress">
+      <span>Ход проекта ${icon('northeast',14)}</span>
+      <strong>${done} из ${all.length} готово</strong>
+      <i><b style="width:${all.length ? 100 * done / all.length : 0}%"></b></i></button>` : '';
+    return `<div class="studio-columns">
+      <div>${schedule}${progress}${team}</div>
+      <div>${pageBlock}</div>
+    </div>`;
+  }
+
+  root.innerHTML = `<article class="studio-home ${project ? 'studio-project' : 'studio-desk'}">
+    ${hero()}${empty}${project ? projectView() : desk()}
   </article>`;
+  const orbit = root.querySelector('.project-orbit');
+  if (orbit) renderOrbit(orbit, all, show('progress'), show('dates'));
+  const schedule = root.querySelector('.studio-schedule');
+  if (schedule) bindWeek(schedule);
   const board = root.querySelector('.studio-board');
   if (board) {
     if (NBBoard.data().items.length) {
@@ -131,34 +149,108 @@ function renderHome(root) {
     check.disabled = visible.length === 1 && check.checked;
     check.onchange = () => {
       state.widgets[state.view] = checks.filter(el => el.checked).map(el => el.dataset.widget);
+      if (!project && !state.widgets.home.includes('dates') && state.agenda) state.agenda.selected = null;
       NB.save(true);
       renderHome(root);
       root.querySelector('#widgets').showPopover();
       root.querySelector('[data-widget="' + check.dataset.widget + '"]').focus();
     };
   }
-  for (const button of root.querySelectorAll('[data-jump], [data-view]')) {
+  for (const button of root.querySelectorAll('#covers button')) {
     button.onclick = () => {
-      const page = button.dataset.jump;
-      if (page === 'create') return NB.newTask();
-      if (page === 'page') return NB.newPage();
-      if (page === 'board') return go('board');
-      if (page === 'roadmap' || button.dataset.view === 'dates') state.mode = 'roadmap';
-      if (button.dataset.view === 'load') {
-        state.mode = 'list';
-        state.group = 'assignee';
-      }
-      if (button.dataset.view === 'progress') {
-        state.mode = 'kanban';
-        state.group = 'status';
-      }
-      go('tasks');
+      state.projectCover = button.dataset.cover;
+      NB.save(true);
+      renderHome(root);
+      root.querySelector('[popovertarget=covers]').focus({preventScroll:true});
     };
   }
-  for (const button of root.querySelectorAll('[data-open]')) {
-    button.onclick = () => go('note', button.dataset.open);
-  }
-  for (const button of root.querySelectorAll('[data-task]')) {
-    button.onclick = () => openTask(button.dataset.task);
+  root.querySelector('article').addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const {jump, view, task, open, filterStatus} = button.dataset;
+    if (task) return openTask(task);
+    if (open) return go('note',open);
+    if (jump === 'create') return NB.newTask();
+    if (jump === 'page') return NB.newPage();
+    if (jump === 'project') return go('project');
+    if (jump === 'board') return button === board ? NB.openBoardPreview() : go('board');
+    if (view === 'dates') state.mode = 'roadmap';
+    if (view === 'load') {
+      state.mode = 'list';
+      state.group = 'assignee';
+    }
+    if (view === 'progress' || filterStatus) {
+      state.mode = 'kanban';
+      state.group = 'status';
+    }
+    if (view || filterStatus || jump === 'tasks') go('tasks', filterStatus && {status:filterStatus});
+  });
+
+  function bindWeek(container) {
+    const monday = today - ((now.getDay() + 6) % 7) * day;
+    let { start = monday, selected = null, mine = true } = state.agenda || {};
+    if (!show('dates')) selected = null;
+    function draw() {
+      const source = mine ? active.filter(task => task.assignee === state.people[0]) : active;
+      const planned = time => source.filter(task =>
+        Date.parse(task.start || task.due) <= time && Date.parse(task.due || task.start) >= time);
+      const dates = Array.from({length:7}, (_,i) => start + i*day);
+      const entries = [...(selected == null ? source : planned(selected))].sort(soonest);
+      const reset = selected != null || !dates.includes(today);
+      const bar = time => {
+        const items = planned(time);
+        const label = range.format(time) + ', задач в плане ' + items.length;
+        return `<button data-day="${time}" aria-label="${label}" title="${label}" aria-pressed="${time === selected}"
+          ${time === today ? 'aria-current="date"' : ''}>
+          <small>${week.format(time)}</small>${new Date(time).getUTCDate()}
+          <span>${items.slice(0,5).map(t => `<i style="background:var(--${t.status})"></i>`).join('')}</span></button>`;
+      };
+      container.innerHTML = `<div class="studio-section"><h2>${mine ? 'Мои задачи' : 'Задачи команды'}</h2>
+        <button data-scope>${mine ? 'Вся команда' : 'Только мои'}</button></div>
+        ${show('dates') ? `<div class="studio-dates">
+          <div>${action('back','Предыдущая неделя','data-week="-1"')}
+            <span aria-live="polite">${date(start)} – ${date(start + 6*day)}</span>
+            ${action('forward','Следующая неделя','data-week="1"')}
+            <button data-reset ${reset ? '' : 'disabled'}>Сегодня</button>
+            <button data-view="dates" aria-label="Дорожная карта" title="Дорожная карта">${icon('roadmap',15)}Дорожная карта</button>
+          </div><div class="studio-week">${dates.map(bar).join('')}</div></div>` : ''}
+        ${show('tasks') || selected != null ? `<div class="studio-agenda">
+          <div><span aria-live="polite">${selected == null ? 'Все даты' : month.format(selected)} · ${entries.length}</span>
+            <button data-plan>${icon('plus',14)}Новая задача</button></div>
+          ${entries.map(taskLink).join('') || '<p>Нет открытых задач' + (selected == null ? '.' : ' на этот день.') + '</p>'}
+        </div>` : ''}`;
+    }
+    container.onclick = event => {
+      const el = event.target.closest('button');
+      if (!el) return;
+      if (el.hasAttribute('data-plan')) {
+        const fields = {};
+        if (selected != null) fields.due = new Date(selected).toISOString().slice(0,10);
+        if (mine) fields.assignee = state.people[0];
+        return NB.newTask(null,'',state.prefs.status,fields);
+      }
+      let focus;
+      if (el.hasAttribute('data-scope')) {
+        mine = !mine;
+        focus = '[data-scope]';
+      } else if (el.dataset.day) {
+        const value = Number(el.dataset.day);
+        selected = value === selected ? null : value;
+        focus = '[data-day="' + value + '"]';
+      } else if (el.dataset.week) {
+        start += Number(el.dataset.week) * day * 7;
+        selected = null;
+        focus = '[data-week="' + el.dataset.week + '"]';
+      } else if (el.hasAttribute('data-reset')) {
+        selected = null;
+        start = monday;
+        focus = '[aria-current=date]';
+      } else return;
+      state.agenda = { start, selected, mine };
+      NB.save();
+      draw();
+      container.querySelector(focus).focus({preventScroll:true});
+    };
+    draw();
   }
 }

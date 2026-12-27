@@ -1,0 +1,112 @@
+#task-focus {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#task-focus::backdrop {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(3px);
+}
+#task-focus > button {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  z-index: 1;
+  border-radius: 50%;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+}
+#task-focus > button:hover { background: var(--hover); }
+.focus-map {
+  position: absolute;
+  width: min(730px, 100% - 32px);
+  display: grid;
+  grid-template-columns: 38% 43%;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 14px;
+}
+.focus-map.mirrored { grid-template-columns: 43% 38%; }
+.focus-map.mirrored .focus-links { order: -1; }
+.focus-wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  stroke: color-mix(in srgb, var(--stage) 55%, var(--edge));
+  stroke-width: 1.5;
+  fill: none;
+}
+.focus-pulse { stroke: var(--stage); stroke-width: 3; stroke-linecap: round; opacity: 0; }
+@media (prefers-reduced-motion:no-preference) {
+  html[data-motion=on] .focus-pulse {
+    stroke-dasharray: 12 110;
+    animation: focus-trace .58s ease-in-out both;
+  }
+  @keyframes focus-trace {
+    0% { stroke-dashoffset: 12; }
+    12%, 88% { opacity: 1; }
+    100% { stroke-dashoffset: -100; opacity: 0; }
+  }
+}
+.focus-links { display: grid; gap: 11px; }
+.focus-map button {
+  display: grid;
+  justify-content: stretch;
+  gap: 5px;
+  position: relative;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 13px 16px;
+  text-align: left;
+  background: var(--satin), var(--panel);
+  color: var(--text);
+}
+.focus-map button:hover { border-color: var(--muted); }
+.focus-map button > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.focus-map button strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-weight: 520;
+  font-size: 14px;
+  line-height: 1.33;
+}
+.focus-map .focus-current {
+  background-color: var(--raised);
+  border-color: color-mix(in srgb, var(--stage) 64%, var(--edge));
+  padding: 21px;
+  gap: 12px;
+  box-shadow: var(--elevation);
+}
+.focus-map .focus-current strong { font-size: 18px; letter-spacing: -.015em; }
+.focus-map .focus-current:focus-visible { outline-color: var(--stage); outline-offset: 2px; }
+.focus-links p { color: var(--secondary); }
+.focus-map.stacked { width: min(440px, 100% - 32px); padding-left: 20px; grid-template-columns: 100%; gap: 24px; }
+.focus-map.stacked .focus-current { padding: 16px; gap: 8px; }
+.stacked .focus-links { gap: 8px; }
+.stacked .focus-links button { padding: 10px 13px; }
+@media (max-width: 680px), (pointer: coarse) {
+  #task-focus > button { width: 44px; height: 44px; top: 4px; right: 8px; }
+}

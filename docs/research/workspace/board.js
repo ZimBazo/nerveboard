@@ -232,6 +232,7 @@
         if (one.source && state.notes.some(n => n.id === one.source)) action('source','Открыть исходную страницу','file');
         if (one.kind === 'frame' && state.notes.some(n => n.id === one.note)) action('source','Открыть страницу фрейма','northeast');
         if (one.kind === 'sticky') action('convert','Превратить в задачу','task');
+        if (one.task && state.tasks.some(t => t.id === one.task)) action('links','Показать связи','link');
         if (one.kind === 'frame') action('page','Собрать страницу из фрейма','file');
         if (one.kind === 'link') action('open','Открыть ссылку','link');
         if (['text','sticky','rect','oval'].includes(kind)) {
@@ -406,6 +407,38 @@
       else dialog(item);
     }
 
+    function convert(sticky) {
+      NB.newTask(id => {
+        const before = structuredClone(board.items);
+        const task = B.task(id, sticky.x, sticky.y);
+        board.items[board.items.indexOf(sticky)] = { ...task, id:sticky.id, source:sticky.source, group:sticky.group };
+        B.reconnect(board.items);
+        B.remember(before);
+        const note = state.notes.find(n => n.id === sticky.source);
+        if (note) {
+          const index = note.blocks.findIndex(block => block.uid === sticky.sourceBlock);
+          note.blocks.splice(index < 0 ? note.blocks.length : index + 1, 0, { kind:'task', id });
+        }
+        // После сохранения задачи приложение создаёт холст заново.
+        if (document.documentElement.dataset.motion !== 'on') return;
+        requestAnimationFrame(() => {
+          const node = root.querySelector(`.board-task[data-id="${sticky.id}"]`);
+          if (!node) return;
+          node.animate([{
+            width: sticky.w + 'px', height: sticky.h + 'px', rotate: (sticky.tilt || 0) + 'deg',
+            borderRadius: '3px', backgroundColor: `var(--board-${sticky.color})`, borderColor: 'transparent'
+          }, {}], {duration: 480, easing: 'cubic-bezier(.25,.65,.25,1)'});
+          node.querySelector('strong').animate([
+            {transform:'translateY(-24px)', color:'#252124', offset:0},
+            {color:'#252124', offset:.46}, {color:'var(--text)', offset:.48}, {}
+          ], {duration: 360, easing:'ease-out'});
+          for (const field of node.querySelectorAll(':scope > span')) {
+            field.animate([{opacity:0}, {opacity:1}], {delay:130, duration:210, fill:'backwards'});
+          }
+        });
+      }, sticky.text);
+    }
+
     function place(item) {
       const p = midpoint();
       item.x = p.x - item.w/2;
@@ -487,16 +520,8 @@
         }
         case 'source': return NB.go('note',first.source || first.note);
         case 'page': return B.pageForFrame(first);
-        case 'convert':
-          return NB.newTask(id => change(() => {
-            const task = B.task(id,first.x,first.y);
-            board.items[board.items.indexOf(first)] = { ...task, id:first.id, source:first.source };
-            const note = state.notes.find(n => n.id === first.source);
-            if (note) {
-              const index = note.blocks.findIndex(block => block.uid === first.sourceBlock);
-              note.blocks.splice(index < 0 ? note.blocks.length : index + 1, 0, { kind:'task', id });
-            }
-          }),first.text);
+        case 'links': return NBFocus.show(state.tasks.find(t => t.id === first.task), nodes.get(first.id));
+        case 'convert': return convert(first);
         case 'color':
           if (first) return single(t => t.color = color);
           palette[tool] = color;

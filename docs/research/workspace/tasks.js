@@ -59,6 +59,18 @@
       return `<button type="button" data-related="${entry.id}">${statusIcon(entry.status)}
         ${entry.id} · ${esc(entry.title)}</button>`;
     }
+    function locateCard() {
+      const card = !creating && document.querySelector(`.task-kanban .task-row[data-task="${task.id}"]`);
+      const rect = card && card.getBoundingClientRect();
+      const visible = rect && rect.bottom > 0 && rect.top < innerHeight;
+      sheet.classList.toggle('from-card', !!visible);
+      if (!visible) return;
+      sheet.style.setProperty('--card-x', rect.left + 'px');
+      sheet.style.setProperty('--card-y', rect.top + 'px');
+      sheet.style.setProperty('--card-w', rect.width + 'px');
+      sheet.style.setProperty('--card-h', rect.height + 'px');
+    }
+    locateCard();
     sheet.classList.toggle('creating', creating);
     sheet.setAttribute('aria-label', creating ? 'Новая задача' : 'Карточка задачи ' + task.id);
     sheet.innerHTML = `
@@ -66,6 +78,7 @@
         <header>
           <span id="task-mark">${statusIcon(task.status)}</span>
           <h2 tabindex="-1" ${creating ? '' : 'autofocus'}>${creating ? 'Новая задача' : esc(task.id)}</h2>
+          ${creating ? '' : `<button type="button" data-links>${icon('link',15)}Связи</button>`}
           ${action('close', 'Закрыть карточку', 'type="button" data-dismiss')}
         </header>
         <section>
@@ -111,19 +124,21 @@
       text.style.height = 'auto';
       text.style.height = text.scrollHeight + 'px';
     }
-    const initial = [...new FormData(form).values()].join('\n');
+    const snapshot = () => JSON.stringify([...new FormData(form)]);
+    const initial = snapshot();
     form.oninput = event => {
       if (event.target.tagName === 'TEXTAREA') fit(event.target);
       document.getElementById('task-mark').innerHTML = statusIcon(status.value);
-      const dirty = [...new FormData(form).values()].join('\n') !== initial;
+      const dirty = snapshot() !== initial;
       const selected = new FormData(form).getAll('depends');
       const summary = form.querySelector('.task-dependencies summary span');
       if (summary) summary.textContent = selected.join(', ') || 'Добавить';
-      form.querySelectorAll('[data-source],[data-subtask],[data-related],[data-store]').forEach(button => {
+      form.querySelectorAll('[data-source],[data-subtask],[data-related],[data-store],[data-links]').forEach(button => {
         button.disabled = dirty;
         button.title = dirty ? 'Сначала сохраните изменения' : '';
       });
     };
+    if (!creating) form.querySelector('[data-links]').onclick = () => NBFocus.show(task);
     form.querySelectorAll('[data-source]').forEach(button => {
       button.onclick = () => {
         sheet.close();
@@ -169,6 +184,7 @@
       NB.render();
       const link = document.querySelector(`#content [data-task-id="${task.id}"], #content [data-task="${task.id}"]`);
       (link || document.querySelector('.task-summary') || document.getElementById('content')).focus();
+      locateCard();
     };
     sheet.showModal();
     sheet.scrollTop = 0;
@@ -186,9 +202,9 @@
 
   window.NBTasks = {
     seed, modes, statusIcon, open, create, render,
-    resetFilter() { filter = ''; }
+    resetFilter(status = '') { filter = status; }
   };
-  function render(root) {
+  function render(root, moved) {
     const { state, icon, action, avatar, esc } = NB;
     const all = state.mine ? state.tasks.filter(t => t.assignee === state.people[0]) : state.tasks;
     const tasks = filter ? all.filter(t => filter === t.status) : all;
@@ -196,20 +212,28 @@
     const groups = by === 'assignee' ? Object.fromEntries([...state.people, ''].map(name => [name, name || 'Без исполнителя'])) :
       by === 'priority' ? priorities : labels;
     function line(task, draggable = false) {
-      return `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ? 'draggable="true" data-sheen' : ''}>
+      const row = `<button class="task-row ${task.status}" data-task="${task.id}" ${draggable ? 'draggable="true" data-sheen' : ''}>
         ${statusIcon(task.status)}<span class="task-id">${task.id}</span>
         <span class="task-title">${esc(task.title)}
-          ${task.tags.length || task.priority !== 'none' || task.parent || task.depends.length ?
+          ${task.tags.length || task.priority !== 'none' || task.parent || !draggable && task.depends.length ?
             `<span class="task-meta">
               ${task.priority !== 'none' ? `<small class="priority-${task.priority}">${priorities[task.priority]}</small>` : ''}
               ${task.tags.map(tag => `<small>${esc(tag)}</small>`).join('')}
               ${task.parent ? `<small>↳ ${task.parent}</small>` : ''}
-              ${task.depends.length ? `<small>${icon('link',12)} ${task.depends.length}</small>` : ''}
+              ${!draggable && task.depends.length ? `<small>${icon('link',12)} ${task.depends.length}</small>` : ''}
             </span>` : ''}
         </span>
         <span class="task-date">${task.due ? icon('calendar', 14) + date(task.due) : 'Без срока'}</span>
         ${avatar(task.assignee)}
       </button>`;
+      if (!draggable) return row;
+      const count = NBFocus.related(task).length;
+      const hint = 'Показать связи' + (state.prefs.shortcuts ? ' · удерживайте G над задачей' : '');
+      return `<div class="task-unit">${row}
+        <button data-links="${task.id}" title="${hint}" aria-label="Связи задачи ${task.id} · ${count}">
+          ${icon('link', 13)}${count}
+        </button>
+      </div>`;
     }
     function group(value) {
       const rows = tasks.filter(t => t[by] === value);
@@ -256,7 +280,7 @@
     });
     if (state.mode === 'roadmap' && tasks.length) {
       if (state.prefs.preview) bindPreview(root, tasks);
-      bindSchedule(root, tasks);
+      bindSchedule(root, tasks, moved);
     }
     toolbar.querySelectorAll('[data-mode]').forEach(button => {
       button.onclick = () => {
@@ -273,6 +297,9 @@
       };
     });
     let dragged;
+    root.querySelectorAll('[data-links]').forEach(button => {
+      button.onclick = () => NBFocus.show(tasks.find(t => t.id === button.dataset.links), button.previousElementSibling);
+    });
     root.querySelectorAll('[data-task]').forEach(button => {
       button.onclick = () => open(button.dataset.task);
       if (!button.draggable) return;
@@ -459,11 +486,42 @@
     }
   }
 
-  function bindSchedule(root, tasks) {
+  function bindSchedule(root, tasks, moved) {
     const timeline = root.querySelector('.timeline');
     const periods = new Map([...timeline.querySelectorAll('.period')].map(el => [el.closest('button').dataset.task, el]));
+    const rows = new Map([...timeline.querySelectorAll('.task-row')].map(row => [row.dataset.task, row]));
     const edges = timeline.querySelector('.task-edges');
     const notice = timeline.querySelector('output');
+    let pending;
+    function clearImpact() {
+      pending?.abort();
+      notice.hidden = true;
+      delete timeline.dataset.moving;
+      for (const row of rows.values()) delete row.dataset.impact;
+      drawEdges();
+    }
+    function impact(id, dates, x, y) {
+      timeline.dataset.moving = id;
+      rows.get(id).dataset.impact = 'source';
+      const affected = NB.state.tasks.filter(t => t.depends.includes(id));
+      const lines = affected.map(task => {
+        const gap = dates.due && task.start ? (Date.parse(task.start) - Date.parse(dates.due)) / 86400000 : null;
+        const conflict = gap !== null && gap <= 0;
+        const row = rows.get(task.id);
+        if (row) row.dataset.impact = conflict ? 'conflict' : 'linked';
+        const timing = gap === null ? periodText(task) : gap < 0 ? `Старт за ${-gap} дн. до завершения` :
+          gap === 0 ? 'Старт в день завершения' : `До старта ${gap} дн.`;
+        return `<span class="${conflict ? 'conflict' : ''}">${task.id} · ${timing}</span>`;
+      });
+      const summary = lines.length ? `<small>Сроки зависимых задач не меняются</small>${lines.slice(0,3).join('')}` : '';
+      const text = `<b>${id} · ${periodText(dates)}</b>${summary}${lines.length > 3 ? `<span>Ещё ${lines.length - 3}</span>` : ''}`;
+      if (notice.innerHTML !== text) notice.innerHTML = text;
+      notice.hidden = false;
+      notice.style.left = Math.max(6, Math.min(x - notice.offsetWidth / 2, innerWidth - notice.offsetWidth - 6)) + 'px';
+      const above = y - notice.offsetHeight - 10;
+      notice.style.top = Math.max(6, Math.min(above > 6 ? above : y + 40, innerHeight - notice.offsetHeight - 6)) + 'px';
+      drawEdges();
+    }
     function drawEdges() {
       const origin = timeline.getBoundingClientRect();
       const paths = [];
@@ -479,7 +537,8 @@
           const dy = b > y ? 1 : -1;
           const path = a-x >= 18 ? `M${x} ${y} H${turn} V${b} H${a-2}` :
             `M${x} ${y} h7 v${dy*22} H${a-8} V${b} h6`;
-          paths.push(`<path d="${path} m-4 -3 l4 3 -4 3"/>`);
+          const effect = timeline.dataset.moving === id ? rows.get(task.id).dataset.impact : '';
+          paths.push(`<path class="${effect}" d="${path} m-4 -3 l4 3 -4 3"/>`);
         }
       }
       edges.innerHTML = paths.join('');
@@ -489,6 +548,19 @@
       else resize.disconnect();
     });
     resize.observe(timeline);
+    if (moved && periods.has(moved) && NB.state.tasks.some(t => t.depends.includes(moved))) {
+      requestAnimationFrame(() => {
+        if (!timeline.isConnected || timeline.dataset.moving) return;
+        const box = periods.get(moved).getBoundingClientRect();
+        impact(moved, tasks.find(t => t.id === moved), box.left + box.width / 2, box.top);
+        pending = new AbortController();
+        const timeout = setTimeout(clearImpact, 3000);
+        pending.signal.onabort = () => clearTimeout(timeout);
+        for (const type of ['keydown','pointerdown','resize','scroll','beforetoggle']) {
+          window.addEventListener(type, clearImpact, {capture:true, signal:pending.signal});
+        }
+      });
+    }
     for (const [id, period] of periods) {
       const task = tasks.find(t => t.id === id);
       const row = period.closest('button');
@@ -503,7 +575,7 @@
         Object.assign(task, shifted(days));
         NBStudio.notify(task, 'Сроки изменены');
         NB.save(true);
-        render(root);
+        render(root, id);
         root.querySelector('.task-roadmap').scrollLeft = offset;
         root.querySelector(`[data-task="${id}"]`).focus({preventScroll:true});
       }
@@ -528,21 +600,16 @@
           days = Math.round(distance / step);
           period.style.translate = days * step + 'px';
           period.classList.add('rescheduling');
-          notice.hidden = false;
-          notice.textContent = periodText(shifted(days), true);
-          notice.style.left = Math.max(6, Math.min(e.clientX - notice.offsetWidth/2, innerWidth - notice.offsetWidth - 6)) + 'px';
-          notice.style.top = Math.max(6, track.top - 41) + 'px';
-          drawEdges();
+          impact(id, shifted(days), e.clientX, track.top);
         }
         function finish(cancel) {
           abort.abort();
-          notice.hidden = true;
           period.style.translate = '';
           period.classList.remove('rescheduling');
           if (!moved) return;
           row.addEventListener('click', e => e.stopImmediatePropagation(), {capture:true, once:true, signal:AbortSignal.timeout(250)});
           if (days && !cancel) commit(days);
-          else drawEdges();
+          else clearImpact();
         }
         period.addEventListener('pointermove', move, options);
         period.addEventListener('pointerup', () => finish(false), options);

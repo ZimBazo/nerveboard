@@ -153,10 +153,28 @@
   function rememberPage(id) {
     state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
   }
+  function openBoardPreview() {
+    const scroll = content.scrollTop;
+    transitionBoard(() => {
+      go('board');
+      history[cursor].boardScroll = scroll;
+    });
+  }
+  function transitionBoard(navigate) {
+    const html = document.documentElement;
+    if (!document.startViewTransition || html.dataset.motion === 'off') return navigate();
+    if (html.classList.contains('opening-board')) return;
+    html.classList.add('opening-board');
+    const source = history[cursor];
+    const transition = document.startViewTransition(() => {
+      if (history[cursor] === source) navigate();
+    });
+    transition.finished.finally(() => html.classList.remove('opening-board'));
+  }
   function go(view, id, created = false) {
     if (view === 'note' && !findNote(id)) view = 'archive';
     const mine = view === 'tasks' && id === 'mine';
-    if (view === 'tasks' && (state.view !== view || state.mine !== mine)) NBTasks.resetFilter();
+    if (view === 'tasks' && (state.view !== view || state.mine !== mine || id?.status)) NBTasks.resetFilter(id?.status);
     state.mine = mine;
     state.view = view;
     if (view === 'note') {
@@ -410,14 +428,23 @@
     save();
   }
   function move(delta) {
-    cursor += delta;
-    Object.assign(state, history[cursor]);
-    if (state.view === 'note' && !findNote(state.noteId)) state.view = 'archive';
-    if (state.view === 'tasks') NBTasks.resetFilter();
-    if (state.view === 'note') rememberPage(state.noteId);
-    save();
-    render();
-    content.scrollTop = 0;
+    const from = history[cursor], next = history[cursor + delta];
+    if (!next) return;
+    const scroll = delta < 0 ? from.boardScroll : next.boardScroll;
+    function navigate() {
+      cursor += delta;
+      const {view, noteId, mine} = next;
+      Object.assign(state, {view, noteId, mine});
+      if (state.view === 'note' && !findNote(noteId)) state.view = 'archive';
+      if (state.view === 'tasks') NBTasks.resetFilter();
+      if (state.view === 'note') rememberPage(noteId);
+      save();
+      render();
+      content.scrollTop = delta < 0 && scroll != null ? scroll : 0;
+      if (delta < 0 && scroll != null) content.querySelector('.studio-board')?.focus({preventScroll:true});
+    }
+    if (scroll != null) return transitionBoard(navigate);
+    navigate();
   }
   const commands = {
     home: () => go('home'),
@@ -533,7 +560,7 @@
 
   window.NB = {
     state, save, render, esc, plainText, icon, avatar, go, updateTitle, action,
-    fresh, newPage, updateTracking, tree, account, key, baseKey,
+    fresh, openBoardPreview, newPage, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;
