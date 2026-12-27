@@ -1,4 +1,4 @@
-// Один цикл для выбранной карточки канбана и временного блика под указателем.
+// Один цикл для выбранной карточки или дня недели и временного блика под указателем.
 window.NBPrism = (() => {
   const root = document.getElementById('content');
   const home = 43,
@@ -78,7 +78,7 @@ window.NBPrism = (() => {
       h = 0,
       scale = 1,
       direction = null;
-    let topRun, sideRun, half;
+    let topRun, sideRun, half, rayLimit;
     // Отсчёт идёт по часовой стрелке от начала верхней грани, включая четыре скругления.
     function point(s, inset = 0) {
       const perimeter = 2 * half;
@@ -296,7 +296,7 @@ window.NBPrism = (() => {
         [1, rose + '00']
       ];
       ctx.globalCompositeOperation = 'lighter';
-      ray(ctx, s + half, 36, 0.65, 1, 0.32 * power, ring);
+      ray(ctx, s + half, Math.min(rayLimit, 36), 0.65, 1, 0.32 * power, ring);
       ray(ctx, s + half, -22, 0.65, 1, 0.28 * power, reflection);
       ray(ctx, s + half, 22, 0.85, 4, 0.055 * halo, ring);
       ctx.globalCompositeOperation = 'source-over';
@@ -352,8 +352,8 @@ window.NBPrism = (() => {
       const power = 0.83 + 0.17 * pinch + 0.08 * (1 - rest) + charge * 0.34;
       const halo = 0.78 + 0.22 * pinch + 0.23 * (1 - rest) + charge * 0.88;
       const length = 1 - 0.28 * pinch + 0.05 * charge;
-      const a = -Math.min(sideRun + arc, 132 * length),
-        b = Math.min(sideRun + arc, 82 * length);
+      const a = -Math.min(rayLimit, 132 * length),
+        b = Math.min(rayLimit, 82 * length);
       const colors = palette(actual + phase);
       ribbon(s, a, b, pinch, power, halo, colors, geometry);
       bevel(light, s, a, b, power, halo, colors);
@@ -382,6 +382,8 @@ window.NBPrism = (() => {
       canvas.height = Math.ceil((h + 2 * margin) * scale);
       topRun = w - 2 * r;
       sideRun = h - 2 * r;
+      // У узкого дня луч заканчивается до того, как огибает второй угол.
+      rayLimit = (card.dataset?.day ? Math.min(topRun, sideRun) : sideRun) + arc;
       half = topRun + sideRun + 2 * arc;
       mapRim();
       if (direction) {
@@ -497,6 +499,8 @@ window.NBPrism = (() => {
     syncClock();
   }
   function syncLight(card) {
+    // Карточку задачи можно открыть поверх недели, сохранив подсветку дня.
+    card ??= root.querySelector('.studio-week [data-prism]');
     active?.classList.remove('prism-current');
     active = card;
     active?.classList.add('prism-current');
@@ -507,7 +511,7 @@ window.NBPrism = (() => {
     attach();
   }
   function hitCard(e) {
-    return e.target.closest?.('.task-kanban .task-row');
+    return e.target.closest?.('.task-kanban .task-row, .studio-week [data-day]');
   }
   function hover(card) {
     if (pointed === card) return;

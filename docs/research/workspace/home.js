@@ -32,14 +32,17 @@ function renderHome(root) {
     const description = NB.plainText(note.blocks.find(b => b.kind === 'paragraph' && b.text)?.text || '');
     const count = new Set(note.blocks.filter(b => b.kind === 'task' && state.tasks.some(t => t.id === b.id)).map(b => b.id)).size;
     const taskWord = { one: 'задача', few: 'задачи', many: 'задач' }[plural.select(count)];
-    return `<button class="studio-page" data-open="${note.id}" data-variant="${cover}" data-sheen>
-      <span class="studio-paper" aria-hidden="true">${icon('file', 21)}</span>
+    const title = esc(note.title.trim() || 'Без названия');
+    const preview = !project && cover === 'none' && description ?
+      `<b>${title}</b>${esc(description.slice(0, 140))}` : icon('file', 21);
+    return `<button class="studio-page" data-open="${note.id}" data-variant="${cover}" ${project ? 'data-sheen' : ''}>
+      <span class="studio-paper" aria-hidden="true">${preview}</span>
       <span class="studio-caption">
-        <strong class="nb-clip">${esc(note.title.trim() || 'Без названия')}</strong>
+        <strong class="nb-clip" title="${title}">${title}</strong>
         <small>${recent ? '<span title="Недавно открыта">' + icon('recent', 13) + '</span>' : ''}
           ${date(note.date)}${count ? ' · ' + count + ' ' + taskWord : ''}</small>
       </span>
-      <span class="studio-description">${esc(description || 'Без текста')}</span>
+      ${project ? `<span class="studio-description">${esc(description || 'Без текста')}</span>` : ''}
     </button>`;
   }
   function taskLink(task) {
@@ -67,25 +70,32 @@ function renderHome(root) {
     </section>` : '';
   }
   function hero() {
-    const heading = esc(project ? state.project : month.format(today));
-    const weekday = now.toLocaleDateString('ru',{weekday:'long'});
-    return `<header class="studio-hero" data-sheen data-cover="${project ? cover : 'prism'}">
+    const config = `<button class="studio-config" aria-label="Настроить виджеты" title="Настроить виджеты" popovertarget="widgets">${icon('filter',18)}</button>`;
+    if (!project) return `<header class="studio-date">
+      <h1 class="studio-title">${month.format(today)}</h1>
+      <span>${now.toLocaleDateString('ru',{weekday:'long'})}</span>
+      <button class="studio-link" data-jump="project" title="${esc(state.project)}">
+        ${icon('folder',17)}<span class="nb-clip">${esc(state.project)}</span>${icon('northeast',14)}
+      </button>
+      ${config}
+    </header>`;
+    const heading = esc(state.project);
+    return `<header class="studio-hero" data-sheen data-cover="${cover}">
       <div class="studio-actions">
-        ${project ? `<button popovertarget="covers" aria-label="Выбрать обложку" title="Выбрать обложку">${icon('palette')}</button>` : ''}
-        <button class="studio-config" aria-label="Настроить виджеты" title="Настроить виджеты" popovertarget="widgets">${icon('filter',18)}</button>
+        <button popovertarget="covers" aria-label="Выбрать обложку" title="Выбрать обложку">${icon('palette')}</button>
+        ${config}
       </div>
-      <div class="studio-byline">${project ? state.people.map(avatar).join('') :
-        avatar(state.people[0]) + '<span class="nb-clip">' + esc(state.people[0]) + ' ·</span> ' + weekday}</div>
+      <div class="studio-byline">${state.people.map(avatar).join('')}</div>
       <h1 class="studio-title"><span>${heading}</span><span aria-hidden="true">${heading}</span></h1>
-      ${project ? `<nav aria-label="Разделы проекта">
+      <nav aria-label="Разделы проекта">
         <button data-jump="tasks">${icon('task')}Задачи</button>
         ${!show('dates') && !show('progress') ? `<button data-view="dates">${icon('roadmap')}Дорожная карта</button>` : ''}
-        <button data-jump="board">${icon('board')}Доска</button></nav>` :
-        `<button class="studio-link" data-jump="project" data-cover="${cover}">
-          <i>${icon('folder',18)}</i><span class="nb-clip">${esc(state.project)}</span>${icon('northeast',16)}
-        </button>`}
-    </header>
-    <div id="widgets" popover>
+        <button data-jump="board">${icon('board')}Доска</button>
+      </nav>
+    </header>`;
+  }
+  function settings() {
+    return `<div id="widgets" popover>
       <h3>Виджеты</h3>
       ${Object.entries(views).map(([id, name]) => `<label><input type="checkbox" data-widget="${id}" ${show(id) ? 'checked' : ''}>${name}</label>`).join('')}
     </div>
@@ -123,18 +133,19 @@ function renderHome(root) {
       <strong>${done} из ${all.length} готово</strong>
       <i><b style="width:${all.length ? 100 * done / all.length : 0}%"></b></i></button>` : '';
     return `<div class="studio-columns">
-      <div>${schedule}${progress}${team}</div>
-      <div>${pageBlock}</div>
+      <div>${schedule}</div>
+      <div>${pageBlock}${progress}${team}</div>
     </div>`;
   }
 
   root.innerHTML = `<article class="studio-home ${project ? 'studio-project' : 'studio-desk'}">
-    ${hero()}${empty}${project ? projectView() : desk()}
+    ${hero()}${settings()}${empty}${project ? projectView() : desk()}
   </article>`;
   const orbit = root.querySelector('.project-orbit');
   if (orbit) renderOrbit(orbit, all, show('progress'), show('dates'));
   const schedule = root.querySelector('.studio-schedule');
   if (schedule) bindWeek(schedule);
+  else NBPrism(null);
   const board = root.querySelector('.studio-board');
   if (board) {
     if (NBBoard.data().items.length) {
@@ -204,7 +215,7 @@ function renderHome(root) {
       const slots = Array.from({length:5}, (_,i) => items[i]
         ? `<i class="${esc(items[i].status)}"></i>` : '<i></i>');
       return `<button data-day="${time}" aria-label="${range.format(time)}, ${summary}" aria-pressed="${time === selected}"
-        ${time === today ? 'aria-current="date"' : ''}>
+        ${time === today ? 'aria-current="date"' : ''} ${time === (selected ?? today) ? 'data-prism' : ''}>
         <small>${week.format(time)}${items.length > 5 ? `<b>+${items.length - 5}</b>` : ''}</small>
         <span class="week-date">${new Date(time).getUTCDate()}${due ? '<i class="week-due"></i>' : ''}</span>
         <span class="week-meter">${slots.join('')}</span>
@@ -220,7 +231,7 @@ function renderHome(root) {
       const reset = chosen || !dates.some(item => item.time === today);
       container.dataset.change = change;
       container.innerHTML = `<div class="studio-section"><h2>${mine ? 'Мои задачи' : 'Задачи команды'}</h2>
-        <button data-scope>${mine ? 'Вся команда' : 'Только мои'}</button></div>
+        <button data-scope>${icon(mine ? 'team' : 'mine',16)}${mine ? 'Вся команда' : 'Только мои'}</button></div>
         ${show('dates') ? `<div class="studio-dates">
           <div>${action('back','Предыдущая неделя','data-week="-1"')}
             <span aria-live="polite">${date(start)} – ${date(start + 6*day)}</span>
@@ -230,9 +241,10 @@ function renderHome(root) {
           </div><div class="studio-week">${dates.map(bar).join('')}</div></div>` : ''}
         ${show('tasks') || selected != null ? `<div class="studio-agenda">
           <div><span aria-live="polite">${chosen ? `<strong>${date(selected)}</strong> · ${chosen.summary}` : 'Все даты · ' + entries.length}</span>
-            <button data-plan>${icon('plus',14)}Новая задача</button></div>
+            <button data-plan aria-label="Новая задача" title="Новая задача">${icon('plus',14)}Новая задача</button></div>
           ${entries.map(taskLink).join('') || '<p>Нет открытых задач' + (selected == null ? '.' : ' на этот день.') + '</p>'}
         </div>` : ''}`;
+      NBPrism();
     }
     container.onpointerover = container.onfocusin = event => {
       const button = event.target.closest('[data-day]');
