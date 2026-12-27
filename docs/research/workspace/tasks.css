@@ -271,10 +271,26 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
 @media (pointer: coarse) {
   .task-unit [data-links] { min-width: 44px; min-height: 44px; top: 1px; right: 4px; }
 }
-.task-kanban .accept {
-  background: color-mix(in srgb, var(--stage) 6%, transparent);
-  outline: 1px dashed var(--stage);
-  outline-offset: 4px;
+/* Пока карточки раздвигаются, под указателем остаётся сама колонка. */
+.task-kanban:has(.dragging) .task-group:not(:has(.dragging)) > * { pointer-events: none; }
+.task-kanban .accept { --drop-color: var(--stage); }
+.task-kanban:not([data-grouping=status]) .accept { --drop-color: var(--accent); }
+.task-kanban .accept > .empty-task { display: none; }
+.task-kanban .accept h3 { color: var(--drop-color); }
+.task-slot {
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  margin-bottom: 11px;
+  border-radius: 11px;
+  border: 1px dashed color-mix(in srgb, var(--drop-color) 65%, transparent);
+  background: color-mix(in srgb, var(--drop-color) 7%, transparent);
+  box-shadow: inset 0 2px 8px #0001;
+  color: var(--drop-color);
+  font-family: var(--font-numeric);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
 }
 .task-kanban .task-row {
   display: grid;
@@ -300,8 +316,8 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
   }
 }
 @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion: no-preference) {
-  .task-kanban .task-row:hover { translate: 0 -2px; }
-  .task-kanban .task-row:active { translate: 0 0; }
+  html[data-motion=on] .task-kanban .task-row:hover { translate: 0 -2px; }
+  html[data-motion=on] .task-kanban .task-row:active { translate: 0 0; }
   .task-kanban .task-row::before {
     content: "";
     pointer-events: none;
@@ -315,9 +331,21 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
     opacity: 0;
     transition: opacity 140ms;
   }
-  .task-kanban .task-row:hover::before { opacity: .58; }
+  html[data-motion=on] .task-kanban .task-row:hover::before { opacity: .58; }
 }
 @media (prefers-reduced-motion:no-preference) {
+  .task-slot { animation: make-room 190ms cubic-bezier(.22,.75,.23,1); }
+  @keyframes make-room { from { height: 0; margin-bottom: 0; opacity: 0; } }
+  .task-group h3 small.recount { animation: recount 280ms cubic-bezier(.23,.8,.28,1); }
+  .task-summary .done-count { animation: done-count 280ms ease-out; }
+  @keyframes done-count {
+    from { transform: translateY(3px); }
+    45% { color: var(--done); }
+  }
+  @keyframes recount {
+    from { transform: translateY(3px); }
+    45% { transform: scale(1.22); color: var(--text); text-shadow: 0 0 8px var(--stage); }
+  }
   .task-kanban .landed { animation: land 235ms ease-out; }
   @keyframes land {
     from { translate: 0 -6px; scale: 1.02; }
@@ -371,7 +399,16 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.timeline output b { font-weight: 560; font-size: 13px; }
+.timeline output b { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 560; font-size: 13px; }
+.timeline output strong {
+  color: var(--accent);
+  font-family: var(--font-numeric);
+  font-size: 14px;
+  font-weight: 550;
+  background: var(--tint);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
 .timeline output small { margin: 4px 0 0; padding-top: 8px; border-top: 1px solid var(--edge); }
 .timeline output .conflict { color: var(--doing); }
 .timeline[data-moving] .task-edges { opacity: 1; }
@@ -383,7 +420,17 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
 .timeline [data-impact=linked] .period { outline: 1px solid var(--todo); outline-offset: 3px; }
 #content:has(.timeline[data-moving]) .period-preview { display: none; }
 .period { touch-action: pan-y; cursor: grab; z-index: 2; }
-.period.rescheduling { cursor: grabbing; opacity: .85; z-index: 3; }
+.period.rescheduling { cursor: grabbing; z-index: 3; box-shadow: var(--rim), 0 4px 12px #0003; }
+.period-origin {
+  position: absolute;
+  pointer-events: none;
+  height: 100%;
+  min-width: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--stage) 10%, transparent);
+  outline: 1px dashed var(--stage);
+  outline-offset: 3px;
+}
 
 .task-roadmap .task-row { padding: 11px 0; border-bottom: 1px solid var(--line); border-radius: 0; gap: 0; }
 .track-label { display: flex; align-items: center; gap: 12px; min-width: 0; padding-right: 22px; font-weight: 510; }
@@ -458,7 +505,7 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
 }
 .period > span:first-child { margin-left: 10px; }
 .period .nb-avatar { margin-right: 4px; width: 18px; height: 18px; font-size: 9px; }
-.period.milestone { min-width: 14px; height: 14px; top: 7px; transform: translateX(-50%) rotate(45deg); border-radius: 3px; }
+:is(.period, .period-origin).milestone { min-width: 14px; height: 14px; top: 7px; transform: translateX(-50%) rotate(45deg); border-radius: 3px; }
 .task-group h3 small, .task-unit [data-links], #task-filter button > span:last-of-type,
 .task-id, .task-date, .task-trace span, .period > span:first-child,
 .task-roadmap small, .task-roadmap .dates, #task-sheet:not(.creating) h2, #task-sheet input[type=date] {
@@ -503,7 +550,7 @@ html[data-theme=light] .task-summary { background-color: var(--panel); }
   .track-label .nb-clip { white-space: normal; overflow-wrap: anywhere; }
   .task-grid { background: transparent; }
   .task-track { height: 22px; background-color: var(--panel); border-radius: 6px; }
-  .period.milestone { top: 4px; }
+  :is(.period, .period-origin).milestone { top: 4px; }
 }
 @media (max-width: 530px) {
   #task-sheet header, #task-sheet section, #task-sheet footer { padding-inline: 16px; }

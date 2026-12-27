@@ -383,8 +383,9 @@
       const status = by === 'status' ? value : filter || state.prefs.status;
       const marker = by === 'status' ? statusIcon(value) : by === 'assignee' ? avatar(value) : '';
       const createAttrs = `data-create="${status}" data-group="${esc(value)}"`;
+      const changed = moved && (moved.from === value || moved.to === value);
       return `<section class="task-group ${status}" data-status="${status}" data-group="${esc(value)}">
-        <h3>${marker}<span class="nb-clip">${esc(groups[value])}</span><small>${rows.length}</small>
+        <h3>${marker}<span class="nb-clip">${esc(groups[value])}</span><small${changed ? ' class="recount"' : ''}>${rows.length}</small>
           ${action('plus', 'Добавить в «' + groups[value] + '»', createAttrs)}
         </h3>
         ${rows.map(t => line(t, state.mode === 'kanban')).join('')}
@@ -395,7 +396,7 @@
     root.innerHTML = `
       <header class="task-overview">
         <h1>${state.mine ? 'Мои задачи' : 'Задачи'}</h1>
-        ${progress(all)}
+        ${progress(all, by === 'status' && (moved?.from === 'done' || moved?.to === 'done'))}
       </header>
       <div class="task-toolbar">
         <div>${Object.entries(modes).map(([key, text]) =>
@@ -437,52 +438,80 @@
         create(null, '', status, group == null ? {} : { [by]: group });
       };
     });
-    let dragged;
     root.querySelectorAll('[data-links]').forEach(button => {
       button.onclick = () => NBFocus.show(tasks.find(t => t.id === button.dataset.links), button.previousElementSibling);
     });
     root.querySelectorAll('[data-task]').forEach(button => {
       button.onclick = () => open(button.dataset.task);
-      if (!button.draggable) return;
+    });
+    if (state.mode === 'kanban') bindKanban(root, tasks, by, groups, line);
+  }
+
+  function bindKanban(root, tasks, by, groups, line) {
+    let dragged;
+    const slot = document.createElement('div');
+    slot.className = 'task-slot';
+    slot.setAttribute('aria-hidden', 'true');
+    function clearSlot() {
+      slot.parentElement?.classList.remove('accept');
+      slot.remove();
+    }
+    for (const button of root.querySelectorAll('.task-row')) {
       button.ondragstart = event => {
         dragged = button;
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData('application/x-nb-task', button.dataset.task);
+        slot.textContent = button.dataset.task;
         requestAnimationFrame(() => dragged?.classList.add('dragging'));
       };
       button.ondragend = () => {
         button.classList.remove('dragging');
-        root.querySelector('.accept')?.classList.remove('accept');
+        clearSlot();
         dragged = null;
       };
-    });
-    root.querySelectorAll('.task-kanban .task-group').forEach(column => {
-      column.ondragover = event => {
+    }
+    for (const column of root.querySelectorAll('.task-kanban .task-group')) {
+      column.ondragenter = column.ondragover = event => {
         if (!dragged || column.contains(dragged)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
+        if (slot.parentElement === column) return;
+        clearSlot();
+        // После смены группы порядок остаётся общим для списка и канбана.
+        const index = tasks.findIndex(t => t.id === dragged.dataset.task);
+        const before = tasks.slice(0, index).filter(t => t[by] === column.dataset.group).length;
+        const units = column.querySelectorAll('.task-unit');
+        // Итоговая высота зависит от переноса меток и смены приоритета.
+        column.insertAdjacentHTML('beforeend', line({ ...tasks[index], [by]: column.dataset.group }, true));
+        const preview = column.lastElementChild;
+        slot.style.height = preview.firstElementChild.getBoundingClientRect().height + 'px';
+        preview.remove();
         column.classList.add('accept');
+        column.insertBefore(slot, units[before] || null);
       };
       column.ondragleave = event => {
-        if (!column.contains(event.relatedTarget)) column.classList.remove('accept');
+        if (slot.parentElement === column && !column.contains(event.relatedTarget)) clearSlot();
       };
       column.ondrop = event => {
         event.preventDefault();
-        const task = state.tasks.find(t => t.id === event.dataTransfer.getData('application/x-nb-task'));
-        if (!task || !dragged || task[by] === column.dataset.group) return;
-        task[by] = column.dataset.group;
-        NBStudio.notify(task, groups[column.dataset.group]);
-        NB.save(true);
-        render(root);
-        root.querySelector(`[data-task="${task.id}"]`).classList.add('landed');
+        const id = event.dataTransfer.getData('application/x-nb-task');
+        if (dragged?.dataset.task !== id || slot.parentElement !== column) return;
+        const task = tasks.find(t => t.id === id);
+        const from = task[by], to = column.dataset.group;
+        task[by] = to;
+        NBStudio.notify(task, groups[to]);
+        const saved = NB.save(true);
+        if (!saved) previousWidths = null;
+        render(root, saved ? { from, to } : null);
+        if (saved) root.querySelector(`[data-task="${id}"]`).classList.add('landed');
       };
-    });
+    }
   }
   function date(value) {
     return new Date(value).toLocaleDateString('ru', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   }
   let previousWidths;
-  function progress(tasks) {
+  function progress(tasks, recount) {
     const counts = { '': tasks.length, backlog: 0, todo: 0, doing: 0, done: 0 };
     for (const task of tasks) counts[task.status]++;
     const widths = {};
@@ -497,7 +526,8 @@
       <button class="task-summary" popovertarget="task-filter" title="Фильтр по статусу · ${label}"
         aria-label="Фильтр по статусу. ${label}. Готово ${counts.done} из ${tasks.length}">
         <span class="task-meter" aria-hidden="true">${segments}</span>
-        ${filter ? statusIcon(filter) + label + ' · ' + counts[filter] : 'Готово ' + counts.done + ' из ' + tasks.length}
+        ${filter ? statusIcon(filter) + label + ' · ' + counts[filter] :
+          `<span${recount ? ' class="done-count"' : ''}>Готово ${counts.done} из ${tasks.length}</span>`}
         ${NB.icon('filter', 15)}
       </button>
       <div id="task-filter" popover role="group" aria-label="Фильтр по статусу">
@@ -641,7 +671,8 @@
       for (const row of rows.values()) delete row.dataset.impact;
       drawEdges();
     }
-    function impact(id, dates, x, y) {
+    const plural = new Intl.PluralRules('ru');
+    function impact(id, dates, days, x, y) {
       timeline.dataset.moving = id;
       rows.get(id).dataset.impact = 'source';
       const affected = NB.state.tasks.filter(t => t.depends.includes(id));
@@ -655,7 +686,9 @@
         return `<span class="${conflict ? 'conflict' : ''}">${task.id} · ${timing}</span>`;
       });
       const summary = lines.length ? `<small>Сроки зависимых задач не меняются</small>${lines.slice(0,3).join('')}` : '';
-      const text = `<b>${id} · ${periodText(dates)}</b>${summary}${lines.length > 3 ? `<span>Ещё ${lines.length - 3}</span>` : ''}`;
+      const unit = { one: 'день', few: 'дня', many: 'дней' }[plural.select(days)];
+      const delta = (days > 0 ? '+' : days < 0 ? '−' : '') + Math.abs(days) + ' ' + unit;
+      const text = `<b><strong>${delta}</strong>${id} · ${periodText(dates)}</b>${summary}${lines.length > 3 ? `<span>Ещё ${lines.length - 3}</span>` : ''}`;
       if (notice.innerHTML !== text) notice.innerHTML = text;
       notice.hidden = false;
       notice.style.left = Math.max(6, Math.min(x - notice.offsetWidth / 2, innerWidth - notice.offsetWidth - 6)) + 'px';
@@ -689,11 +722,12 @@
       else resize.disconnect();
     });
     resize.observe(timeline);
-    if (moved && periods.has(moved) && NB.state.tasks.some(t => t.depends.includes(moved))) {
+    if (moved && periods.has(moved.id)) {
       requestAnimationFrame(() => {
         if (!timeline.isConnected || timeline.dataset.moving) return;
-        const box = periods.get(moved).getBoundingClientRect();
-        impact(moved, tasks.find(t => t.id === moved), box.left + box.width / 2, box.top);
+        const { id, days } = moved;
+        const box = periods.get(id).getBoundingClientRect();
+        impact(id, tasks.find(t => t.id === id), days, box.left + box.width / 2, box.top);
         pending = new AbortController();
         const timeout = setTimeout(clearImpact, 3000);
         pending.signal.onabort = () => clearTimeout(timeout);
@@ -716,7 +750,7 @@
         Object.assign(task, shifted(days));
         NBStudio.notify(task, 'Сроки изменены');
         NB.save(true);
-        render(root, id);
+        render(root, { id, days });
         root.querySelector('.task-roadmap').scrollLeft = offset;
         root.querySelector(`[data-task="${id}"]`).focus({preventScroll:true});
       }
@@ -729,25 +763,32 @@
         if (event.button !== 0 || !event.isPrimary) return;
         const track = period.parentElement.getBoundingClientRect();
         const step = track.width / Number(timeline.dataset.days);
-        let days = 0, moved = false;
+        let days = 0, origin;
         const start = event.clientX;
         const abort = new AbortController();
         const options = {signal: abort.signal};
         period.setPointerCapture(event.pointerId);
         function move(e) {
           const distance = e.clientX - start;
-          if (!moved && Math.abs(distance) < 5) return;
-          moved = true;
+          if (!origin) {
+            if (Math.abs(distance) < 5) return;
+            origin = period.cloneNode(false);
+            origin.classList.replace('period', 'period-origin');
+            origin.removeAttribute('data-sheen');
+            origin.setAttribute('aria-hidden', 'true');
+            period.before(origin);
+            period.classList.add('rescheduling');
+          }
           days = Math.round(distance / step);
           period.style.translate = days * step + 'px';
-          period.classList.add('rescheduling');
-          impact(id, shifted(days), e.clientX, track.top);
+          impact(id, shifted(days), days, e.clientX, track.top);
         }
         function finish(cancel) {
           abort.abort();
           period.style.translate = '';
           period.classList.remove('rescheduling');
-          if (!moved) return;
+          if (!origin) return;
+          origin.remove();
           row.addEventListener('click', e => e.stopImmediatePropagation(), {capture:true, once:true, signal:AbortSignal.timeout(250)});
           if (days && !cancel) commit(days);
           else clearImpact();
