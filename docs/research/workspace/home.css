@@ -214,12 +214,82 @@ html[data-motion=on] .studio-hero:hover::after { opacity: 1; }
 }
 .studio-dates [aria-live] { font-weight: 520; font-size: 15px; white-space: nowrap; }
 .studio-dates .studio-week { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); margin-top: 5px; }
-.studio-week button { display: grid; padding: 7px 0; font-size: 23px; line-height: 1.18; font-weight: 540; gap: 2px; border-radius: 9px; }
-.studio-week small { font-family: var(--font-ui); text-transform: uppercase; font-size: 11px; letter-spacing: .045em; }
+.studio-week button {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  padding: 7px 0 10px;
+  font-size: 25px;
+  line-height: 1.16;
+  font-weight: 540;
+  gap: 2px;
+  border-radius: 9px;
+  color: var(--text);
+}
+.studio-week small { display: flex; align-items: center; gap: 3px; font-family: var(--font-ui); text-transform: uppercase; font-size: 11px; letter-spacing: .045em; }
+.studio-week small b { font-family: var(--font-numeric); font-weight: 600; color: var(--text); letter-spacing: 0; }
 .studio-week button[aria-current] { background: var(--tint); color: var(--accent); }
-.studio-week button[aria-pressed=true] { background: var(--selection); box-shadow: inset 0 0 0 1px var(--accent); }
-.studio-week button span { display: flex; justify-content: center; gap: 2px; height: 10px; margin-top: 4px; }
-.studio-week button i { width: 4px; height: 8px; border-radius: 4px; }
+.studio-week button[aria-current] small { color: inherit; }
+.studio-week button[aria-pressed=true] { background: var(--satin), var(--selection); box-shadow: inset 0 0 0 1px var(--accent); }
+.studio-week button:focus-visible { outline-offset: 1px; }
+.week-date { position: relative; }
+.week-due {
+  position: absolute;
+  top: 4px;
+  left: calc(100% + 2px);
+  width: 6px;
+  height: 6px;
+  background: var(--text);
+  rotate: 45deg;
+  border-radius: 1px;
+}
+.week-meter { display: flex; gap: 2px; margin-top: 5px; }
+.week-meter i {
+  width: clamp(4px,.75cqw,9px);
+  height: 5px;
+  border-radius: 4px;
+  background: var(--edge);
+}
+.week-meter .backlog { color: var(--backlog); }
+.week-meter .todo { color: var(--todo); }
+.week-meter .doing { color: var(--doing); }
+.week-meter i[class] {
+  background: currentColor;
+  box-shadow: 0 0 6px color-mix(in srgb,currentColor 38%,transparent), inset 0 1px #ffffff50;
+}
+.week-tip {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(100% + 3px);
+  padding: 6px 11px;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  box-shadow: var(--elevation);
+  font: 500 12px/1.4 var(--font-ui);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+.studio-week button:nth-child(-n+3) .week-tip { left: 0; }
+.studio-week button:nth-last-child(-n+3) .week-tip { right: 0; }
+.studio-week button[data-below] .week-tip { bottom: auto; top: calc(100% + 3px); }
+.studio-week button[aria-pressed=false]:focus-visible .week-tip { opacity: 1; visibility: visible; }
+.studio-agenda strong { font-weight: 550; color: var(--text); }
+@media (hover:hover) and (pointer:fine) {
+  .studio-week button[aria-pressed=false]:hover .week-tip { opacity: 1; visibility: visible; }
+  .studio-week:has(button:hover) button:not(:hover) .week-tip { visibility: hidden; }
+}
+html[data-motion=on] .week-tip { transition: opacity 100ms ease-out; }
+html[data-motion=on] .studio-schedule[data-change="1"] .studio-week { animation: week-enter .18s ease-out; }
+html[data-motion=on] .studio-schedule[data-change="-1"] .studio-week { animation: week-enter .18s ease-out; --shift: -10px; }
+html[data-motion=on] .studio-schedule[data-change=scope] .week-meter i[class] { animation: week-fill .2s ease-out; }
+html[data-motion=on] .studio-schedule:not([data-change=""]) .studio-agenda { animation: week-results .16s ease-out; }
+@keyframes week-enter { from { opacity: .6; transform: translateX(var(--shift,10px)); } }
+@keyframes week-fill { from { opacity: .5; transform: scale(.55); } }
+@keyframes week-results { from { opacity: .65; transform: translateY(3px); } }
 .studio-meter, .studio-team { width: 100%; display: grid; gap: 8px; text-align: left; padding: 0; grid-template-columns: minmax(0,1fr); }
 .studio-meter { grid-template-columns: 1fr auto; }
 .studio-meter strong { font-size: 14px; font-weight: 490; color: var(--muted); }
@@ -272,9 +342,14 @@ html[data-motion=on] .studio-hero:hover::after { opacity: 1; }
   .studio-dates { padding: 6px; }
   .studio-dates [data-view] { font-size: 0; gap: 0; }
   .studio-week button { font-size: 19px; min-height: 58px; }
+  .studio-week small { gap: 1px; font-size: 10px; }
+  .week-due { height: 5px; width: 5px; left: calc(100% + 1px); }
   .studio-task { gap: 9px; grid-template-columns: 14px minmax(0,1fr) auto; }
   .studio-task .nb-avatar { display: none; }
   .studio-columns .project-orbit { padding-inline: 13px; }
+}
+@container (max-width: 345px) {
+  .studio-agenda:has(strong) [data-plan] { font-size: 0; gap: 0; width: 44px; }
 }
 @media (pointer:coarse) {
   .studio-home :is(.studio-section,.studio-actions,nav,.studio-dates,.studio-agenda,.studio-hero) button { min-height: 44px; }

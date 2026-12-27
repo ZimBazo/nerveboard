@@ -190,21 +190,35 @@ function renderHome(root) {
     const monday = today - ((now.getDay() + 6) % 7) * day;
     let { start = monday, selected = null, mine = true } = state.agenda || {};
     if (!show('dates')) selected = null;
-    function draw() {
-      const source = mine ? active.filter(task => task.assignee === state.people[0]) : active;
-      const planned = time => source.filter(task =>
-        Date.parse(task.start || task.due) <= time && Date.parse(task.due || task.start) >= time);
-      const dates = Array.from({length:7}, (_,i) => start + i*day);
-      const entries = [...(selected == null ? source : planned(selected))].sort(soonest);
-      const reset = selected != null || !dates.includes(today);
-      const bar = time => {
-        const items = planned(time);
-        const label = range.format(time) + ', задач в плане ' + items.length;
-        return `<button data-day="${time}" aria-label="${label}" title="${label}" aria-pressed="${time === selected}"
-          ${time === today ? 'aria-current="date"' : ''}>
-          <small>${week.format(time)}</small>${new Date(time).getUTCDate()}
-          <span>${items.slice(0,5).map(t => `<i style="background:var(--${t.status})"></i>`).join('')}</span></button>`;
-      };
+
+    function dayPlan(source, time) {
+      const iso = new Date(time).toISOString().slice(0,10);
+      const items = source.filter(task =>
+        (task.start || task.due) <= iso && (task.due || task.start) >= iso);
+      const due = items.filter(task => task.due === iso).length;
+      const unit = { one:'срок', few:'срока', many:'сроков' }[plural.select(due)];
+      return { time, items, due, summary:`${items.length} в плане · ${due} ${unit}` };
+    }
+
+    function bar({ time, items, due, summary }) {
+      const slots = Array.from({length:5}, (_,i) => items[i]
+        ? `<i class="${esc(items[i].status)}"></i>` : '<i></i>');
+      return `<button data-day="${time}" aria-label="${range.format(time)}, ${summary}" aria-pressed="${time === selected}"
+        ${time === today ? 'aria-current="date"' : ''}>
+        <small>${week.format(time)}${items.length > 5 ? `<b>+${items.length - 5}</b>` : ''}</small>
+        <span class="week-date">${new Date(time).getUTCDate()}${due ? '<i class="week-due"></i>' : ''}</span>
+        <span class="week-meter">${slots.join('')}</span>
+        <span class="week-tip" aria-hidden="true">${summary}</span>
+      </button>`;
+    }
+
+    function draw(change = '') {
+      const source = active.filter(task => !mine || task.assignee === state.people[0]).sort(soonest);
+      const dates = Array.from({length:7}, (_,i) => dayPlan(source, start + i*day));
+      const chosen = dates.find(item => item.time === selected);
+      const entries = chosen ? chosen.items : source;
+      const reset = chosen || !dates.some(item => item.time === today);
+      container.dataset.change = change;
       container.innerHTML = `<div class="studio-section"><h2>${mine ? 'Мои задачи' : 'Задачи команды'}</h2>
         <button data-scope>${mine ? 'Вся команда' : 'Только мои'}</button></div>
         ${show('dates') ? `<div class="studio-dates">
@@ -215,11 +229,24 @@ function renderHome(root) {
             <button data-view="dates" aria-label="Дорожная карта" title="Дорожная карта">${icon('roadmap',15)}Дорожная карта</button>
           </div><div class="studio-week">${dates.map(bar).join('')}</div></div>` : ''}
         ${show('tasks') || selected != null ? `<div class="studio-agenda">
-          <div><span aria-live="polite">${selected == null ? 'Все даты' : month.format(selected)} · ${entries.length}</span>
+          <div><span aria-live="polite">${chosen ? `<strong>${date(selected)}</strong> · ${chosen.summary}` : 'Все даты · ' + entries.length}</span>
             <button data-plan>${icon('plus',14)}Новая задача</button></div>
           ${entries.map(taskLink).join('') || '<p>Нет открытых задач' + (selected == null ? '.' : ' на этот день.') + '</p>'}
         </div>` : ''}`;
     }
+    container.onpointerover = container.onfocusin = event => {
+      const button = event.target.closest('[data-day]');
+      if (button) button.toggleAttribute('data-below', button.getBoundingClientRect().top < root.getBoundingClientRect().top + 40);
+    };
+    container.onkeydown = event => {
+      if (!event.target.matches('[data-day]') || event.altKey || event.metaKey || event.ctrlKey) return;
+      const days = [...container.querySelectorAll('[data-day]')];
+      const index = days.indexOf(event.target);
+      const next = { ArrowLeft:index - 1, ArrowRight:index + 1, Home:0, End:6 }[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      days.at(next % days.length).focus();
+    };
     container.onclick = event => {
       const el = event.target.closest('button');
       if (!el) return;
@@ -248,7 +275,7 @@ function renderHome(root) {
       } else return;
       state.agenda = { start, selected, mine };
       NB.save();
-      draw();
+      draw(el.dataset.week || (el.hasAttribute('data-scope') ? 'scope' : 'day'));
       container.querySelector(focus).focus({preventScroll:true});
     };
     draw();
