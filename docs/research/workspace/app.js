@@ -218,9 +218,9 @@
   function destination(name, text, attr, extra = '') {
     return `<button class="nb-destination" ${attr}>${icon(name, 18)}<span class="nb-clip">${text}</span>${extra}</button>`;
   }
-  function row(name, text, attr, active) {
+  function row(name, text, attr, active, extra = '') {
     return `<div class="nb-nav-row ${active ? 'active' : ''}">
-      ${destination(name, text, attr + (active ? ' aria-current="page"' : ''))}</div>`;
+      ${destination(name, text, attr + (active ? ' aria-current="page"' : ''), extra)}</div>`;
   }
   function titleLabel(id) {
     return `<span class="nb-clip" data-title="${id}" title="${esc(titleOf(id))}">${esc(titleOf(id))}</span>`;
@@ -247,16 +247,14 @@
     const projectOpen = !state.folded.includes('project');
     byId('tree').innerHTML = `
       ${destination('search', 'Поиск', 'data-action="search"', state.prefs.shortcuts ? '<kbd>⌘ K</kbd>' : '')}
-      ${destination('plus', 'Новая задача', 'data-action="create" data-sheen', state.prefs.shortcuts ? '<kbd>⌘ ↵</kbd>' : '')}
+      ${destination('plus', 'Новая задача', 'data-action="create"', state.prefs.shortcuts ? '<kbd>⌘ ↵</kbd>' : '')}
       ${row('home', 'Студия', 'data-action="home"', state.view === 'home')}
-      <div class="nb-nav-row ${state.view === 'inbox' ? 'active' : ''}">
-        ${destination('inbox', 'Входящие', 'data-action="inbox"', unread ? '<small>' + unread + '</small>' : '')}
-      </div>
+      ${row('inbox', 'Входящие', 'data-action="inbox"', state.view === 'inbox', unread ? '<small>' + unread + '</small>' : '')}
       ${row('mine', 'Мои задачи', 'data-action="mine"', mine)}
       ${favorites ? '<div class="nb-group">Избранное</div>' + favorites : ''}
       <div class="nb-group">Проекты</div>
       <div class="nb-nav-row folder ${state.view === 'project' ? 'active' : ''}">
-        ${destination('folder', esc(state.project), 'data-action="project" title="Обзор проекта"')}
+        ${destination('folder', esc(state.project), 'data-action="project" title="Обзор проекта"' + (state.view === 'project' ? ' aria-current="page"' : ''))}
         ${action('chevron-down', projectOpen ? 'Свернуть проект' : 'Развернуть проект',
           `data-fold="project" aria-expanded="${projectOpen}"`, 14)}
       </div>
@@ -293,8 +291,9 @@
         ${['note', 'tasks', 'board'].includes(view) && !mine
           ? `<button class="nb-project nb-clip" data-action="project">${esc(state.project)}</button><i>${icon('forward', 12)}</i>` : ''}
         ${icon(view === 'note' ? 'file' : view === 'project' ? 'folder' : view === 'tasks' ? mine ? 'mine' : 'task' : view, 16)}
-        ${view === 'note' ? titleLabel(noteId) : view === 'home' ? esc(state.name) : name}
+        ${view === 'note' ? titleLabel(noteId) : `<span class="nb-clip">${view === 'home' ? esc(state.name) : name}</span>`}
       </div>
+      ${sidebar.hidden ? action('search', 'Поиск', 'data-action="search"', 18) : ''}
       ${view === 'note' ? `
         ${action('star', favorite ? 'Убрать из избранного' : 'Добавить в избранное', `data-action="star" aria-pressed="${favorite}"`, 17)}
         ${action('more', 'Меню страницы', 'popovertarget="page-menu"', 18)}` : ''}`;

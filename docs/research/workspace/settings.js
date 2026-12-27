@@ -11,7 +11,7 @@
     rose: ['Коралл', '#ff938c', '#b63840']
   };
   const defaults = demo => ({
-    theme: 'dark', accent: 'violet', density: 'normal', font: 'system', motion: true,
+    theme: 'dark', accent: 'silver', density: 'normal', font: 'system', motion: true,
     wide: false, spellcheck: true, cover: true, grid: true, snap: true,
     shortcuts: true, events: true, badges: true, quiet: false, sound: false,
     assign: false, status: 'todo', role: demo ? 'Дизайнер' : '', preview: true
