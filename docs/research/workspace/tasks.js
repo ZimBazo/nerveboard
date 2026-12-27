@@ -51,6 +51,7 @@
   }
   function taskSheet(task, creating, callback) {
     const { state, esc, action, icon } = NB;
+    const fromDeadlines = document.activeElement.closest('.studio-tasks-block');
     const assignees = Object.fromEntries(state.people.map(name => [name, name]));
     const sources = state.notes.filter(n => n.blocks.some(block => block.kind === 'task' && block.id === task.id));
     const children = state.tasks.filter(t => t.parent === task.id);
@@ -185,7 +186,9 @@
       if (callback) callback(task.id);
       if (dirty) NB.save(true);
       NB.render();
-      const link = document.querySelector(`#content [data-task-id="${task.id}"], #content [data-task="${task.id}"]`);
+      const links = [...document.querySelectorAll(`#content :is([data-task-id="${task.id}"], [data-task="${task.id}"])`)]
+        .filter(node => !node.closest('[inert], [hidden]'));
+      const link = fromDeadlines && links.find(node => node.closest('.studio-tasks-block')) || links[0];
       (link || document.querySelector('.task-summary') || document.getElementById('content')).focus();
       locateCard();
     };

@@ -1,4 +1,4 @@
-// Один цикл для выбранной карточки или дня недели и временного блика под указателем.
+// Один цикл для основного и временного блика под указателем.
 window.NBPrism = (() => {
   const root = document.getElementById('content');
   const home = 43,
@@ -499,8 +499,8 @@ window.NBPrism = (() => {
     syncClock();
   }
   function syncLight(card) {
-    // Карточку задачи можно открыть поверх недели, сохранив подсветку дня.
-    card ??= root.querySelector('.studio-week [data-prism]');
+    // При открытии задачи поверх обзора сохраняем подсветку недели или доски.
+    card ??= root.querySelector('.studio-home [data-prism]');
     active?.classList.remove('prism-current');
     active = card;
     active?.classList.add('prism-current');
@@ -511,7 +511,7 @@ window.NBPrism = (() => {
     attach();
   }
   function hitCard(e) {
-    return e.target.closest?.('.task-kanban .task-row, .studio-week [data-day]');
+    return e.target.closest?.('.task-kanban .task-row, .studio-week [data-day], .studio-board');
   }
   function hover(card) {
     if (pointed === card) return;

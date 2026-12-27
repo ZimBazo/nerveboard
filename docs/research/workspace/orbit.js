@@ -24,14 +24,15 @@ function renderOrbit(root, tasks, overview, dates) {
     <div class="orbit-stage">
       <div class="orbit-summary">
         <div class="orbit-dial">
-          <button data-view="progress" title="Открыть канбан" class="orbit-disc">
+          <button data-view="progress" title="Открыть канбан" class="orbit-disc"
+            aria-label="Открыть канбан. Готово ${groups[0].length} из ${all.length}">
             <span><strong>${all.length ? Math.round(groups[0].length / all.length * 100) : 0}%</strong>
               <small>${groups[0].length} из ${all.length} готово</small></span>
           </button>
         </div>
         <div class="orbit-legend">${Object.entries(statuses).map(([s, name],i) =>
-          `<button data-filter-status="${s}" style="--ink:var(--${s})" title="Показать задачи «${name}»">
-            <i></i>${name}<b>${groups[i].length}</b></button>`).join('')}
+          `<button data-filter-status="${s}" title="Показать задачи «${name}»" aria-label="${name}, ${groups[i].length}">
+            ${NB.statusIcon(s)}${name}<b>${groups[i].length}</b></button>`).join('')}
         </div>
       </div>
       <div class="orbit-calendar"><div class="orbit-axis"></div><div class="orbit-rows"></div></div>
@@ -52,10 +53,21 @@ function renderOrbit(root, tasks, overview, dates) {
   const path = key => {
     const node = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     node.setAttribute('stroke', 'var(--' + key + ')');
+    node.dataset.status = key;
+    node.setAttribute('vector-effect','non-scaling-stroke');
     plot.append(node);
     return node;
   };
   const ticks = path('muted');
+  // Подсвечиваем на кольце задачи из строки под указателем или клавиатурным фокусом.
+  for (const button of root.querySelectorAll('[data-filter-status]')) {
+    button.onpointerenter = button.onfocus = () => {
+      for (const arc of plot.children) arc.classList.toggle('dim', arc !== ticks && arc.dataset.status !== button.dataset.filterStatus);
+    };
+    button.onpointerleave = button.onblur = () => {
+      for (const arc of plot.children) arc.classList.remove('dim');
+    };
+  }
   let page = Math.min(pages - 1, state.orbitPage || 0);
   if (page < 0) page = 0;
   let frame, geometry, progress = startMode;
@@ -68,7 +80,8 @@ function renderOrbit(root, tasks, overview, dates) {
         task.due ? date(task.due) : task.start ? 'С ' + date(task.start) : 'Без срока';
       const label = esc([task.id, task.title, statuses[task.status], range].join(' · '));
       return `<button data-task="${task.id}" title="${label}" aria-label="${label}">
-        <span class="nb-clip">${esc(task.title)}</span><small>${range}</small></button>`;
+        <span class="nb-clip">${esc(task.title)}</span>
+        <small><b class="nb-clip">${task.id}</b>${range}</small></button>`;
     }).join('');
     if (!slice.length) rows.textContent = 'Задач пока нет.';
     if (nav) {
@@ -83,17 +96,21 @@ function renderOrbit(root, tasks, overview, dates) {
     if (!box.width) return;
     const cx = circle.left - box.left + circle.width / 2;
     const cy = circle.top - box.top + circle.height / 2;
-    const radius = circle.width * .394;
-    const left = Math.min(206, box.width * .435), right = box.width - 17;
-    rows.style.setProperty('--label', (left - 13) + 'px');
+    const radius = circle.width * .402;
+    // Позиции дат и график используют одни координаты и при масштабировании страницы.
+    const scale = box.width / stage.offsetWidth;
+    plot.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+    const left = Math.min(246 * scale, Math.max(155 * scale, box.width * .43));
+    const right = box.width - 26 * scale;
+    rows.style.setProperty('--label', 100 * (left - 18 * scale) / box.width + '%');
     const dateX = value => min === max ? (left + right) / 2 : left + (value - min) / (max - min) * (right - left);
-    const intervals = !dated.length ? -1 : Math.min((max - min) / day, Math.max(1, Math.floor((right - left) / 64)));
+    const intervals = !dated.length ? -1 : Math.min((max - min) / day, Math.max(1, Math.floor((right - left) / (68 * scale))));
     const axis = query('.orbit-axis');
     axis.replaceChildren();
     for (let i = 0; i <= intervals; i++) {
       const value = intervals ? min + Math.round(i * (max - min) / intervals / day) * day : min;
       const mark = document.createElement('span');
-      mark.style.left = dateX(value) + 'px';
+      mark.style.left = 100 * dateX(value) / box.width + '%';
       mark.textContent = loc.format(value);
       axis.append(mark);
     }
@@ -101,7 +118,7 @@ function renderOrbit(root, tasks, overview, dates) {
     for (let j = 0; j < 96; j++) {
       const angle = j * Math.PI / 48;
       const point = r => [cx + Math.cos(angle) * r, cy + Math.sin(angle) * r].join(' ');
-      marks += 'M' + point(radius + 12) + 'L' + point(radius + (j % 12 ? 15 : 20));
+      marks += 'M' + point(radius + 10 * scale) + 'L' + point(radius + (j % 8 ? 14 : 19) * scale);
     }
     ticks.setAttribute('d',marks);
     plot.replaceChildren(ticks);
@@ -119,15 +136,15 @@ function renderOrbit(root, tasks, overview, dates) {
       const x2 = until ? dateX(Date.parse(until)) : left;
       const y = row ? centre.top - box.top + centre.height / 2 : cy;
       const unit = Math.PI * 2 / all.length;
-      const angle = ((i + after) / 2 - 1) * unit;
-      const span = (after - i) * unit - Math.min(17 / radius, unit * .32);
+      const angle = (i + after) / 2 * unit;
+      const span = (after - i) * unit - Math.min(14 * scale / radius, unit * .32);
       const direction = Math.cos(angle) < 0 ? -1 : 1;
       const steps = Math.max(10, Math.ceil(span * 21));
       const points = Array.from({length:steps + 1}, (_,n) => {
         const f = n / steps, a = angle + direction * (f - .5) * span;
         return [cx + radius * Math.sin(a), cy - radius * Math.cos(a), x1 + f * (x2 - x1 || .01), y];
       });
-      geometry.push({node:path(task.status), points, row: row && from, width:Math.min(12, span * radius / 2)});
+      geometry.push({node:path(task.status), points, row: row && from, width:Math.min(8, span * radius / scale / 2)});
       i = after;
     }
     paint();
@@ -146,7 +163,7 @@ function renderOrbit(root, tasks, overview, dates) {
         d += (d ? 'L' : 'M') + (x + amount*(u-x)).toFixed(2) + ' ' + (y + amount*(v-y)).toFixed(2);
       }
       node.setAttribute('d',d);
-      node.setAttribute('stroke-width', width + amount*(9-width));
+      node.setAttribute('stroke-width', width + amount*(7-width));
     }
   }
   function change(next, animate) {

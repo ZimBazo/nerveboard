@@ -33,16 +33,15 @@ function renderHome(root) {
     const count = new Set(note.blocks.filter(b => b.kind === 'task' && state.tasks.some(t => t.id === b.id)).map(b => b.id)).size;
     const taskWord = { one: 'задача', few: 'задачи', many: 'задач' }[plural.select(count)];
     const title = esc(note.title.trim() || 'Без названия');
-    const preview = !project && cover === 'none' && description ?
+    const preview = cover === 'none' && description ?
       `<b>${title}</b>${esc(description.slice(0, 140))}` : icon('file', 21);
-    return `<button class="studio-page" data-open="${note.id}" data-variant="${cover}" ${project ? 'data-sheen' : ''}>
+    return `<button class="studio-page" data-open="${note.id}" data-variant="${cover}">
       <span class="studio-paper" aria-hidden="true">${preview}</span>
       <span class="studio-caption">
         <strong class="nb-clip" title="${title}">${title}</strong>
         <small>${recent ? '<span title="Недавно открыта">' + icon('recent', 13) + '</span>' : ''}
           ${date(note.date)}${count ? ' · ' + count + ' ' + taskWord : ''}</small>
       </span>
-      ${project ? `<span class="studio-description">${esc(description || 'Без текста')}</span>` : ''}
     </button>`;
   }
   function taskLink(task) {
@@ -80,18 +79,19 @@ function renderHome(root) {
       ${config}
     </header>`;
     const heading = esc(state.project);
-    return `<header class="studio-hero" data-sheen data-cover="${cover}">
-      <div class="studio-actions">
-        <button popovertarget="covers" aria-label="Выбрать обложку" title="Выбрать обложку">${icon('palette')}</button>
-        ${config}
-      </div>
-      <div class="studio-byline">${state.people.map(avatar).join('')}</div>
-      <h1 class="studio-title"><span>${heading}</span><span aria-hidden="true">${heading}</span></h1>
+    return `<header class="studio-hero" data-cover="${cover}">
+      <h1 class="studio-title" title="${heading}">${heading}</h1>
       <nav aria-label="Разделы проекта">
+        <span class="studio-byline">${state.people.map(avatar).join('')}</span>
         <button data-jump="tasks">${icon('task')}Задачи</button>
         ${!show('dates') && !show('progress') ? `<button data-view="dates">${icon('roadmap')}Дорожная карта</button>` : ''}
         <button data-jump="board">${icon('board')}Доска</button>
       </nav>
+      ${cover === 'none' ? '' : '<div class="studio-cover" aria-hidden="true"></div>'}
+      <div class="studio-actions">
+        <button popovertarget="covers" aria-label="Выбрать обложку" title="Выбрать обложку">${icon('palette',18)}</button>
+        ${config}
+      </div>
     </header>`;
   }
   function settings() {
@@ -117,8 +117,8 @@ function renderHome(root) {
   </button>` : '';
   function projectView() {
     const taskList = active.filter(t => t.due).sort(soonest).slice(0,8).map(taskLink).join('');
-    const board = section('board', '<button class="studio-board" data-jump="board" aria-label="Открыть доску"></button>',
-      `<button data-jump="board" title="Открыть доску" aria-label="Открыть доску">${icon('expand',16)}</button>`);
+    const board = section('board', '<button class="studio-board" data-jump="board" aria-label="Открыть доску" data-prism></button>',
+      `<button data-jump="board" title="Развернуть доску" aria-label="Развернуть доску">${icon('expand',15)}Развернуть</button>`);
     const gauge = show('progress') || show('dates') ? '<section class="project-orbit"></section>' : '';
     const deadlines = section('tasks',taskList || '<p>Нет незавершённых задач со сроком.</p>', taskAction);
     return `<div class="studio-columns">
@@ -145,7 +145,6 @@ function renderHome(root) {
   if (orbit) renderOrbit(orbit, all, show('progress'), show('dates'));
   const schedule = root.querySelector('.studio-schedule');
   if (schedule) bindWeek(schedule);
-  else NBPrism(null);
   const board = root.querySelector('.studio-board');
   if (board) {
     if (NBBoard.data().items.length) {
@@ -154,6 +153,7 @@ function renderHome(root) {
       board.append(preview);
     } else board.textContent = 'Открыть доску';
   }
+  if (!schedule) NBPrism(board);
   const widgets = root.querySelector('#widgets');
   const checks = [...widgets.querySelectorAll('input')];
   for (const check of checks) {
@@ -184,7 +184,7 @@ function renderHome(root) {
     if (jump === 'create') return NB.newTask();
     if (jump === 'page') return NB.newPage();
     if (jump === 'project') return go('project');
-    if (jump === 'board') return button === board ? NB.openBoardPreview() : go('board');
+    if (jump === 'board') return button.closest('.studio-board-block') ? NB.openBoardPreview() : go('board');
     if (view === 'dates') state.mode = 'roadmap';
     if (view === 'load') {
       state.mode = 'list';
