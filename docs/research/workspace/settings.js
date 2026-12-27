@@ -341,8 +341,8 @@
       (target || document.getElementById('content')).focus({ preventScroll: true });
     }
     dialog.onclose = () => {
-      apply(state.prefs);
-      restoreFocus();
+      apply(dialog.open ? draft : state.prefs);
+      if (document.activeElement === document.body) restoreFocus();
     };
     drawNav();
     drawPage();
