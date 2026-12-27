@@ -7,6 +7,8 @@ window.NBPrism = (() => {
     r = 7,
     arc = (r * Math.PI) / 2;
   const lights = new Map();
+  let background = null,
+    backgroundVisible = false;
   let active = null,
     pointed = null,
     contact = null,
@@ -461,11 +463,12 @@ window.NBPrism = (() => {
     request();
   }
   function syncClock() {
-    paused =
+    const stopped =
       document.hidden ||
       document.documentElement.dataset.motion !== 'on' ||
-      ![...lights.values()].some((light) => light.visible) ||
       Boolean(document.querySelector('dialog[open]'));
+    background?.style.setProperty('--drift', !stopped && backgroundVisible ? 'running' : 'paused');
+    paused = stopped || ![...lights.values()].some((light) => light.visible);
     if (paused) {
       cancelAnimationFrame(frame);
       frame = 0;
@@ -474,6 +477,7 @@ window.NBPrism = (() => {
   }
   const visibility = new IntersectionObserver((entries) => {
     for (const entry of entries) {
+      if (entry.target === background) backgroundVisible = entry.isIntersecting;
       const light = lights.get(entry.target);
       if (light) light.visible = entry.isIntersecting;
     }
@@ -499,6 +503,13 @@ window.NBPrism = (() => {
     syncClock();
   }
   function syncLight(card) {
+    const next = root.querySelector('.studio-background');
+    if (background !== next) {
+      if (background) visibility.unobserve(background);
+      background = next;
+      backgroundVisible = false;
+      if (background) visibility.observe(background);
+    }
     // При открытии задачи поверх обзора сохраняем подсветку недели или доски.
     card ??= root.querySelector('.studio-home [data-prism]');
     active?.classList.remove('prism-current');
@@ -595,7 +606,7 @@ window.NBPrism = (() => {
   });
   // Переход в другой раздел заменяет содержимое #content целиком.
   new MutationObserver(() => {
-    if ([...lights.keys()].some((card) => !card.isConnected)) syncLight(null);
+    if ((background && !background.isConnected) || [...lights.keys()].some((card) => !card.isConnected)) syncLight(null);
   }).observe(root, { childList: true });
   return syncLight;
 })();

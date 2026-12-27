@@ -15,8 +15,8 @@ function renderHome(root) {
   if (project) views.board = 'Доска';
   const visible = state.widgets[state.view] ??= Object.keys(views);
   const show = id => visible.includes(id);
-  const covers = { spectrum:'Спектр', prism:'Призма', silver:'Серебро', none:'Без обложки' };
-  const cover = state.projectCover || 'spectrum';
+  const covers = { spectrum:'Спектр', prism:'Призма', silver:'Серебро', none:'Без фона' };
+  const cover = Object.hasOwn(covers, state.projectCover) ? state.projectCover : 'spectrum';
   const soonest = (a,b) => (a.due || 'z').localeCompare(b.due || 'z');
   const month = new Intl.DateTimeFormat('ru', { day:'numeric',month:'long',timeZone:'UTC' });
   const week = new Intl.DateTimeFormat('ru', { weekday:'short',timeZone:'UTC' });
@@ -69,17 +69,23 @@ function renderHome(root) {
     </section>` : '';
   }
   function hero() {
-    const config = `<button class="studio-config" aria-label="Настроить виджеты" title="Настроить виджеты" popovertarget="widgets">${icon('filter',18)}</button>`;
-    if (!project) return `<header class="studio-date">
+    const background = cover === 'none' ? '' : studioBackground();
+    const actions = `<div class="studio-actions">
+      <button popovertarget="covers" aria-label="Выбрать фон" title="Выбрать фон">${icon('palette',18)}</button>
+      <button class="studio-config" aria-label="Настроить виджеты" title="Настроить виджеты" popovertarget="widgets">${icon('filter',18)}</button>
+    </div>`;
+    if (!project) return `<header class="studio-date" data-cover="${cover}">
+      ${background}
       <h1 class="studio-title">${month.format(today)}</h1>
       <span>${now.toLocaleDateString('ru',{weekday:'long'})}</span>
       <button class="studio-link" data-jump="project" title="${esc(state.project)}">
         ${icon('folder',17)}<span class="nb-clip">${esc(state.project)}</span>${icon('northeast',14)}
       </button>
-      ${config}
+      ${actions}
     </header>`;
     const heading = esc(state.project);
     return `<header class="studio-hero" data-cover="${cover}">
+      ${background}
       <h1 class="studio-title" title="${heading}">${heading}</h1>
       <nav aria-label="Разделы проекта">
         <span class="studio-byline">${state.people.map(avatar).join('')}</span>
@@ -87,11 +93,7 @@ function renderHome(root) {
         ${!show('dates') && !show('progress') ? `<button data-view="dates">${icon('roadmap')}Дорожная карта</button>` : ''}
         <button data-jump="board">${icon('board')}Доска</button>
       </nav>
-      ${cover === 'none' ? '' : '<div class="studio-cover" aria-hidden="true"></div>'}
-      <div class="studio-actions">
-        <button popovertarget="covers" aria-label="Выбрать обложку" title="Выбрать обложку">${icon('palette',18)}</button>
-        ${config}
-      </div>
+      ${actions}
     </header>`;
   }
   function settings() {
@@ -99,10 +101,10 @@ function renderHome(root) {
       <h3>Виджеты</h3>
       ${Object.entries(views).map(([id, name]) => `<label><input type="checkbox" data-widget="${id}" ${show(id) ? 'checked' : ''}>${name}</label>`).join('')}
     </div>
-    ${project ? `<div id="covers" popover>
-      <h3>Обложка проекта</h3>${Object.entries(covers).map(([id,name]) =>
-        `<button data-cover="${id}" aria-pressed="${id === cover}"><i></i>${name}${id === cover ? icon('check') : ''}</button>`).join('')}
-    </div>` : ''}`;
+    <div id="covers" popover>
+      <h3>Фон Студии и проекта</h3>${Object.entries(covers).map(([id,name]) =>
+        `<button data-cover="${id}" aria-pressed="${id === cover}"><i aria-hidden="true"></i>${name}${id === cover ? icon('check') : ''}</button>`).join('')}
+    </div>`;
   }
   const addPage = `<button data-jump="page" aria-label="Новая страница" title="Новая страница">${icon('plus',17)}</button>`;
   const taskAction = `<button data-jump="tasks">Все задачи ${icon('northeast',14)}</button>`;
@@ -138,7 +140,7 @@ function renderHome(root) {
     </div>`;
   }
 
-  root.innerHTML = `<article class="studio-home ${project ? 'studio-project' : 'studio-desk'}">
+  root.innerHTML = `<article class="studio-home ${project ? 'studio-project' : 'studio-desk'}" data-cover="${cover}">
     ${hero()}${settings()}${empty}${project ? projectView() : desk()}
   </article>`;
   const orbit = root.querySelector('.project-orbit');
@@ -292,4 +294,85 @@ function renderHome(root) {
     };
     draw();
   }
+}
+
+// Кромки и отражения двигаются вместе со своей поверхностью.
+function studioBackground() {
+  return `<div class="studio-background" aria-hidden="true">
+    <svg viewBox="0 0 1200 220" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="glass-rim">
+          <stop stop-color="var(--ice)" stop-opacity="0"/>
+          <stop offset=".24" stop-color="var(--ice)" stop-opacity=".4"/>
+          <stop offset=".41" stop-color="var(--violet)"/>
+          <stop offset=".5" stop-color="var(--ice)"/>
+          <stop offset=".55" stop-color="var(--glint)"/>
+          <stop offset=".62" stop-color="var(--amber)"/>
+          <stop offset=".7" stop-color="var(--rose)"/>
+          <stop offset=".84" stop-color="var(--violet)" stop-opacity=".55"/>
+          <stop offset="1" stop-color="var(--ice)" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="glass-face" gradientUnits="userSpaceOnUse" x1="530" y1="0" x2="907" y2="155">
+          <stop stop-color="var(--ice)" stop-opacity="0"/>
+          <stop offset=".32" stop-color="var(--violet)" stop-opacity=".1"/>
+          <stop offset=".44" stop-color="var(--ice)" stop-opacity=".22"/>
+          <stop offset=".5" stop-color="var(--glint)" stop-opacity=".55"/>
+          <stop offset=".56" stop-color="var(--amber)" stop-opacity=".2"/>
+          <stop offset=".71" stop-color="var(--rose)" stop-opacity="0"/>
+          <stop offset=".93" stop-color="var(--ice)" stop-opacity=".22"/>
+          <stop offset="1" stop-color="var(--ice)" stop-opacity="0"/>
+        </linearGradient>
+        <radialGradient id="glass-light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1">
+          <stop stop-color="var(--glint)"/>
+          <stop offset=".12" stop-color="var(--ice)" stop-opacity=".56"/>
+          <stop offset=".38" stop-color="var(--violet)" stop-opacity=".19"/>
+          <stop offset="1" stop-color="var(--violet)" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="glass-arc" gradientUnits="userSpaceOnUse" gradientTransform="translate(623 -53) rotate(-16) scale(344 117)" cx="0" cy="0" r="1">
+          <stop offset=".26" stop-color="var(--violet)" stop-opacity="0"/>
+          <stop offset=".68" stop-color="var(--violet)" stop-opacity=".09"/>
+          <stop offset=".81" stop-color="var(--ice)" stop-opacity=".14"/>
+          <stop offset=".9" stop-color="var(--glint)" stop-opacity=".34"/>
+          <stop offset=".95" stop-color="var(--amber)" stop-opacity=".51"/>
+          <stop offset=".99" stop-color="var(--rose)" stop-opacity=".26"/>
+          <stop offset="1" stop-color="var(--rose)" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="glass-fold" gradientUnits="userSpaceOnUse" gradientTransform="translate(569 217) rotate(-22) scale(439 109)" cx="0" cy="0" r="1">
+          <stop offset=".37" stop-color="var(--violet)" stop-opacity="0"/>
+          <stop offset=".7" stop-color="var(--violet)" stop-opacity=".07"/>
+          <stop offset=".86" stop-color="var(--ice)" stop-opacity=".18"/>
+          <stop offset=".92" stop-color="var(--glint)" stop-opacity=".15"/>
+          <stop offset=".95" stop-color="var(--violet)" stop-opacity=".3"/>
+          <stop offset=".964" stop-color="var(--ice)" stop-opacity=".67"/>
+          <stop offset=".977" stop-color="var(--glint)" stop-opacity=".92"/>
+          <stop offset=".985" stop-color="var(--amber)" stop-opacity=".67"/>
+          <stop offset=".993" stop-color="var(--rose)" stop-opacity=".43"/>
+          <stop offset=".995" stop-color="var(--rose)" stop-opacity="0"/>
+          <stop offset=".999" stop-color="var(--ice)" stop-opacity=".22"/>
+          <stop offset="1" stop-color="var(--ice)" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <g class="studio-ribbon">
+        <circle r="1" transform="translate(540 67) scale(507 164)" fill="url(#glass-light)" opacity=".28"/>
+        <path fill="url(#glass-arc)" d="M0 -70H1100V250H0Z"/>
+        <path fill="url(#glass-face)" d="M181 -58C534 188 652 149 978 -58Z"/>
+        <path fill="none" stroke="url(#glass-rim)" d="M181 -58C534 188 652 149 978 -58" opacity=".6"/>
+        <ellipse rx="347" ry="122" transform="translate(623 -53) rotate(-16)" fill="none" stroke="url(#glass-rim)" opacity=".55"/>
+      </g>
+      <g class="studio-ribbon">
+        <path fill="url(#glass-face)" d="M94 211C532 211 601 15 743 42S964 208 1280 -71C997 85 896 134 763 71S486 184 94 211"/>
+        <path fill="url(#glass-rim)" d="M94 211C532 211 601 15 743 42S964 208 1280 -71C964 212 890 82 743 48S532 211 94 211" opacity=".45"/>
+        <path fill="none" stroke="url(#glass-rim)" d="M94 211C532 211 601 15 743 42S964 208 1280 -71"/>
+        <path fill="none" stroke="url(#glass-rim)" d="M94 211C532 211 594 8 743 37S964 208 1280 -71" opacity=".39"/>
+        <circle r="1" transform="translate(688 43) rotate(-11) scale(174 30)" fill="url(#glass-light)" opacity=".86"/>
+      </g>
+      <g class="studio-ribbon">
+        <path fill="url(#glass-face)" d="M129 39C455 185 647 240 994 -85L1200 -47C729 218 393 185 129 39"/>
+        <path fill="none" stroke="url(#glass-rim)" d="M129 39C455 185 647 240 994 -85"/>
+        <path fill="url(#glass-fold)" d="M0 -70H1280V400H0Z"/>
+        <ellipse rx="439" ry="109" transform="translate(560 212) rotate(-22)" fill="none" stroke="url(#glass-rim)" opacity=".66"/>
+        <circle r="1" fill="url(#glass-light)" transform="translate(804 38) rotate(-10) scale(109 13)" opacity=".8"/>
+      </g>
+    </svg>
+  </div>`;
 }
