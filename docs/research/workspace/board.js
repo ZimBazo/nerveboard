@@ -36,6 +36,14 @@
     ['arrow', 'Стрелка', 'A'], ['connector', 'Соединитель', 'L'], ['frame', 'Фрейм', 'F'],
     ['comment', 'Комментарий', 'C']
   ];
+  const groups = [
+    ['Навигация',['select','hand']],
+    ['Рисование',['pen','marker','erase']],
+    ['Заметки',['text','sticky','comment']],
+    ['Фигуры',['rect','oval','frame']],
+    ['Связи',['arrow','connector']]
+  ];
+  const quick = ['select','hand','pen','text','sticky'];
   const colors = { ink: 'Контрастный', sun: 'Янтарь', mint: 'Мята', sky: 'Небо', lilac: 'Сирень', rose: 'Коралл' };
   const defaults = { sticky: 'sun', marker: 'sun', rect: 'sky', oval: 'lilac', arrow: 'ink', connector: 'ink' };
   const icon = (name, size = 18) => paths[name] ?
@@ -65,19 +73,29 @@
         ${button('undo','Отменить · ⌘Z')}${button('redo','Повторить · ⌘⇧Z')}
       </div>
       <div class="board-actions">
+        ${button('contents','Содержание доски','list')}
         ${button('add','Добавить на доску','plus','Добавить')}
         ${button('options','Параметры доски','more')}
       </div>
       <div class="board-controls board-inspector" hidden></div>
-      <div class="board-controls board-dock" role="toolbar" aria-label="Инструменты доски">
-        ${tools.map(([key,label,shortcut]) => button(key, label + ' · ' + shortcut, key, '', 'data-tool')).join('')}
-        ${button('image','Изображение · I')}
+      <div class="board-dock" role="toolbar" aria-label="Инструменты доски">
+        ${groups.map(([label, keys]) => `<div class="board-controls" role="group" aria-label="${label}">
+          ${keys.map(key => {
+            const [,name,shortcut] = tools.find(([id]) => id === key);
+            return button(key,name + ' · ' + shortcut,key,'',quick.includes(key) ? 'data-tool data-quick' : 'data-tool');
+          }).join('')}</div>`).join('')}
+        <div class="board-controls">
+          ${button('image','Изображение · I')}
+          ${button('tools','Другие инструменты','more','','data-quick')}
+        </div>
       </div>
       <div class="board-controls board-zoom">
-        ${button('map','Мини-карта')}${button('minus','Уменьшить · −')}
+        ${button('map','Мини-карта','map','<span>Мини-карта</span>','aria-pressed="false"')}
+        ${button('minus','Уменьшить · −')}
         ${button('reset','Масштаб 100%','', '100%')}${button('plus','Увеличить · +')}${button('fit','Показать всё · 0','expand')}
+        ${button('selection','Показать выделение · 1','group','','hidden')}
       </div>
-      <svg class="board-map" hidden></svg>
+      <svg class="board-map" hidden tabindex="0" role="img" aria-label="Мини-карта. Стрелки перемещают видимую область"></svg>
       <div class="board-menu" hidden></div>
       <div class="board-message" role="status" hidden></div>
       <div class="board-pointer" hidden>${icon('select', 22)}<span>Второе окно</span></div>`;
@@ -90,13 +108,14 @@
     const selected = new Set(), nodes = new Map();
     const chosen = () => board.items.filter(t => selected.has(t.id));
     const lookup = id => board.items.find(t => t.id === id);
+    const linked = item => state.tasks.find(task => item.task ? task.id === item.task : task.origin?.stickerId === item.id);
     const world = p => ({ x: (p.x - view.x) / view.scale, y: (p.y - view.y) / view.scale });
     const screen = event => {
       const rect = surface.getBoundingClientRect();
       return { x: event.clientX - rect.left, y: event.clientY - rect.top };
     };
     const midpoint = () => world({ x: surface.clientWidth / 2, y: surface.clientHeight / 2 });
-    let tool = 'select', gesture, space, timer, mapArea;
+    let tool = 'select', gesture, space, timer;
     const palette = { ...defaults }, thickness = { pen: 3, marker: 16, arrow: 2, connector: 2 };
     const itemColor = () => palette[tool] || 'ink';
 
@@ -129,12 +148,13 @@
       const visible = { ...world({x:0,y:0}), w: surface.clientWidth/view.scale, h: surface.clientHeight/view.scale };
       const area = bounds([...board.items,visible]);
       const unit = Math.max(area.w / 166, area.h / 98);
-      mapArea = { x: center(area).x - 91 * unit, y: center(area).y - 57 * unit, unit };
-      mini.setAttribute('viewBox', `${mapArea.x} ${mapArea.y} ${182*unit} ${114*unit}`);
-      const rect = (t, fill) => `<rect x="${t.x}" y="${t.y}" width="${t.w}" height="${t.h}" rx="${unit*2}" fill="${fill}"/>`;
-      mini.innerHTML = board.items.filter(t => t.kind !== 'frame').map(t =>
-        rect(t, t.color ? `var(--board-${t.color})` : 'var(--muted)')).join('') +
-        `<g stroke="var(--accent)" stroke-width="${unit*1.5}">${rect(visible,'var(--tint)')}</g>`;
+      mini.setAttribute('viewBox', `${center(area).x - 91*unit} ${center(area).y - 57*unit} ${182*unit} ${114*unit}`);
+      const rect = (t, fill, stroke = 'none') => `<rect x="${t.x}" y="${t.y}" width="${t.w}" height="${t.h}"
+        rx="${unit*2}" fill="${fill}" stroke="${stroke}" stroke-width="${1.5*unit}"/>`;
+      mini.innerHTML = board.items.map(t => {
+        const stroke = selected.has(t.id) ? 'var(--accent)' : t.kind === 'frame' ? 'var(--muted)' : 'none';
+        return rect(t, t.kind === 'frame' ? 'none' : t.color ? `var(--board-${t.color})` : 'var(--muted)', stroke);
+      }).join('') + `<g fill-opacity=".09">${rect(visible,'var(--accent)','var(--accent)')}</g>`;
     }
 
     function outline(area, handles = false) {
@@ -189,6 +209,10 @@
       stage.replaceChildren();
       for (const item of board.items) {
         const node = B.node(item);
+        if (item.kind === 'sticky') {
+          const task = linked(item);
+          if (task) node.insertAdjacentHTML('beforeend', `<small>${NB.icon('link',12)}${esc(task.id)}</small>`);
+        }
         node.tabIndex = 0;
         node.setAttribute('role','group');
         node.setAttribute('aria-label', [tools.find(([key]) => key === item.kind)?.[1], node.textContent || item.text ||
@@ -216,6 +240,11 @@
       const kind = one ? one.kind : tool;
       const choices = [];
       const action = (...args) => choices.push(button(...args));
+      const task = one && linked(one);
+      if (one?.kind === 'sticky' && task) action('linked','Открыть задачу ' + task.id, 'task', esc(task.id));
+      if (window.NBAgent && (task || one?.kind === 'sticky' && one.text?.trim())) {
+        action('agent',task ? 'Передать задачу в NervBot' : 'Передать стикер в NervBot','',NBAgent.mark() + 'NervBot');
+      }
       const color = one?.color || itemColor();
       if (['pen','marker','arrow','connector','rect','oval','sticky','text','frame'].includes(kind)) {
         for (const [key,label] of Object.entries(colors)) {
@@ -232,7 +261,7 @@
       if (one) {
         if (one.source && state.notes.some(n => n.id === one.source)) action('source','Открыть исходную страницу','file');
         if (one.kind === 'frame' && state.notes.some(n => n.id === one.note)) action('source','Открыть страницу фрейма','northeast');
-        if (one.kind === 'sticky') action('convert','Превратить в задачу','task');
+        if (one.kind === 'sticky' && !task) action('convert','Превратить в задачу','task');
         if (one.task && state.tasks.some(t => t.id === one.task)) action('links','Показать связи','link');
         if (one.kind === 'frame') action('page','Собрать страницу из фрейма','file');
         if (one.kind === 'link') action('open','Открыть ссылку','link');
@@ -258,8 +287,10 @@
       }
       inspector.innerHTML = choices.join('');
       inspector.hidden = choices.length === 0;
+      el('[data-act=selection]').hidden = !items.length;
       for (const [id,node] of nodes) node.classList.toggle('selected', selected.has(id));
       outline(items.length ? bounds(items) : null, true);
+      map();
     }
 
     function choose(next, keep = false) {
@@ -267,6 +298,9 @@
       popup.hidden = true;
       surface.dataset.tool = tool;
       surface.querySelectorAll('[data-tool]').forEach(btn => btn.setAttribute('aria-pressed', btn.dataset.act === tool));
+      const extra = el('[data-act=tools]');
+      extra.setAttribute('aria-pressed', !quick.includes(tool));
+      extra.innerHTML = icon(quick.includes(tool) ? 'more' : tool);
       if (!keep) selected.clear();
       controls();
     }
@@ -460,7 +494,18 @@
     function menu(name) {
       const rows = [];
       const entry = (key,label,glyph,extra='') => rows.push(button(key,esc(label),glyph,`<span>${esc(label)}</span>`,extra));
-      if (name === 'options') {
+      if (name === 'tools') {
+        for (const [key,label,shortcut] of tools) {
+          if (!quick.includes(key)) entry('choose', label + ' · ' + shortcut, key, `data-choice="${key}" aria-pressed="${tool === key}"`);
+        }
+        entry('image','Изображение · I','image');
+      } else if (name === 'contents') {
+        for (const item of board.items) {
+          if (item.points) continue;
+          const label = nodes.get(item.id).getAttribute('aria-label') || item.kind;
+          entry('locate',label,item.kind,`data-link="${esc(item.id)}" aria-pressed="${selected.has(item.id)}"`);
+        }
+      } else if (name === 'options') {
         entry('grid', 'Точечная сетка', 'grid', `aria-pressed="${prefs.grid}"`);
         entry('snap', 'Привязка к сетке', 'snap', `aria-pressed="${prefs.snap}"`);
         entry('view', 'Второе окно для просмотра', 'view');
@@ -478,7 +523,7 @@
           entry(task ? 'task' : 'note',label,task ? 'task' : 'file',`data-link="${esc(item.id)}"`);
         }
       }
-      popup.innerHTML = rows.join('') || 'Нет страниц';
+      popup.innerHTML = rows.join('') || (name === 'contents' ? 'Доска пока пуста' : 'Нет страниц');
       popup.hidden = false;
       popup.dataset.name = name;
       popup.querySelector('button')?.focus();
@@ -496,12 +541,21 @@
       switch (name) {
         case 'undo': return travel(stack.past, stack.future);
         case 'redo': return travel(stack.future, stack.past);
-        case 'add': case 'options': case 'tasks': case 'notes': return menu(name);
+        case 'add': case 'options': case 'tasks': case 'notes': case 'tools': case 'contents': return menu(name);
+        case 'choose': return choose(btn.dataset.choice);
+        case 'locate': {
+          const item = lookup(link);
+          if (!item) return;
+          select([item]);
+          fit([item]);
+          break;
+        }
         case 'map': btn.setAttribute('aria-pressed',!mini.toggleAttribute('hidden')); return map();
         case 'minus': zoom(view.scale / 1.2); break;
         case 'plus': zoom(view.scale * 1.2); break;
         case 'reset': zoom(1); break;
         case 'fit': fit(); break;
+        case 'selection': if (items.length) fit(items); break;
         case 'grid': case 'snap': prefs[name] = !prefs[name]; pan(); break;
         case 'view': return startViewer();
         case 'image': return upload();
@@ -522,6 +576,11 @@
         case 'source': return NB.go('note',first.source || first.note);
         case 'page': return B.pageForFrame(first);
         case 'links': return NBFocus.show(state.tasks.find(t => t.id === first.task), nodes.get(first.id));
+        case 'linked': return NB.openTask(linked(first).id);
+        case 'agent': {
+          const task = linked(first);
+          return NBAgent.open(task ? {taskId:task.id} : {stickerId:first.id, text:first.text});
+        }
         case 'convert': return convert(first);
         case 'color':
           if (first) return single(t => t.color = color);
@@ -566,7 +625,7 @@
       const btn = e.target.closest('[data-act]');
       if (!btn || btn.closest('dialog')) return;
       act(btn);
-      if (surface.isConnected && popup.hidden && !document.querySelector('dialog[open], .board-editing')) surface.focus({ preventScroll: true });
+      if (btn.dataset.act !== 'agent' && surface.isConnected && popup.hidden && !document.querySelector('dialog[open], .board-editing')) surface.focus({ preventScroll: true });
     };
     surface.ondragover = event => {
       if (event.dataTransfer.types.includes('Files')) event.preventDefault();
@@ -675,7 +734,7 @@
 
     const touches = new Map();
     surface.onpointerdown = e => {
-      if (e.target.closest('button,dialog,.board-editing,.board-controls,.board-menu,.board-map,.board-actions')) return;
+      if (e.target.closest('button,dialog,.board-editing,.board-controls,.board-dock,.board-menu,.board-map,.board-actions')) return;
       if (e.button !== 0 && e.button !== 1) return;
       e.preventDefault();
       surface.focus({ preventScroll: true });
@@ -810,10 +869,20 @@
       }
       save();
     };
-    mini.onpointerdown = e => {
-      const rect = mini.getBoundingClientRect();
-      focus({ x:mapArea.x + (e.clientX-rect.left)*mapArea.unit, y:mapArea.y + (e.clientY-rect.top)*mapArea.unit, w:0,h:0 }, view.scale);
-      save();
+    mini.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const transform = mini.getScreenCTM().inverse();
+      const move = e => {
+        const point = new DOMPoint(e.clientX,e.clientY).matrixTransform(transform);
+        focus({x:point.x,y:point.y,w:0,h:0},view.scale);
+      };
+      mini.setPointerCapture(event.pointerId);
+      mini.onpointermove = move;
+      mini.onlostpointercapture = () => {
+        mini.onpointermove = null;
+        save();
+      };
+      move(event);
     };
 
     function keydown(e) {
@@ -839,6 +908,14 @@
       const command = e.metaKey || e.ctrlKey;
       const items = chosen();
       const dir = { ArrowLeft: [-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1] }[e.key];
+      if (dir && e.target === mini) {
+        e.preventDefault();
+        view.x -= dir[0] * surface.clientWidth / 4;
+        view.y -= dir[1] * surface.clientHeight / 4;
+        pan();
+        save();
+        return;
+      }
       if (command) {
         if (!['KeyZ','KeyY','KeyA','KeyG','KeyD','KeyC','KeyV'].includes(e.code)) return;
         if (e.code === 'KeyV' && !clipboard.length) return;
@@ -866,6 +943,7 @@
         e.preventDefault();
         space = true;
       } else if (e.code === 'KeyI') upload();
+      else if (e.key === '1' && items.length) act(el('[data-act=selection]'));
       else if (['+','-','=','0'].includes(e.key)) act(el('[data-act=' + (e.key === '0' ? 'fit' : e.key === '-' ? 'minus' : 'plus') + ']'));
       else {
         const entry = tools.find(([, ,key]) => e.code === 'Key' + key);
