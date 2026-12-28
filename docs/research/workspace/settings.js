@@ -73,7 +73,10 @@
       ['', 'Поиск и команды', 'kbd', '⌘ K'], ['', 'Новая задача', 'kbd', '⌘ ↵'],
       ['', 'Настройки', 'kbd', '⌘ ,'], ['', 'Закрыть окно', 'kbd', 'Esc'],
       ['', 'Связи задачи', 'kbd', 'Удерживать G'],
-      ['', 'Команды редактора', 'kbd', '/']
+      ['', 'Команды редактора', 'kbd', '/'],
+      ['', 'Ссылка на задачу в пустой строке', 'kbd', '@'],
+      ['', 'Перенос в канбане и сдвиг дат', 'kbd', 'Alt ← →'],
+      ['', 'Вся доска или выделение', 'kbd', '0 / 1']
     ]],
     notifications: ['Уведомления', 'bell', [
       ['events', 'События задач', true, 'Добавлять изменения задач во входящие.'],
@@ -172,17 +175,24 @@
       }).join('') || '<p>Нет совпадений</p>';
     }
     function preview() {
-      return `<div class="pref-preview" aria-label="Предпросмотр оформления">
+      const date = new Date().toLocaleDateString('ru', { day:'numeric', month:'long' });
+      const nearby = state.tasks.filter(t => t.status !== 'done')
+        .sort((a,b) => (a.due || 'z').localeCompare(b.due || 'z')).slice(0,2);
+      const note = state.notes.find(n => n.id === state.recent[0]) || state.notes[0];
+      return `<div class="pref-preview" role="img" aria-label="Предпросмотр Студии">
         <div class="pref-window">
-          <div><i></i><i></i><i></i>
+          <div>
             <span>${icon('home', 13)}Студия</span>
             <span>${icon('inbox', 13)}Входящие</span>
             <span>${icon('task', 13)}Задачи</span>
+            <span>${icon('board', 13)}Доска</span>
           </div>
           <main>
-            <strong>План встречи</strong>
-            <span>${icon('check', 13)}Согласовать обложку</span>
-            <span>${icon('calendar', 13)}Назначить дату показа</span>
+            <strong>${date}</strong>
+            ${note ? `<span class="pref-sample">${icon('file',14)}<b class="nb-clip">${esc(note.title || 'Без названия')}</b></span>` : ''}
+            ${nearby.map(task => `<span>${NB.statusIcon(task.status)}<b class="nb-clip">${esc(task.title)}</b>
+              <small>${task.due ? new Date(task.due).toLocaleDateString('ru',{timeZone:'UTC',day:'numeric',month:'short'}) : 'Без срока'}</small>
+            </span>`).join('') || `<span>${icon('task',14)}Нет открытых задач</span>`}
           </main>
         </div>
       </div>`;
@@ -252,9 +262,7 @@
         return;
       }
       const {name, mode, workspace, project, ...prefs} = draft;
-      for (const task of [...state.tasks, ...state.archivedTasks, ...state.trashedTasks]) {
-        if (task.assignee === state.people[0]) task.assignee = name;
-      }
+      if (name !== state.people[0]) NBTasks.renameAssignee(state.people[0], name);
       state.people[0] = name;
       Object.assign(state, {mode, name: workspace, project, prefs});
       dialog.close();

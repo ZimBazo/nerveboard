@@ -79,6 +79,13 @@
   window.NBTasks = {
     seed, modes, statusIcon, labels, priorities, options, open, create, render, switchMode,
     record, recordCreation, update,
+    renameAssignee(previous, name) {
+      const { tasks, archivedTasks, trashedTasks } = NB.state;
+      if (ownerFilter === previous) ownerFilter = name;
+      for (const task of [...tasks, ...archivedTasks, ...trashedTasks]) {
+        if (task.assignee === previous) update(task, {assignee:name}, 'Профиль');
+      }
+    },
     resetFilter(status = '') {
       filter = status;
       ownerFilter = null;
