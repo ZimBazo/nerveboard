@@ -319,6 +319,26 @@
 #agent footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-block: 16px; }
 #agent .agent-decision { justify-content: space-between; margin: 2px 0 18px; padding-top: 10px; border-top: 1px solid var(--line); }
 #agent .agent-editor footer { margin: 0; }
+.agent-group { border-block-end: 1px solid var(--line); }
+.agent-group-title { display: flex; align-items: center; gap: 4px; }
+.agent-group-title label { flex: 1; font-size: 15px; font-weight: 540; }
+#agent .agent-group label { min-height: 38px; padding-block: 6px; }
+#agent .agent-group label:hover { background: var(--hover); text-decoration: none; }
+#agent .agent-group input:indeterminate { background: var(--primary); border-color: var(--primary); }
+#agent .agent-group input:indeterminate::after { content: ''; width: 8px; height: 2px; background: var(--on-primary); }
+#agent [data-parts] { flex: none; gap: 5px; margin-right: -6px; color: var(--secondary); font-size: 13px; }
+#agent [data-parts] span { font: 500 14px var(--font-numeric); }
+#agent [data-parts][aria-expanded=false] svg { transform: rotate(-90deg); }
+.agent-parts { padding: 2px 0 8px 16px; }
+.agent-group .agent-key { min-width: 3em; }
+.agent-group:has([data-kind=note]) .agent-key { min-width: 1.6em; }
+#agent .agent-sources-footer {
+  flex: none;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding: 12px var(--gutter) max(12px,env(safe-area-inset-bottom));
+  justify-content: space-between;
+}
 #agent [data-edit-save] { background: var(--selection); font-weight: 540; }
 #agent [data-edit-save]:hover { text-decoration: underline; }
 #agent [data-reject] { color: var(--secondary); margin-left: -8px; }
@@ -340,6 +360,7 @@
 }
 .agent-return { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); min-height: 44px; }
 @media (max-width: 760px), (pointer: coarse) {
+  #agent .agent-group label { min-height: 44px; }
   #agent button, #agent input:not([type=checkbox]), #agent select, #agent label { min-height: 44px; }
   #agent .nb-icon, #agent .agent-compose button, #agent label.agent-select { min-width: 44px; }
   #agent .agent-link { min-width: 44px; justify-content: flex-start; }

@@ -65,17 +65,29 @@ window.NBAgentRules = (() => {
     return validDate(value) ? value : null;
   }
 
+  function noteBlocks(note, excerpts = []) {
+    const selected = new Map(excerpts.filter(e => e.id === note.id).map(e => [e.index,e.text]));
+    const blocks = [];
+    for (const [index,block] of note.blocks.entries()) {
+      if (selected.size && !selected.has(index)) continue;
+      const text = NB.plainText(block.text ?? '').trim();
+      // Номер блока мог перейти к другой строке после вставки или удаления.
+      if (selected.size && selected.get(index) !== text) return;
+      if (text) blocks.push({id:note.id, index, name:note.title, kind:block.kind, checked:block.checked, text});
+    }
+    if (!selected.size || selected.size === blocks.length) return blocks;
+  }
+
   function collect(context, draft) {
     const { tasks, notes, canvas, project } = NB.state;
     const documents = [], blocks = [], selected = [];
     for (const id of context.notes) {
       const note = notes.find(n => n.id === id);
       if (!note) return;
+      const rows = noteBlocks(note,context.excerpts);
+      if (!rows) return;
       documents.push(note.title);
-      note.blocks.forEach((block, index) => {
-        const text = NB.plainText(block.text ?? '').trim();
-        if (text) blocks.push({ id, index, name:note.title, kind:block.kind, checked:block.checked, text });
-      });
+      for (const row of rows) blocks.push(row);
     }
     const clip = context.clip;
     if (clip) {
@@ -92,13 +104,15 @@ window.NBAgentRules = (() => {
         blocks.push({ ...clip, kind:'quote', name:note.title });
       }
     }
-    if (context.taskId && !tasks.some(t => t.id === context.taskId)) return;
+    const ids = new Set(context.taskIds || (context.taskId ? [context.taskId] : []));
     for (const task of tasks) {
-      if (!context.project && task.id !== context.taskId) continue;
+      if (!context.project && !ids.has(task.id)) continue;
       const current = draft && task.id === context.taskId ? draft : task;
       const {id, title, status, assignee, start, due, description, depends} = current;
       selected.push({id, title, status, assignee, start, due, description, depends:[...depends]});
     }
+    if (!context.project && selected.length !== ids.size) return;
+    if (context.taskId && !selected.some(t => t.id === context.taskId)) return;
     return { project:context.project ? project : '', documents, blocks, tasks:selected, taskId:context.taskId };
   }
 
@@ -151,7 +165,7 @@ window.NBAgentRules = (() => {
       const outside = task.depends.filter(key => !byId.has(key));
       if (blockers && !open.length && !outside.length && !deadlines && !id) continue;
       const label = [NBTasks.labels[task.status],task.assignee,late ? 'Срок прошёл' : '', dateLabel(task.due)].filter(Boolean).join(' · ');
-      const reason = outside.length ? 'Вне выборки ' + outside.join(', ') + '. Добавьте проект для проверки.' : '';
+      const reason = outside.length ? 'Вне выборки ' + outside.join(', ') + '. Добавьте в источники для проверки.' : '';
       const links = task.depends.map(key => byId.get(key)).filter(Boolean).map(({id,status}) => ({
         id, label:(status === 'done' ? 'Завершена' : 'Ожидает') + ' · ' + id + ' · ' + NBTasks.labels[status]
       }));
@@ -379,7 +393,9 @@ window.NBAgentRules = (() => {
     const notes = context.notes.filter(id => selected.some(p => p.source?.id === id));
     const clip = selected.some(p => p.source?.kind === 'quote') ? context.clip : undefined;
     const task = selected.find(p => p.id || p.parent);
-    const scope = {notes, clip, project:context.project && !!task, taskId:task?.id || task?.parent};
+    const taskId = task?.id || task?.parent;
+    if (taskId && !context.project && !(context.taskIds || [context.taskId]).includes(taskId)) return false;
+    const scope = {notes, clip, taskId, excerpts:context.excerpts};
     const read = () => {
       const contents = collect(scope, draft);
       return selected.map(p => input(contents, p));
@@ -391,5 +407,5 @@ window.NBAgentRules = (() => {
       JSON.stringify(before) === JSON.stringify(read());
   }
 
-  return {collect, suggest, resolve, prepare, batch, duplicate, dateLabel, snapshot, verify, locate};
+  return {collect, noteBlocks, suggest, resolve, prepare, batch, duplicate, dateLabel, snapshot, verify, locate};
 })();

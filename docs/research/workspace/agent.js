@@ -179,29 +179,89 @@ window.NBAgent = (() => {
   }
 
   function names(c) {
-    const items = c.notes.map(id => note(id)?.title ?? 'Страница недоступна');
-    if (c.project) items.unshift(NB.state.project);
+    const items = c.notes.map(id => {
+      const title = note(id)?.title ?? 'Страница недоступна';
+      const parts = c.excerpts?.filter(b => b.id === id).map(b => '§' + (b.index + 1));
+      return (title || 'Без названия') + (parts?.length ? ' · ' + parts.join(', ') : '');
+    });
+    if (c.project) items.unshift(NB.state.project + ' · все задачи');
+    if (c.taskIds?.length) items.unshift(c.taskIds.join(', '));
     if (c.taskId) items.unshift(c.taskId);
     if (c.clip) items.unshift(c.clip.stickerId ? 'Стикер на доске' : 'Выделение');
-    return items.map(name => name || 'Без названия');
+    return items;
   }
 
   function sources() {
     const {state} = NB;
-    const item = (type,id,name,checked) => `<label>
+    const item = (type,id,name,checked,key = '') => `<label>
       <input type="checkbox" data-kind="${type}" value="${escape(id)}" ${checked ? 'checked' : ''}>
+      ${key ? `<span class="agent-key">${escape(key)}</span>` : ''}
       <span>${escape(name)}</span></label>`;
+    const group = (type,id,name,rows,expanded,whole) => {
+      const list = type === 'note' ? 'agent-parts-note-' + escape(id) : 'agent-parts-project';
+      const unit = type === 'note' ? 'Блоки' : 'Задачи';
+      return `<div class="agent-group" ${whole ? 'data-whole' : ''}>
+        <div class="agent-group-title">
+          ${item(type,id,name,false)}
+          <button data-parts aria-expanded="${expanded}" aria-controls="${list}">
+            ${unit} <span></span>${NB.icon('chevron-down',14)}</button>
+        </div>
+        <div class="agent-parts" id="${list}" ${expanded ? '' : 'hidden'}>${rows.join('')}</div>
+      </div>`;
+    };
+    const tasks = state.tasks.map(t => item('task',t.id,t.title,
+      context.project || context.taskId === t.id || context.taskIds?.includes(t.id),t.id));
+    const pages = state.notes.map(n => {
+      const title = n.title || 'Без названия';
+      const selected = context.notes.includes(n.id);
+      const parts = context.excerpts?.filter(b => b.id === n.id);
+      const rows = rules.noteBlocks(n).map(b => item('block',b.index,b.text,
+        selected && (!parts?.length || parts.some(p => p.index === b.index && p.text === b.text)), '§' + (b.index + 1)));
+      return rows.length ? group('note',n.id,title,rows,selected,selected && !parts?.length) :
+        `<small>${escape(title)} · нет текста</small>`;
+    });
     return `<h2 tabindex="-1">Источники</h2>
       ${context.clip ? item('clip','',context.clip.text,true) : ''}
-      ${item('project','',state.project + ' · все задачи',context.project)}
-      <label class="agent-task">Одна задача
-        <select data-specific><option value="">Не выбрана</option>
-          ${state.tasks.map(t => `<option value="${escape(t.id)}" ${context.taskId===t.id?'selected':''}>${escape(t.id)} · ${escape(t.title)}</option>`).join('')}
-        </select>
-      </label>
+      ${tasks.length ? group('project','',state.project,tasks,!context.notes.length && !context.clip,context.project) :
+        '<p>В проекте пока нет задач.</p>'}
       <h3>Страницы</h3>
-      ${state.notes.map(n => item('note',n.id,n.title || 'Без названия',context.notes.includes(n.id))).join('') || '<p>В пространстве пока нет страниц.</p>'}
-      <footer><button data-back>Отмена</button><button class="nb-primary" data-done>Выбрать</button></footer>`;
+      ${pages.join('') || '<p>В пространстве пока нет страниц.</p>'}`;
+  }
+
+  function syncGroup(group, changed) {
+    const parent = group.querySelector('.agent-group-title input');
+    const list = group.querySelector('.agent-parts');
+    const children = list.querySelectorAll('input');
+    // Явный список не должен расширяться, если позже в проекте или заметке появятся новые строки.
+    if (changed) group.toggleAttribute('data-whole',changed === parent && parent.checked);
+    if (changed === parent) for (const child of children) child.checked = parent.checked;
+    const count = list.querySelectorAll(':checked').length;
+    parent.checked = count === children.length;
+    parent.indeterminate = count > 0 && !parent.checked;
+    const toggle = group.querySelector('[data-parts]');
+    toggle.querySelector('span').textContent = count + '/' + children.length;
+    toggle.setAttribute('aria-label',toggle.textContent.trim() + ' · ' + parent.labels[0].textContent.trim());
+  }
+
+  function readSources() {
+    const next = {project:!!q('[data-whole] [data-kind=project]'),taskId:'',notes:[]};
+    if (!next.project) {
+      const ids = [...pane.querySelectorAll('[data-kind=task]:checked')].map(e => e.value);
+      if (ids.length === 1) next.taskId = ids[0];
+      if (ids.length > 1) next.taskIds = ids;
+    }
+    if (q('[data-kind=clip]:checked')) next.clip = context.clip;
+    for (const page of pane.querySelectorAll('[data-kind=note]')) {
+      if (!page.checked && !page.indeterminate) continue;
+      next.notes.push(page.value);
+      const group = page.closest('.agent-group');
+      if (group.hasAttribute('data-whole')) continue;
+      for (const row of group.querySelectorAll('[data-kind=block]:checked')) {
+        next.excerpts ??= [];
+        next.excerpts.push({id:page.value,index:+row.value,text:row.labels[0].lastElementChild.textContent});
+      }
+    }
+    return next;
   }
 
   function commands() {
@@ -212,7 +272,8 @@ window.NBAgent = (() => {
     }
     if (context.clip) return [context.clip.stickerId ? 'Создай задачу из стикера' : 'Создай задачу из выделения','Составь резюме'];
     if (context.notes.length) return ['Разбери встречу','Составь резюме','Выдели решения'];
-    return ['Составь сводку проекта','Покажи блокировки','Проверь сроки','Покажи мои задачи в работе','Перенеси на пятницу'];
+    return [context.taskIds ? 'Составь сводку задач' : 'Составь сводку проекта',
+      'Покажи блокировки','Проверь сроки','Покажи мои задачи в работе','Перенеси на пятницу'];
   }
 
   function composer() {
@@ -400,11 +461,14 @@ window.NBAgent = (() => {
         <button data-create>${NB.icon('plus')}Создать задачу</button>` : ''}`;
   }
 
+  function taskDetail(t) {
+    return [NBTasks.labels[t.status],t.assignee,rules.dateLabel(t.due)].filter(Boolean).join(' · ');
+  }
+
   function taskPreview(t) {
     if (!t) return '<h2 tabindex="-1">Задача недоступна</h2>';
-    const detail = [NBTasks.labels[t.status],t.assignee,rules.dateLabel(t.due)].filter(Boolean);
     return `<h2 tabindex="-1" class="agent-detail">${escape(t.title)}</h2>
-      <small>${escape(detail.join(' · '))}</small>
+      <small>${escape(taskDetail(t))}</small>
       ${t.description ? `<p class="agent-description">${escape(t.description)}</p>` : ''}
       <button data-split>${NB.icon('list')}Разбить на подзадачи</button>
       ${card ? '<small>Изменения останутся в черновике до сохранения карточки.</small>' : ''}`;
@@ -511,16 +575,19 @@ window.NBAgent = (() => {
     const child = NB.state.notes.find(n => context.notes.includes(n.parent) && !context.notes.includes(n.id));
     const source = card ? `<small>Черновик · ${escape(card.taskId)}</small>` :
       `<div class="agent-context"><button data-sources title="Изменить источники">
-        ${NB.icon(context.taskId ? 'task' : context.project ? 'folder' : 'file',15)}
+        ${NB.icon(context.taskId || context.taskIds ? 'task' : context.project ? 'folder' : 'file',15)}
         <span>${escape(caption)}</span>${NB.icon('chevron-down',13)}</button>
         ${child ? `<button data-include="${escape(child.id)}" title="Добавить страницу">${NB.icon('plus',14)} ${escape(child.title || 'Без названия')}</button>` : ''}
       </div>`;
-    if (job.preview && !context.notes.length && !context.clip && !context.taskId && context.project) return source + project();
-    if (job.preview && context.taskId && !context.notes.length && !context.clip && !job.error)
-      return source + taskPreview(card?.draft || task(context.taskId));
+    if (job.preview && !context.notes.length && !context.clip && !job.error) {
+      if (context.taskId) return source + taskPreview(card?.draft || task(context.taskId));
+      if (context.project) return source + project();
+      if (context.taskIds) return source + '<h2 tabindex="-1">Выбранные задачи</h2>' +
+        context.taskIds.map(task).filter(Boolean).map(t => reference(t,taskDetail(t))).join('');
+    }
     const single = result?.changes[0]?.before || result?.clarify;
-    const title = job.preview ? context.taskId ? 'Задача ' + escape(context.taskId) :
-      context.clip ? 'Задача из фрагмента' : 'Разбор встречи' : escape(job.prompt);
+    const title = !job.preview ? escape(job.prompt) : context.clip ? 'Задача из фрагмента' :
+      context.notes.length ? 'Разбор встречи' : 'Выбранные задачи';
     const picked = result && selection(result);
     const allowed = pending(job);
     return `${source}<h2 tabindex="-1" class="${single?'agent-request':''}">${title}</h2>
@@ -552,10 +619,13 @@ window.NBAgent = (() => {
       <section><div class="agent-message" role="alert">${escape(message)}</div>
       ${screen === 'result' && current.preview && !card ? `<button data-refresh hidden>Обновить разбор</button>` : ''}
       ${screen === 'sources' ? sources() : screen === 'result' ? results(current) : journal()}</section>
-      ${screen === 'result' && editing < 0 ? composer() : ''}`;
+      ${screen === 'sources' ? `<footer class="agent-sources-footer">
+        <button data-back>Отмена</button><button class="nb-primary" data-done>Выбрать</button></footer>` :
+        screen === 'result' && editing < 0 ? composer() : ''}`;
+    for (const group of pane.querySelectorAll('.agent-group')) syncGroup(group);
     q('section').scrollTop = y || 0;
     marks();
-    if (focus) q(focus)?.focus();
+    if (focus) (q(focus) || q('h2'))?.focus();
     q('.agent-editor')?.scrollIntoView({block:'nearest'});
   }
 
@@ -577,7 +647,7 @@ window.NBAgent = (() => {
     if (!contents) {
       job.stage = 'failed';
       job.error = 'Источник изменился или удалён. Выберите его заново.';
-    } else if (scope.notes.length || scope.clip || scope.taskId || !scope.project) {
+    } else if (scope.notes.length || scope.clip || scope.taskId) {
       job.result = prepare(rules.suggest(request, contents));
       for (const change of job.result.changes) {
         if (!change.source || change.skip || !edits?.length) continue;
@@ -818,6 +888,7 @@ window.NBAgent = (() => {
     }
     if (screen !== 'result') {
       const target = screen === 'sources' ? '[data-sources]' : '[data-history]';
+      if (screen === 'sources') message = '';
       screen = 'result';
       return draw(target);
     }
@@ -846,6 +917,12 @@ window.NBAgent = (() => {
     }
     if ('example' in a) return run(commands()[a.example],true);
     if ('back' in a || 'editCancel' in a) return back();
+    if ('parts' in a) {
+      const list = document.getElementById(b.getAttribute('aria-controls'));
+      list.hidden = !list.hidden;
+      b.setAttribute('aria-expanded',!list.hidden);
+      return;
+    }
     if ('repeat' in a) return run(job.prompt,true);
     if ('split' in a) return run('Разбей на подзадачи');
     if ('selectAll' in a) return setSelection(pane.querySelectorAll('[data-field=selected]'), !!q('[data-field=selected]:not(:checked)'));
@@ -877,16 +954,13 @@ window.NBAgent = (() => {
       inspect(pageContext());
       screen = 'history';
     } else if ('new' in a) inspect(card ? job.context : pageContext());
-    else if ('sources' in a) screen = 'sources';
-    else if ('include' in a) inspect({...context,notes:[...context.notes,a.include]},true);
+    else if ('sources' in a) {
+      screen = 'sources';
+      message = '';
+    } else if ('include' in a) inspect({...context,notes:[...context.notes,a.include]},true);
     else if ('refresh' in a) inspect(context,true);
     else if ('done' in a) {
-      const next = {
-        project:q('[data-kind=project]').checked,
-        taskId:q('[data-specific]').value,
-        notes:[...pane.querySelectorAll('[data-kind=note]:checked')].map(e => e.value)
-      };
-      if (q('[data-kind=clip]:checked')) next.clip = context.clip;
+      const next = readSources();
       if (!names(next).length) return warn('Выберите хотя бы один источник.');
       inspect(next,true);
     } else return;
@@ -916,6 +990,11 @@ window.NBAgent = (() => {
 
   pane.addEventListener('input', e => {
     const el = e.target;
+    if (screen === 'sources') {
+      const group = el.closest('.agent-group');
+      if (group) syncGroup(group,el);
+      return warn('');
+    }
     if (el.form?.matches('.agent-clarify')) {
       readAnswer(el.form);
       warn('');
