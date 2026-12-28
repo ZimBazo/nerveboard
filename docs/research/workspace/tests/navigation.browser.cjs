@@ -176,10 +176,58 @@ async function checkPages(page, narrow) {
   }), 'Номер избранной страницы скрыт');
 }
 
+async function checkArchive(page, narrow) {
+  const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
+  const store = async action => {
+    await activate('#topbar [popovertarget=page-menu]');
+    await activate(`#page-menu [data-action=${action}]`);
+    await activate('#topbar [data-action=back]');
+  };
+  const restore = id => activate(`.library-item [data-id="${id}"][data-to=""]`);
+  const row = id => page.locator(`#tree-page-${id}`);
+  await page.goto(url);
+  await page.evaluate(() => {
+    const add = (id, title, parent) => NB.state.notes.push({id, title, parent, blocks:[]});
+    add('print', 'Печать', 'decisions');
+    add('cover', 'Обложка', 'plan');
+    NB.state.favorites.push('decisions');
+    NB.go('note', 'plan');
+  });
+  await store('archivePage');
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'archive');
+  assert.equal(await page.locator('.library-item').count(), 4);
+  assert.equal(await page.locator('#tree [data-page=decisions]').count(), 0);
+  await restore('decisions');
+  assert.equal(await page.locator('.library-item [data-id=cover][data-to=""]:focus').count(), 1);
+  await page.reload();
+  assert.equal(await row('plan').count(), 0);
+  assert.equal(await row('decisions').count(), 1);
+  assert.equal(await row('print').count(), 1);
+  assert.equal(await page.locator('#tree [data-page=decisions]').count(), 2);
+  assert.equal(await page.locator('.library-item').count(), 2);
+  await restore('plan');
+  await page.reload();
+  assert.equal(await row('cover').count(), 1);
+  assert.equal(await page.evaluate(() => NB.state.notes.find(n => n.id === 'decisions').parent), 'plan');
+
+  if (narrow) await activate('#topbar [data-action=toggle]');
+  await activate('#tree-page-plan');
+  await store('trashPage');
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'trash');
+  assert.equal(await page.locator('.library-item').count(), 4);
+  const child = page.locator('.library-item:has([data-id=decisions])');
+  assert.match(await child.innerText(), /План встречи/);
+  if (narrow) assert.ok((await child.locator('button').boundingBox()).height >= 44);
+  await restore('plan');
+  assert.equal(await page.locator('.library-item').count(), 0);
+  assert.equal(await row('decisions').count(), 1);
+  assert.equal(await row('print').count(), 1);
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const check of [checkTasks, checkPages]) for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages, checkArchive]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true

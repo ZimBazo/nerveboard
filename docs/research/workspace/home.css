@@ -371,8 +371,12 @@ html[data-motion=on] .studio-schedule:not([data-change=""]) .studio-agenda { ani
 .library-item { width: 100%; padding: 16px 6px; text-align: left; border-radius: 0; border-top: 1px solid var(--line); }
 .library-item > span:not(.nb-status) { margin-right: auto; overflow-wrap: anywhere; font-size: 14px; }
 .library-item small { display: block; color: var(--muted); margin-bottom: 6px; }
-.library-item > button { color: var(--secondary); background: var(--panel); }
+div.library-item small { margin: 2px 0 0; font-size: 12px; }
+.library-item > button { flex: none; color: var(--secondary); background: var(--panel); }
 .library-item > svg { color: var(--accent); }
+@media (max-width: 760px), (pointer: coarse) {
+  .library-item > button { min-height: 44px; }
+}
 
 #covers button { display: flex; width: 205px; justify-content: start; padding: 8px; gap: 12px; }
 #covers button svg { margin-left: auto; }

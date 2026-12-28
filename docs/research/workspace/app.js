@@ -168,6 +168,10 @@
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
+  function pageView(id) {
+    if (findNote(id)) return 'note';
+    return state.trashedNotes.some(note => note.id === id) ? 'trash' : 'archive';
+  }
   const pageTitle = note => note?.title?.trim() || 'Без названия';
   const titleOf = id => pageTitle(findNote(id));
   const here = () => ({ view: state.view, noteId: state.noteId, mine: state.mine });
@@ -182,8 +186,10 @@
   }
   function rememberPage(id) {
     state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
-    for (let note = findNote(id); note?.parent; note = findNote(note.parent)) {
-      state.folded = state.folded.filter(item => item !== note.parent);
+    let note = findNote(id);
+    while (note?.parent) {
+      note = findNote(note.parent);
+      if (note) state.folded = state.folded.filter(item => item !== note.id);
     }
   }
   function openBoardPreview() {
@@ -205,7 +211,7 @@
   }
   function go(view, id, created = false) {
     rememberView();
-    if (view === 'note' && !findNote(id)) view = 'archive';
+    if (view === 'note') view = pageView(id);
     const mine = view === 'tasks' && id === 'mine';
     if (view === 'tasks' && (state.view !== view || state.mine !== mine || id?.status)) NBTasks.resetFilter(id?.status);
     state.mine = mine;
@@ -281,6 +287,8 @@
   }
   function tree() {
     const mine = state.view === 'tasks' && state.mine;
+    // Восстановленная отдельно ветка видна наверху до возвращения родителя.
+    const activePages = new Set(state.notes.map(note => note.id));
     const favorites = state.favorites.map(findNote).filter(Boolean);
     const favoritesOpen = !state.folded.includes('favorites');
     const unread = state.prefs.badges ? NBStudio.unread() : 0;
@@ -307,7 +315,7 @@
         ${row('board', 'Доска', 'data-action="board"', state.view === 'board')}
       </div>` : ''}
       <div class="nb-group">Страницы${action('plus', 'Новая страница', 'data-action="page"')}</div>
-      ${state.notes.filter(n => !n.parent).map(n => entry(n, 0)).join('')}
+      ${state.notes.filter(n => !activePages.has(n.parent)).map(n => entry(n, 0)).join('')}
       <div class="nb-library">
         ${row('archive', 'Архив', 'data-action="archive"', state.view === 'archive')}
         ${row('trash', 'Корзина', 'data-action="trash"', state.view === 'trash')}
@@ -410,6 +418,23 @@
     account();
     save();
   }
+  function pagePaths(pages) {
+    const notes = new Map(pages.map(note => [note.id, note]));
+    const titleCounts = new Map();
+    for (const note of pages) {
+      const name = pageTitle(note);
+      titleCounts.set(name, (titleCounts.get(name) || 0) + 1);
+    }
+    return function parentPath(id) {
+      const path = [];
+      for (let note = notes.get(id); note; note = notes.get(note.parent)) {
+        const name = pageTitle(note);
+        path.unshift(name);
+        if (titleCounts.get(name) === 1) break;
+      }
+      return path.join(' › ');
+    };
+  }
   function search() {
     palette.innerHTML = `
       <div class="nb-query">${icon('search', 20)}
@@ -425,21 +450,7 @@
       <footer><kbd>↑ ↓</kbd>Выбрать <kbd>↵</kbd>Открыть</footer>`;
     const input = palette.querySelector('input');
     const results = byId('results');
-    const notes = new Map(state.notes.map(note => [note.id, note]));
-    const titleCounts = new Map();
-    for (const note of state.notes) {
-      const name = pageTitle(note);
-      titleCounts.set(name, (titleCounts.get(name) || 0) + 1);
-    }
-    function parentPath(id) {
-      const path = [];
-      for (let note = notes.get(id); note; note = notes.get(note.parent)) {
-        const name = pageTitle(note);
-        path.unshift(name);
-        if (titleCounts.get(name) === 1) break;
-      }
-      return path.join(' › ');
-    }
+    const parentPath = pagePaths(state.notes);
     const choices = [
       ...state.notes.map(n => ({
         name: pageTitle(n), mark: icon('file'), type: 'Страница', parent: parentPath(n.parent),
@@ -576,7 +587,7 @@
       cursor += delta;
       const {view, noteId, mine} = next;
       Object.assign(state, {view, noteId, mine});
-      if (state.view === 'note' && !findNote(noteId)) state.view = 'archive';
+      if (view === 'note') state.view = pageView(noteId);
       if (next.tasks) NBTasks.restoreView(next.tasks);
       if (state.view === 'note') rememberPage(noteId);
       save();
@@ -613,7 +624,7 @@
     child: () => newPage(state.noteId),
     duplicate: () => {
       const note = findNote(state.noteId);
-      newPage(note.parent, note);
+      newPage(findNote(note.parent)?.id, note);
     },
     star: () => {
       toggle(state.favorites, state.noteId);
@@ -707,7 +718,7 @@
 
   window.NB = {
     state, save, saveProposal, render, esc, plainText, icon, avatar, go, updateTitle, action,
-    fresh, openAgent, openBoardPreview, newPage, updateTracking, tree, account, key, baseKey,
+    fresh, openAgent, openBoardPreview, newPage, pagePaths, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;

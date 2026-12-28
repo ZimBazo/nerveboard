@@ -26,7 +26,7 @@
     for (const entry of batch) {
       batch.push(...source.filter(row => row.parent === entry.id && !batch.includes(row)));
     }
-    if (!to && !destination.some(row => row.id === item.parent)) item.parent = null;
+    if (type === 'Tasks' && !to && !destination.some(row => row.id === item.parent)) item.parent = null;
     for (const entry of batch) {
       if (type === 'Tasks') {
         const action = !to ? 'Задача восстановлена' : to === 'archived' ? 'Перенесена в архив' : 'Перенесена в корзину';
@@ -44,12 +44,16 @@
     const archive = state.view === 'archive';
     const prefix = archive ? 'archived' : 'trashed';
     const title = isInbox ? 'Входящие' : archive ? 'Архив' : 'Корзина';
+    const parentPath = !isInbox && NB.pagePaths([...state.notes, ...state.archivedNotes, ...state.trashedNotes]);
     function item(entry, type) {
       const task = type === 'Tasks';
+      const path = task ? '' : parentPath(entry.parent);
+      const label = `library-${type}-${entry.id}`;
       return `<div class="library-item">
-        ${task ? statusIcon(entry.status) : icon('file')}<span>${esc(entry.title || 'Без названия')}</span>
-        <button data-type="${type}" data-id="${entry.id}" data-to="">Восстановить</button>
-        ${archive ? `<button data-type="${type}" data-id="${entry.id}" data-to="trashed">В корзину</button>` : ''}
+        ${task ? statusIcon(entry.status) : icon('file')}
+        <span id="${label}">${esc(entry.title || 'Без названия')}${path ? `<small>${esc(path)}</small>` : ''}</span>
+        <button data-type="${type}" data-id="${entry.id}" data-to="" aria-describedby="${label}">Восстановить</button>
+        ${archive ? `<button data-type="${type}" data-id="${entry.id}" data-to="trashed" aria-describedby="${label}">В корзину</button>` : ''}
       </div>`;
     }
     const rows = isInbox ? state.inbox.map((event, index) => {
@@ -68,7 +72,15 @@
       const button = event.target.closest('button');
       if (!button) return;
       const {id, type, to, event: index} = button.dataset;
-      if (id) return move(type, id, to, prefix);
+      if (id) {
+        const top = root.scrollTop;
+        const position = [...root.querySelectorAll('.library-item')].indexOf(button.closest('.library-item'));
+        move(type, id, to, prefix);
+        const remaining = root.querySelectorAll('.library-item');
+        root.scrollTop = top;
+        remaining[Math.min(position, remaining.length - 1)]?.querySelector('button').focus();
+        return;
+      }
       const entry = state.inbox[index];
       if (entry) entry.read = true;
       else state.inbox.forEach(row => row.read = true);
