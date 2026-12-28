@@ -194,7 +194,7 @@
   margin: 10px 5px 0 7px;
   border-radius: 50%;
 }
-.doc-check-block input {
+.doc-check-block input, #agent input[type=checkbox] {
   appearance: none;
   margin: 4px 0 0 1px;
   width: 16px;
@@ -207,10 +207,10 @@
   display: grid;
   place-content: center;
 }
-.doc-check-block input:hover { background: var(--tint); border-color: var(--accent); }
-.doc-check-block input:active { transform: scale(.92); }
-.doc-check-block input:checked { background: var(--primary); border-color: var(--primary); }
-.doc-check-block input:checked::after {
+.doc-check-block input:hover, #agent input[type=checkbox]:hover { background: var(--tint); border-color: var(--accent); }
+.doc-check-block input:active, #agent input[type=checkbox]:active { transform: scale(.92); }
+.doc-check-block input:checked, #agent input[type=checkbox]:checked { background: var(--primary); border-color: var(--primary); }
+.doc-check-block input:checked::after, #agent input[type=checkbox]:checked::after {
   content: '';
   width: 8px;
   height: 4px;
@@ -218,7 +218,7 @@
   border-width: 0 0 1.7px 1.7px;
   transform: translateY(-1px) rotate(-45deg);
 }
-.doc-check-block input:focus-visible { outline-offset: 3px; }
+.doc-check-block input:focus-visible, #agent input[type=checkbox]:focus-visible { outline-offset: 3px; }
 .doc-check-block input:checked + .doc-text { color: var(--muted); text-decoration: line-through; }
 .doc-check-block input:checked + .doc-text:has(+ .doc-strike) { text-decoration: none; }
 .doc-strike {

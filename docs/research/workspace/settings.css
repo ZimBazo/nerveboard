@@ -58,6 +58,7 @@
 .pref-window b { font-weight: 460; }
 .pref-window small { margin-left: auto; flex: none; color: var(--muted); font: 500 13px var(--font-numeric); }
 html[data-density=compact] .pref-window :is(div,main) > span { padding-block: 3px; }
+.pref-agent { display: flex; align-items: center; gap: 12px; color: var(--secondary); padding-bottom: 8px; }
 .pref-row, .pref-person {
   display: flex;
   align-items: center;

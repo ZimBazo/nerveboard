@@ -386,6 +386,7 @@
       hide();
       ensureTail();
       content.replaceChildren(...items.map(row));
+      window.NBAgent?.marks();
       headings();
       save(true);
       focusBlock(Math.min(i, items.length - 1), end);
@@ -677,6 +678,7 @@
         block.text = markup(field);
         if (block.kind === 'heading') headings();
       }
+      window.NBAgent?.marks();
       save(true);
     };
     content.onpaste = event => {

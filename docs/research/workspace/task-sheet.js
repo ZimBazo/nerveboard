@@ -63,7 +63,9 @@
     const { labels, priorities, statusIcon, options } = NBTasks;
     const fromDeadlines = document.activeElement.closest('.studio-tasks-block');
     const assignees = Object.fromEntries(state.people.map(name => [name, name]));
-    const origin = task.origin && window.NBAgent && state.notes.find(note => note.id === task.origin.id);
+    const originIndex = task.origin && window.NBAgent ? NBAgentRules.locate(task.origin) : -1;
+    const origin = originIndex >= 0 && state.notes.find(note => note.id === task.origin.id);
+    const sticker = task.origin?.stickerId && state.canvas?.items.find(item => item.id === task.origin.stickerId);
     const sources = state.notes.filter(n => n !== origin && n.blocks.some(block => block.kind === 'task' && block.id === task.id));
     const children = state.tasks.filter(t => t.parent === task.id);
     const parent = state.tasks.find(t => t.id === task.parent);
@@ -102,7 +104,7 @@
       return `<div class="sheet-children">
         <h3>Подзадачи${children.length ? `<progress max="${children.length}" aria-label="Готово"></progress><span></span>` : ''}</h3>
         ${children.map(child => `<div><label><input type="checkbox" data-child="${esc(child.id)}"
-          aria-label="Завершить ${esc(child.id)}" ${child.status === 'done' ? 'checked' : ''}></label>
+          ${child.status === 'done' ? 'checked' : ''}></label>
           ${linked(child)}</div>`).join('')}
         <div class="sheet-pending" aria-live="polite"></div>
         <button type="button" data-subtask>${icon('plus',15)}Добавить подзадачу</button>
@@ -154,7 +156,9 @@
             ${dependencies()}
             ${following.length ? `<h3>От этой задачи зависят</h3>${following.map(linked).join('')}` : ''}
             ${origin ? `<h3>Из заметки</h3>
-              <button type="button" data-source="${esc(origin.id)}" data-origin>${icon('file',15)}${esc(origin.title || 'Без названия')} · блок ${task.origin.index + 1}</button>` : ''}
+              <button type="button" data-source="${esc(origin.id)}" data-origin>${icon('file',15)}${esc(origin.title || 'Без названия')} · блок ${originIndex + 1}</button>` : ''}
+            ${sticker ? `<h3>С доски</h3>
+              <button type="button" data-source="${esc(sticker.id)}" data-origin>${icon('board',15)}Стикер · ${esc(sticker.text || 'Без текста')}</button>` : ''}
             ${sources.length ? `<h3>На страницах</h3>${sources.map(n =>
               `<button type="button" data-source="${esc(n.id)}">${icon('file',15)}${esc(n.title || 'Без названия')}</button>`
             ).join('')}` : ''}
@@ -204,11 +208,18 @@
     function drawProgress() {
       const pending = form.querySelector('.sheet-pending');
       if (pending) pending.innerHTML = pendingChildren.map((item,i) => `<div>
-        <span>${esc(item.title)}<small>${labels[item.status]}${item.due ? ' · ' + date(item.due) : ''} · Создастся при сохранении</small></span>
+        <span>${esc(item.title)}<small>${labels[item.status]}${item.assignee ? ' · ' + esc(item.assignee) : ''}${item.due ? ' · ' + date(item.due) : ''} · Создастся при сохранении</small></span>
         ${action('close', 'Убрать подзадачу «' + item.title + '»', 'type="button" data-remove-child="' + i + '"')}
       </div>`).join('');
       const progress = form.querySelector('progress');
       if (!progress) return;
+      for (const input of form.querySelectorAll('[data-child]')) {
+        const id = input.dataset.child;
+        input.setAttribute('aria-label', (input.checked ? 'Снять отметку о завершении ' : 'Завершить ') + id);
+        const status = input.closest('label').nextElementSibling.lastElementChild;
+        status.removeAttribute('aria-hidden');
+        status.textContent = labels[childStatus.get(id)];
+      }
       const done = children.filter(t => childStatus.get(t.id) === 'done').length;
       progress.value = done;
       progress.nextElementSibling.textContent = done + ' из ' + children.length;
@@ -267,7 +278,7 @@
       if (button.hasAttribute('data-task-agent')) {
         return NBAgent.open({ taskId:task.id, draft:{...task, ...draft(), pendingChildren:[...pendingChildren]}, onApply(changes) {
           if (!sheet.open || !sheet.contains(form)) return;
-          for (const key of ['title','status','start','due']) {
+          for (const key of ['title','status','assignee','start','due']) {
             if (!Object.hasOwn(changes, key)) continue;
             form.elements[key].value = changes[key];
             proposed[key] = changes[key];
@@ -316,10 +327,10 @@
           dirty = true;
         }
       }
-      for (const {title, status, due, request} of pendingChildren) {
+      for (const {title, status, assignee = '', due, request} of pendingChildren) {
         const child = {
           id:'ЗАП-' + state.nextTask++, parent:task.id, title:title.trim(), status, due, request,
-          start:'', description:'', priority:'none', tags:[], depends:[], assignee:''
+          start:'', description:'', priority:'none', tags:[], depends:[], assignee
         };
         state.tasks.push(child);
         NBTasks.recordCreation(child, 'NervBot');

@@ -85,8 +85,11 @@
       ['quiet', 'Режим тишины', true, 'Отключает звук и счётчик. События остаются во входящих.']
     ]],
     bot: ['NervBot', 'bot', [
-      ['', 'Личный помощник', null, 'В клиенте NervBot готовит предложения по выбранному тексту. Перед изменениями требуется ваше подтверждение.'],
-      ['', 'Модель и ключ API', null, 'Подключение модели доступно в приложении для macOS. Демо не запрашивает ключ и не отправляет данные.']
+      ['bot-new', 'Открыть NervBot', 'action', 'Проверьте сроки, найдите блокировки или попросите сводку проекта.'],
+      ['bot-history', 'История поручений', 'action', 'Вернитесь к результатам и предложениям, которые ещё ждут решения.'],
+      ['', 'Выбор источников', null, 'Выделите фрагмент заметки, выберите стикер или откройте задачу. Кнопка NervBot передаст помощнику выбранный материал.'],
+      ['', 'Подтверждение изменений', null, 'Проверьте каждый пункт перед применением. Правки открытой карточки попадут в задачу только после сохранения.'],
+      ['', 'Локальные данные', null, 'Здесь работают встроенные правила без нейросети и ключей API. Поручения сохраняются в этом браузере и входят в снимок пространства.']
     ]],
     mods: ['Моды', 'mods', [
       ['', 'Локальные расширения', null, 'Для установки выберите папку модов в клиенте macOS и проверьте разрешения пакета. В этом файле моды не запускаются.']
@@ -119,6 +122,7 @@
   };
   function open(section) {
     const { state, icon, esc, avatar } = NB;
+    if (section === 'bot' && !window.NBAgent) section = 'appearance';
     const previous = document.activeElement;
     const original = {
       ...state.prefs, name: state.people[0], mode: state.mode, workspace: state.name, project: state.project
@@ -161,6 +165,7 @@
       const q = query.value.trim().toLowerCase().replaceAll('ё', 'е');
       nav.innerHTML = Object.entries(groups).map(([group, ids]) => {
         const links = ids.map(id => {
+          if (id === 'bot' && !window.NBAgent) return '';
           const [name, symbol, fields] = pages[id];
           const matches = s => s.toLowerCase().replaceAll('ё', 'е').includes(q);
           const match = fields.find(([,title,options,hint]) =>
@@ -168,7 +173,7 @@
           const parameter = !(matches(name) || matches(group));
           if (parameter && !match) return '';
           return `<button data-section="${id}" data-field="${parameter ? match[0] : ''}"
-            ${id === section ? 'aria-current="page"' : ''}>${icon(symbol, 17)}
+            ${id === section ? 'aria-current="page"' : ''}>${id === 'bot' ? NBAgent.mark() : icon(symbol, 17)}
             <span>${name}${parameter ? '<small>' + match[1] + '</small>' : ''}</span></button>`;
         }).join('');
         return links && '<h3>' + group + '</h3>' + links;
@@ -199,6 +204,7 @@
     }
     function control([key, label, options, hint]) {
       const value = draft[key];
+      if (key === 'bot-history') hint = state.agentJobs?.length ? 'Сохранено поручений · ' + state.agentJobs.length : 'Здесь появятся результаты первых поручений.';
       const input = `id="pref-${key}" data-pref="${key}" aria-label="${label}"`;
       let el = '';
       if (key === 'accent') {
@@ -229,6 +235,7 @@
       const [name,,fields] = pages[section];
       let head = '';
       if (section === 'appearance') head = preview();
+      if (section === 'bot') head = `<div class="pref-agent">${NBAgent.mark()}<span>Работает в этом браузере</span></div>`;
       if (section === 'profile') head = `<div class="pref-person">${avatar(draft.name)}<strong>${esc(draft.name)}</strong><small>${state.demo ? 'Демо' : 'Локально'}</small></div>`;
       if (section === 'members') head = [draft.name, ...state.people.slice(1)].map((person,i) =>
         `<div class="pref-person">${avatar(person)}${esc(person)}<small>${i ? 'Участник' : 'Владелец' + (draft.role ? ' · ' + esc(draft.role) : '')}</small></div>`).join('');
@@ -278,6 +285,11 @@
       if (key === 'login') {
         dialog.close();
         NBStudio.login();
+      }
+      if (key === 'bot-new' || key === 'bot-history') {
+        dialog.close();
+        restoreFocus();
+        NBAgent.open({screen:key === 'bot-new' ? 'new' : 'history'});
       }
       if (key === 'recent') {
         state.recent = [];

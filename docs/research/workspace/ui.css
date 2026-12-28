@@ -426,7 +426,12 @@ html[data-font=mono] :is(.doc, .pref-sample) { font-family: ui-monospace, monosp
 #palette .nb-query input { min-width: 0; }
 .agent-origin { background-color: var(--tint); outline: 1px solid var(--accent); border-radius: 5px; }
 #palette mark { background: none; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+#page-menu .agent-compact-star { display: none; }
 @media (max-width: 760px), (pointer: coarse) {
   #palette .nb-search-groups button { min-width: 44px; min-height: 44px; padding-inline: 5px; }
   #palette .nb-search-groups { flex-wrap: wrap; padding-inline: 6px; }
+}
+@media (max-width: 390px) {
+  #page-menu .agent-compact-star { display: flex; }
+  #topbar [data-action=star] { display: none; }
 }

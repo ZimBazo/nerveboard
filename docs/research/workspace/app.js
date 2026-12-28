@@ -10,6 +10,7 @@
   const palette = byId('palette');
   const baseKey = 'nervboard.workspace.studio4.v1';
   let key = baseKey;
+  let stored;
   const sections = {
     home: 'Студия', inbox: 'Входящие', mine: 'Мои задачи', project: 'Обзор проекта',
     tasks: 'Задачи', board: 'Доска', archive: 'Архив', trash: 'Корзина'
@@ -107,7 +108,8 @@
     try {
       const active = localStorage.getItem(baseKey + '.active');
       if (active && active.startsWith(baseKey + '.space.')) key = active;
-      const data = JSON.parse(localStorage.getItem(key));
+      stored = localStorage.getItem(key);
+      const data = JSON.parse(stored);
       if (data) return data;
     } catch {
       byId('storage-warning').hidden = false;
@@ -122,14 +124,13 @@
     clearSaved = setTimeout(() => saved.replaceChildren(), 280);
   }
   function save(announce = false) {
-    try {
-      localStorage.setItem(key, JSON.stringify(state));
-      byId('storage-warning').hidden = true;
-    } catch {
+    const failure = persist(state);
+    if (failure) {
       clearTimeout(hideSaved);
       clearTimeout(clearSaved);
       saved.classList.remove('visible');
       saved.replaceChildren();
+      byId('storage-warning').textContent = failure + ' Скопируйте несохранённый текст перед уходом.';
       byId('storage-warning').hidden = false;
       return false;
     }
@@ -142,6 +143,26 @@
     clearTimeout(hideSaved);
     hideSaved = setTimeout(dismissSaved, 1750);
     return true;
+  }
+
+  // Навигация тоже сохраняет пространство и не должна затирать правки другой вкладки.
+  function persist(data) {
+    try {
+      if (localStorage.getItem(key) !== stored) return 'Пространство изменилось в другой вкладке. Перезагрузите страницу и повторите поручение.';
+      const next = JSON.stringify(data);
+      localStorage.setItem(key, next);
+      stored = next;
+      byId('storage-warning').hidden = true;
+      return '';
+    } catch {
+      return 'Браузер не сохранил изменения. Проверьте доступ и свободное место, затем повторите.';
+    }
+  }
+
+  function saveProposal(changes) {
+    const failure = persist({ ...state, ...changes });
+    if (!failure) Object.assign(state, changes);
+    return failure;
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
@@ -294,15 +315,20 @@
         ${view === 'note' ? titleLabel(noteId) : `<span class="nb-clip">${view === 'home' ? esc(state.name) : name}</span>`}
       </div>
       ${sidebar.hidden ? action('search', 'Поиск', 'data-action="search"', 18) : ''}
+      <button class="agent-entry" data-action="agent" aria-label="NervBot" aria-controls="agent" title="NervBot">
+        ${NBAgent.mark()}<span>NervBot</span>
+      </button>
       ${view === 'note' ? `
         ${action('star', favorite ? 'Убрать из избранного' : 'Добавить в избранное', `data-action="star" aria-pressed="${favorite}"`, 17)}
         ${action('more', 'Меню страницы', 'popovertarget="page-menu"', 18)}` : ''}`;
     menu.innerHTML = `
       <button data-action="child">${icon('plus')}Добавить вложенную страницу</button>
       <button data-action="duplicate">${icon('copy')}Дублировать страницу</button>
+      <button class="agent-compact-star" data-action="star">${icon('star')}${favorite ? 'Убрать из избранного' : 'Добавить в избранное'}</button>
       <button data-action="board">${icon('board')}Открыть доску</button>
       <button data-action="archivePage">${icon('archive')}В архив</button>
       <button data-action="trashPage">${icon('trash')}В корзину</button>`;
+    NBAgent.badge();
   }
 
   function layout() {
@@ -331,6 +357,7 @@
     if (state.view === 'note') renderEditor(content, findNote(state.noteId));
     if (state.view === 'tasks') NBTasks.render(content);
     if (state.view === 'board') renderBoard(content);
+    NBAgent.pageChanged();
   }
 
   function theme() {
@@ -367,6 +394,7 @@
         name: t.title, mark: NB.statusIcon(t.status), type: t.id, group: 'Задача',
         extra: [t.description,t.assignee,...t.tags].join(' ').trim(), run: () => NB.openTask(t.id)
       })),
+      { name: 'NervBot', mark: NBAgent.mark(), type: 'Команда', extra: 'Помощник Поручение', run: commands.agent },
       ...[
         ['Студия', 'home', () => go('home')],
         ['Входящие', 'inbox', commands.inbox],
@@ -512,6 +540,10 @@
     settings: () => NBSettings.open('appearance'),
     profile: () => NBSettings.open('profile'),
     create: () => NB.newTask(),
+    agent: () => {
+      if (mobileOpen) toggleSidebar();
+      NBAgent.open();
+    },
     search,
     toggle: toggleSidebar,
     page: () => newPage(),
@@ -524,7 +556,8 @@
       toggle(state.favorites, state.noteId);
       tree();
       toolbar();
-      document.querySelector('[data-action=star]').focus();
+      const star = byId('topbar').querySelector('[data-action=star]');
+      (star.offsetWidth ? star : byId('topbar').querySelector('[popovertarget=page-menu]')).focus();
     },
     theme: () => {
       theme();
@@ -609,10 +642,11 @@
   });
 
   window.NB = {
-    state, save, render, esc, plainText, icon, avatar, go, updateTitle, action,
+    state, save, saveProposal, render, esc, plainText, icon, avatar, go, updateTitle, action,
     fresh, openBoardPreview, newPage, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;
   render();
+  NBAgent.init();
 })();
