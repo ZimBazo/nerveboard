@@ -168,7 +168,8 @@
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
-  const titleOf = id => findNote(id)?.title?.trim() || 'Без названия';
+  const pageTitle = note => note?.title?.trim() || 'Без названия';
+  const titleOf = id => pageTitle(findNote(id));
   const here = () => ({ view: state.view, noteId: state.noteId, mine: state.mine });
   const history = [here()];
   let cursor = 0;
@@ -181,6 +182,9 @@
   }
   function rememberPage(id) {
     state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
+    for (let note = findNote(id); note?.parent; note = findNote(note.parent)) {
+      state.folded = state.folded.filter(item => item !== note.parent);
+    }
   }
   function openBoardPreview() {
     transitionBoard(() => {
@@ -209,9 +213,6 @@
     if (view === 'note') {
       state.noteId = id;
       rememberPage(id);
-      for (let note = findNote(id); note?.parent; note = findNote(note.parent)) {
-        state.folded = state.folded.filter(item => item !== note.parent);
-      }
     }
     const last = history[cursor];
     if (last.view !== view || last.noteId !== state.noteId || last.mine !== state.mine) {
@@ -235,12 +236,13 @@
   }
   function updateTitle(id, title) {
     findNote(id).title = title;
+    const name = titleOf(id);
     document.querySelectorAll('[data-title]').forEach(node => {
       if (node.dataset.title !== id) return;
-      node.textContent = titleOf(id);
-      node.title = titleOf(id);
+      node.title = name;
+      node.innerHTML = clippedTitle(name);
     });
-    if (state.noteId === id) document.title = titleOf(id) + ' · Nervboard';
+    if (state.noteId === id) document.title = name + ' · Nervboard';
     save(true);
   }
 
@@ -251,36 +253,49 @@
     return `<div class="nb-nav-row ${active ? 'active' : ''}">
       ${destination(name, text, attr + (active ? ' aria-current="page"' : ''), extra)}</div>`;
   }
+  function clippedTitle(name) {
+    // В серии однотипных названий номер должен оставаться видимым после многоточия.
+    const number = name.match(/\s+(?:№\s*)?\d{1,6}$/);
+    if (!number) return esc(name);
+    return `<span class="nb-numbered"><span class="nb-clip">${esc(name.slice(0, number.index))}</span><span>${esc(number[0])}</span></span>`;
+  }
   function titleLabel(id) {
-    return `<span class="nb-clip" data-title="${id}" title="${esc(titleOf(id))}">${esc(titleOf(id))}</span>`;
+    const name = titleOf(id);
+    return `<span class="nb-clip" data-title="${id}" title="${esc(name)}">${clippedTitle(name)}</span>`;
   }
   function entry(note, depth, favorite = false) {
     const { id } = note;
-    const children = state.notes.filter(item => item.parent === id);
+    const children = favorite ? [] : state.notes.filter(item => item.parent === id);
     const active = state.view === 'note' && id === state.noteId;
     const open = !state.folded.includes(id);
-    const branch = children.length && !favorite ? action('chevron-down',
-      (open ? 'Свернуть' : 'Развернуть') + ' подстраницы', `data-fold="${id}" aria-expanded="${open}"`, 14, 'branch') : '';
+    const description = `aria-describedby="tree-page-${id}"`;
+    const branch = children.length ? action('chevron-down', (open ? 'Свернуть' : 'Развернуть') + ' подстраницы',
+      `data-fold="${id}" aria-expanded="${open}" ${description}`, 14, 'branch') : '';
     return `<div class="nb-nav-row ${active ? 'active' : ''}" style="--indent:${Math.min(5, depth) * 15}px">
       ${branch}
-      <button class="nb-destination" data-page="${id}" ${active ? 'aria-current="page"' : ''}>
+      <button class="nb-destination" data-page="${id}" ${favorite ? '' : `id="tree-page-${id}"`} ${active ? 'aria-current="page"' : ''}>
         ${icon('file', 17)}${titleLabel(id)}
       </button>
-      ${favorite ? '' : action('plus', 'Добавить вложенную страницу', `data-child="${id}"`, 14, 'add-child')}
-    </div>` + (favorite || !open ? '' : children.map(child => entry(child, depth + 1)).join(''));
+      ${favorite ? '' : action('plus', 'Добавить вложенную страницу', `data-child="${id}" ${description}`, 14, 'add-child')}
+    </div>` + (open ? children.map(child => entry(child, depth + 1)).join('') : '');
   }
   function tree() {
     const mine = state.view === 'tasks' && state.mine;
-    const favorites = state.favorites.map(findNote).filter(Boolean).map(note => entry(note, 0, true)).join('');
+    const favorites = state.favorites.map(findNote).filter(Boolean);
+    const favoritesOpen = !state.folded.includes('favorites');
     const unread = state.prefs.badges ? NBStudio.unread() : 0;
     const projectOpen = !state.folded.includes('project');
-    byId('tree').innerHTML = `
-      ${destination('search', 'Поиск', 'data-action="search"', state.prefs.shortcuts ? '<kbd>⌘ K</kbd>' : '')}
+    byId('tree-search').innerHTML = destination('search', 'Поиск', 'data-action="search"',
+      state.prefs.shortcuts ? '<kbd>⌘ K</kbd>' : '');
+    byId('tree-list').innerHTML = `
       ${destination('plus', 'Новая задача', 'data-action="create"', state.prefs.shortcuts ? '<kbd>⌘ ↵</kbd>' : '')}
       ${row('home', 'Студия', 'data-action="home"', state.view === 'home')}
       ${row('inbox', 'Входящие', 'data-action="inbox"', state.view === 'inbox', unread ? '<small>' + unread + '</small>' : '')}
       ${row('mine', 'Мои задачи', 'data-action="mine"', mine)}
-      ${favorites ? '<div class="nb-group">Избранное</div>' + favorites : ''}
+      ${favorites.length ? `<button class="nb-group nb-favorites" data-fold="favorites" aria-expanded="${favoritesOpen}">
+        Избранное<span>${favorites.length}</span>${icon('chevron-down', 14)}
+      </button>` : ''}
+      ${favoritesOpen ? favorites.map(note => entry(note, 0, true)).join('') : ''}
       <div class="nb-group">Проекты</div>
       <div class="nb-nav-row folder ${state.view === 'project' ? 'active' : ''}">
         ${destination('folder', esc(state.project), 'data-action="project" title="Обзор проекта"' + (state.view === 'project' ? ' aria-current="page"' : ''))}
@@ -301,7 +316,7 @@
       saved.after(agentEntry);
       agentEntry.onclick = commands.agent;
     } else {
-      byId('tree').querySelector('[data-action=create]').after(agentEntry);
+      byId('tree-list').querySelector('[data-action=create]').after(agentEntry);
       agentEntry.onclick = null;
     }
     NBAgent.badge();
@@ -343,11 +358,24 @@
       <button data-action="trashPage">${icon('trash')}В корзину</button>`;
   }
 
+  function revealDestination() {
+    if (sidebar.hidden) return;
+    const tree = byId('tree-list');
+    const rows = tree.querySelectorAll('[aria-current=page]');
+    const bounds = tree.getBoundingClientRect();
+    // Оставляем видимую ссылку в избранном на месте. Иначе показываем страницу в её ветке.
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= bounds.top && rect.bottom <= bounds.bottom) return;
+    }
+    rows[rows.length - 1]?.scrollIntoView({block:'center'});
+  }
   function layout() {
     sidebar.hidden = mobile.matches ? !mobileOpen : state.collapsed;
     byId('workspace').inert = mobile.matches && mobileOpen;
     byId('veil').hidden = !byId('workspace').inert;
     toolbar();
+    revealDestination();
   }
   function toggleSidebar() {
     if (mobile.matches) mobileOpen = !mobileOpen;
@@ -397,9 +425,24 @@
       <footer><kbd>↑ ↓</kbd>Выбрать <kbd>↵</kbd>Открыть</footer>`;
     const input = palette.querySelector('input');
     const results = byId('results');
+    const notes = new Map(state.notes.map(note => [note.id, note]));
+    const titleCounts = new Map();
+    for (const note of state.notes) {
+      const name = pageTitle(note);
+      titleCounts.set(name, (titleCounts.get(name) || 0) + 1);
+    }
+    function parentPath(id) {
+      const path = [];
+      for (let note = notes.get(id); note; note = notes.get(note.parent)) {
+        const name = pageTitle(note);
+        path.unshift(name);
+        if (titleCounts.get(name) === 1) break;
+      }
+      return path.join(' › ');
+    }
     const choices = [
       ...state.notes.map(n => ({
-        name: titleOf(n.id), mark: icon('file'), type: 'Страница',
+        name: pageTitle(n), mark: icon('file'), type: 'Страница', parent: parentPath(n.parent),
         blocks:n.blocks.map(b => plainText(b.text || '')),
         run(index) {
           go('note', n.id);
@@ -471,18 +514,21 @@
         });
       }
       hits.sort((a,b) => a.rank - b.rank);
-      function match(name) {
+      function match(name, page = false) {
+        if (!word && page) return clippedTitle(name);
         const at = fold(name).indexOf(word);
         if (!word || at < 0) return esc(name);
-        const start = Math.max(0, at - (mobile.matches ? 9 : 30));
+        const full = page && name.length <= 120;
+        const start = full ? 0 : Math.max(0, at - (mobile.matches ? 9 : 30));
         const end = at + word.length;
-        const limit = end + (mobile.matches ? 21 : 62);
+        const limit = full ? name.length : end + (mobile.matches ? 21 : 62);
         return (start ? '…' : '') + esc(name.slice(start,at)) + '<mark>' + esc(name.slice(at,end)) +
           '</mark>' + esc(name.slice(end,limit)) + (name.length > limit ? '…' : '');
       }
       results.innerHTML = hits.map((c, i) => `
         <button id="hit-${i}" data-index="${i}" role="option" aria-selected="false" tabindex="-1">
-          ${c.mark}<span class="${word ? 'nb-found' : 'nb-clip'}">${match(c.name)}
+          ${c.mark}<span class="${word ? 'nb-found' : 'nb-clip'}">${match(c.name, c.type === 'Страница')}
+          ${c.parent ? `<span class="nb-parent nb-clip" title="${esc(c.parent)}">${esc(c.parent)}</span>` : ''}
           ${c.block ? `<span class="nb-match">${match(c.block)}</span>` : ''}</span><small>${match(c.type)}</small>
         </button>`
       ).join('') || '<p>Совпадений нет. Попробуйте другое название или номер задачи.</p>';
@@ -573,6 +619,7 @@
       toggle(state.favorites, state.noteId);
       tree();
       toolbar();
+      revealDestination();
       const star = byId('topbar').querySelector('[data-action=star]');
       (star.offsetWidth ? star : byId('topbar').querySelector('[popovertarget=page-menu]')).focus();
     },

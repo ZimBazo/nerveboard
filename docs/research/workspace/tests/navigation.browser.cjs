@@ -7,7 +7,7 @@ const file = process.argv[2] || resolve(__dirname, '../index.html');
 const url = pathToFileURL(file).href;
 const five = '.task-row[data-task="ЗАП-5"]';
 
-async function check(page, narrow) {
+async function checkTasks(page, narrow) {
   const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
   const back = () => activate('#topbar [data-action=back]');
   const forward = () => activate('#topbar [data-action=forward]');
@@ -20,7 +20,7 @@ async function check(page, narrow) {
   await page.evaluate(() => document.fonts.ready);
   if (!narrow) {
     const viewport = page.viewportSize();
-    const tree = page.locator('#tree');
+    const tree = page.locator('#tree-list');
     await tree.waitFor({state:'visible'});
     for (const height of [720, 721, 750, 751, 786, 820]) {
       await page.setViewportSize({width:viewport.width, height});
@@ -99,10 +99,87 @@ async function check(page, narrow) {
   }
 }
 
+async function checkPages(page, narrow) {
+  const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
+  const menu = async () => {
+    if (narrow) await activate('#topbar [data-action=toggle]');
+  };
+  const current = page.locator('#tree [data-page=proof][aria-current=page]');
+  async function checkCurrent() {
+    assert.equal(await current.count(), 1);
+    assert.ok(await current.evaluate(button => {
+      const tree = button.closest('#tree-list').getBoundingClientRect();
+      const row = button.getBoundingClientRect();
+      return row.top >= tree.top && row.bottom <= tree.bottom;
+    }), 'Строка открытой страницы за краем меню');
+  }
+  await page.goto(url);
+  await page.evaluate(() => {
+    const add = (id, title, parent = null) => NB.state.notes.push({id, title, parent, date:'2026-12-29', blocks:[]});
+    for (let i = 1; i <= 24; i++) {
+      add('shoot' + i, 'Материалы съёмки и согласования № ' + i);
+      NB.state.favorites.push('shoot' + i);
+    }
+    const title = 'Согласование цветопроб для первого разворота и обложки зимнего каталога';
+    add('catalog', 'Каталог');
+    add('moscow', 'Москва', 'catalog');
+    add('kazan', 'Казань', 'catalog');
+    add('press1', 'Печать', 'moscow');
+    add('press2', 'Печать', 'kazan');
+    add('other', title, 'press1');
+    add('proof', title, 'press2');
+    add('print', title + ' в типографии «Заря»', 'press2');
+    NB.state.folded.push('catalog', 'kazan');
+    NB.render();
+  });
+  await menu();
+  await activate('#tree [data-action=search]');
+  await page.fill('#palette input', 'цветопроб для');
+  const hits = page.locator('#results [role=option]');
+  assert.equal(await hits.count(), 3);
+  assert.match(await hits.nth(0).innerText(), /Москва › Печать/);
+  assert.match(await hits.nth(1).innerText(), /Казань › Печать/);
+  assert.match(await hits.nth(2).innerText(), /«Заря»/);
+  if (narrow) await hits.nth(1).tap();
+  else {
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+  }
+  await menu();
+  await checkCurrent();
+  assert.ok(await page.locator('#tree [data-action=search]').evaluate(button =>
+    button.getBoundingClientRect().top >= button.closest('nav').getBoundingClientRect().top));
+  await activate('#tree [data-fold=catalog]');
+  await activate('#tree [data-action=home]');
+  await activate('#topbar [data-action=back]');
+  await menu();
+  await checkCurrent();
+
+  const favorites = '#tree [data-fold=favorites]';
+  await activate(favorites);
+  assert.equal(await page.getAttribute(favorites, 'aria-expanded'), 'false');
+  assert.equal(await page.locator('#tree [data-page=shoot24]').count(), 1);
+  await page.reload();
+  await menu();
+  assert.equal(await page.getAttribute(favorites, 'aria-expanded'), 'false');
+  await activate(favorites);
+  assert.equal(await page.locator('#tree [data-page=shoot24]').count(), 2);
+  await activate('#tree [data-page=shoot24]');
+  await menu();
+  const selected = page.locator('#tree [data-page=shoot24][aria-current=page]');
+  assert.equal(await selected.count(), 2);
+  const label = selected.first().locator('[data-title]');
+  assert.equal(await label.textContent(), 'Материалы съёмки и согласования № 24');
+  assert.ok(await label.evaluate(el => {
+    const number = el.querySelector('.nb-numbered > span:last-child');
+    return number.textContent === ' № 24' && number.getBoundingClientRect().right <= el.getBoundingClientRect().right + 1;
+  }), 'Номер избранной страницы скрыт');
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true
@@ -113,7 +190,7 @@ async function check(page, narrow) {
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
       await check(page, narrow);
       assert.deepEqual(errors, []);
-      console.log('PASS', narrow ? '320 px, касания' : '1280 px, клавиатура', file);
+      console.log('PASS', check.name, narrow ? '320 px, касания' : '1280 px, клавиатура', file);
       await context.close();
     }
   } finally {

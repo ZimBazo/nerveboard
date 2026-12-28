@@ -153,6 +153,8 @@ kbd {
 }
 .nb-avatar.me { background: var(--primary); color: var(--on-primary); }
 .nb-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.nb-numbered { display: flex; }
+.nb-numbered > span:last-child { flex: none; white-space: pre; }
 #sidebar {
   display: flex;
   flex: none;
@@ -170,9 +172,10 @@ kbd {
 #brand b { font-size: 18px; letter-spacing: -.045em; font-weight: 610; }
 html[data-theme=light] #mark { filter: brightness(.68) contrast(1.5); }
 #brand button, .nb-group > button, #account .nb-icon, #sidebar kbd { margin-left: auto; }
-#tree { flex: 1; padding-block: 6px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-#tree, #account { display: flex; flex-direction: column; gap: 2px; }
-#tree > *, #account > * { flex-shrink: 0; }
+#tree { flex: 1; min-height: 0; padding-top: 6px; }
+#tree-list { padding-bottom: 6px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+#tree, #tree-list, #account { display: flex; flex-direction: column; gap: 2px; }
+#tree-search, #tree-list > *, #account > * { flex-shrink: 0; }
 #sidebar .nb-destination {
   padding: 0 10px;
   height: clamp(30px, 5vh - 7px, 36px);
@@ -206,6 +209,9 @@ html[data-theme=light] #mark { filter: brightness(.68) contrast(1.5); }
   font-weight: 525;
   color: var(--muted);
 }
+.nb-favorites { justify-content: flex-start; padding-right: 9px; }
+.nb-favorites span { margin-left: auto; font-family: var(--font-numeric); font-size: 13px; }
+.nb-favorites[aria-expanded=false] svg { transform: rotate(-90deg); }
 .nb-nav-row { border-radius: 6px; min-width: 0; position: relative; padding-left: var(--indent, 0); }
 .nb-nav-row:hover { background: var(--hover); }
 .nb-nav-row.active {
@@ -422,12 +428,14 @@ html[data-font=mono] :is(.doc, .pref-sample) { font-family: ui-monospace, monosp
 #palette .nb-search-groups [aria-pressed=true] { background: var(--selection); color: var(--text); }
 #palette .nb-found { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
 #palette .nb-match { display: block; color: var(--secondary); font-size: 13px; margin-top: 3px; }
+#palette .nb-parent { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
 #palette #results button > svg { flex: none; }
 #palette .nb-query input { min-width: 0; }
 .agent-origin { background-color: var(--tint); outline: 1px solid var(--accent); border-radius: 5px; }
 #palette mark { background: none; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 #page-menu .agent-compact-star { display: none; }
 @media (max-width: 760px), (pointer: coarse) {
+  #palette #results button:has(.nb-parent) small { display: none; }
   #palette .nb-search-groups button { min-width: 44px; min-height: 44px; padding-inline: 5px; }
   #palette .nb-search-groups { flex-wrap: wrap; padding-inline: 6px; }
 }
