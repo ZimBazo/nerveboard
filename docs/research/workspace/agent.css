@@ -1,14 +1,50 @@
-.agent-entry {
-  flex: none;
-  min-height: 34px;
-  margin-inline: 5px;
-  color: var(--secondary);
-  font-weight: 520;
-}
 .agent-mark { display: inline-flex; align-items: center; flex: none; }
-.agent-entry[aria-expanded=true] { background: var(--selection); }
-.agent-entry[data-state=ready]::after { content: 'Готово'; color: var(--done); }
-.agent-entry[data-state=read]::after { content: 'В работе'; color: var(--muted); }
+#sidebar [data-action=create]:has(+ .agent-entry) { margin-bottom: 0; }
+#sidebar .agent-entry { margin-bottom: 10px; }
+#sidebar .agent-entry[aria-expanded=true] { background: var(--selection); color: var(--text); }
+#sidebar .agent-entry[aria-expanded=true] svg { color: var(--accent); }
+#sidebar .agent-entry::after { margin-left: auto; font-size: 12px; }
+#sidebar .agent-entry[data-state=ready]::after { content: 'Готово'; color: var(--done); }
+#sidebar .agent-entry[data-state=read]::after { content: 'В работе'; color: var(--muted); }
+
+#workspace > .agent-entry {
+  position: absolute;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  right: max(16px, env(safe-area-inset-right));
+  z-index: 8;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: var(--satin), var(--raised);
+  box-shadow: inset 0 1px #fff1, 0 2px 5px #0002, var(--elevation);
+  font-size: 14px;
+  font-weight: 540;
+}
+#workspace > .agent-entry:hover { background-color: var(--hover); border-color: var(--muted); }
+#workspace > .agent-entry:active { background-color: var(--selection); }
+#workspace > .agent-entry:is([data-state=read],[data-state=ready])::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--doing);
+}
+#workspace > .agent-entry[data-state=ready]::after { background: var(--done); }
+#workspace[inert] > .agent-entry, #workspace:has(.agent-return) > .agent-entry,
+#content:has(.board-menu:not([hidden])) ~ .agent-entry { display: none; }
+#content:has(~ .agent-entry) { scroll-padding-bottom: 76px; }
+#content:not([data-view=board],[data-view=note]):has(~ .agent-entry) { padding-bottom: 60px; }
+#content[data-view=board] ~ .agent-entry { bottom: 82px; }
+#workspace:has(> .agent-entry) .board-map { right: 136px; }
+@media (max-width: 450px) {
+  #content[data-view=board] ~ .agent-entry { bottom: 144px; right: 12px; }
+  #workspace:has(> .agent-entry) .board-map { left: 12px; }
+  #workspace:has(> .agent-entry) #saved { bottom: 70px; }
+}
 #agent-overlay {
   position: fixed;
   inset: 0 0 0 auto;
@@ -293,10 +329,6 @@
   }
 }
 .agent-return { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); min-height: 44px; }
-@media (max-width: 900px) {
-  .agent-entry span:not(.agent-mark), .agent-entry[data-state]::after { display: none; }
-  .agent-entry { padding: 0; margin: 0; width: 44px; height: 44px; }
-}
 @media (max-width: 760px), (pointer: coarse) {
   #agent button, #agent input:not([type=checkbox]), #agent select, #agent label { min-height: 44px; }
   #agent .nb-icon, #agent .agent-compose button, #agent label.agent-select { min-width: 44px; }

@@ -14,7 +14,7 @@
     theme: 'dark', accent: 'silver', density: 'normal', font: 'system', motion: true,
     wide: false, spellcheck: true, cover: true, grid: true, snap: true,
     shortcuts: true, events: true, badges: true, quiet: false, sound: false,
-    assign: false, status: 'todo', role: demo ? 'Дизайнер' : '', preview: true
+    assign: false, status: 'todo', role: demo ? 'Дизайнер' : '', preview: true, botPosition: 'sidebar'
   });
   function apply(prefs) {
     const html = document.documentElement;
@@ -85,6 +85,7 @@
       ['quiet', 'Режим тишины', true, 'Отключает звук и счётчик. События остаются во входящих.']
     ]],
     bot: ['NervBot', 'bot', [
+      ['botPosition', 'Расположение кнопки', { sidebar: 'В боковом меню', floating: 'Плавающая кнопка' }, 'Плавающая кнопка появится справа внизу.'],
       ['bot-new', 'Открыть NervBot', 'action', 'Проверьте сроки, найдите блокировки или попросите сводку проекта.'],
       ['bot-history', 'История поручений', 'action', 'Вернитесь к результатам и предложениям, которые ещё ждут решения.'],
       ['', 'Выбор источников', null, 'Выделите фрагмент заметки, выберите стикер или откройте задачу. Кнопка NervBot передаст помощнику выбранный материал.'],
@@ -289,7 +290,7 @@
       if (key === 'bot-new' || key === 'bot-history') {
         dialog.close();
         restoreFocus();
-        NBAgent.open({screen:key === 'bot-new' ? 'new' : 'history'});
+        NB.openAgent({screen:key === 'bot-new' ? 'new' : 'history'});
       }
       if (key === 'recent') {
         state.recent = [];

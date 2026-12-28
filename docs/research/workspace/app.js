@@ -5,6 +5,7 @@
   }
   const content = byId('content');
   const sidebar = byId('sidebar');
+  const agentEntry = document.querySelector('.agent-entry');
   const mobile = matchMedia('(max-width: 760px)');
   const menu = byId('page-menu');
   const palette = byId('palette');
@@ -117,6 +118,7 @@
     return fresh();
   }
   const state = load();
+  state.prefs.botPosition ??= 'sidebar';
   const saved = byId('saved');
   let hideSaved, clearSaved;
   function dismissSaved() {
@@ -289,6 +291,14 @@
         ${row('archive', 'Архив', 'data-action="archive"', state.view === 'archive')}
         ${row('trash', 'Корзина', 'data-action="trash"', state.view === 'trash')}
       </div>`;
+    if (state.prefs.botPosition === 'floating') {
+      saved.after(agentEntry);
+      agentEntry.onclick = commands.agent;
+    } else {
+      byId('tree').querySelector('[data-action=create]').after(agentEntry);
+      agentEntry.onclick = null;
+    }
+    NBAgent.badge();
   }
   function account() {
     const dark = document.documentElement.dataset.theme === 'dark';
@@ -315,9 +325,6 @@
         ${view === 'note' ? titleLabel(noteId) : `<span class="nb-clip">${view === 'home' ? esc(state.name) : name}</span>`}
       </div>
       ${sidebar.hidden ? action('search', 'Поиск', 'data-action="search"', 18) : ''}
-      <button class="agent-entry" data-action="agent" aria-label="NervBot" aria-controls="agent" title="NervBot">
-        ${NBAgent.mark()}<span>NervBot</span>
-      </button>
       ${view === 'note' ? `
         ${action('star', favorite ? 'Убрать из избранного' : 'Добавить в избранное', `data-action="star" aria-pressed="${favorite}"`, 17)}
         ${action('more', 'Меню страницы', 'popovertarget="page-menu"', 18)}` : ''}`;
@@ -328,7 +335,6 @@
       <button data-action="board">${icon('board')}Открыть доску</button>
       <button data-action="archivePage">${icon('archive')}В архив</button>
       <button data-action="trashPage">${icon('trash')}В корзину</button>`;
-    NBAgent.badge();
   }
 
   function layout() {
@@ -344,6 +350,10 @@
     save();
     const target = sidebar.hidden ? byId('topbar') : sidebar;
     target.querySelector('[data-action="toggle"]').focus();
+  }
+  function openAgent(options) {
+    if (mobileOpen) toggleSidebar();
+    NBAgent.open(options);
   }
   function render() {
     NBSettings.apply(state.prefs);
@@ -540,10 +550,7 @@
     settings: () => NBSettings.open('appearance'),
     profile: () => NBSettings.open('profile'),
     create: () => NB.newTask(),
-    agent: () => {
-      if (mobileOpen) toggleSidebar();
-      NBAgent.open();
-    },
+    agent: () => openAgent(),
     search,
     toggle: toggleSidebar,
     page: () => newPage(),
@@ -643,7 +650,7 @@
 
   window.NB = {
     state, save, saveProposal, render, esc, plainText, icon, avatar, go, updateTitle, action,
-    fresh, openBoardPreview, newPage, updateTracking, tree, account, key, baseKey,
+    fresh, openAgent, openBoardPreview, newPage, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;

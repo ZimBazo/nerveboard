@@ -1,6 +1,7 @@
 window.NBAgent = (() => {
   const pane = document.getElementById('agent');
   const overlay = document.getElementById('agent-overlay');
+  const entry = document.querySelector('.agent-entry');
   const narrow = matchMedia('(max-width: 1130px)');
   const rules = NBAgentRules;
   const escape = value => NB.esc(value);
@@ -24,6 +25,7 @@ window.NBAgent = (() => {
   let viewingSource = false, resume, sourceFocus, guide;
 
   function init() {
+    entry.insertAdjacentHTML('afterbegin', mark());
     jobs = structuredClone(NB.state.agentJobs || []);
     for (const job of jobs) if (running(job)) job.stage = 'stopped';
     try { text = sessionStorage.getItem(NB.key + '.prompt') || ''; } catch {}
@@ -50,8 +52,7 @@ window.NBAgent = (() => {
   function badge() {
     const waiting = history().filter(job => job.unread);
     const busy = history().some(running);
-    const entry = document.querySelector('#topbar .agent-entry');
-    if (!entry) return;
+    entry.hidden = !pane.hidden && NB.state.prefs.botPosition === 'floating';
     entry.setAttribute('aria-expanded', !pane.hidden);
     entry.dataset.state = busy ? 'read' : waiting.length ? 'ready' : '';
     const label = busy ? 'Идёт обработка' : waiting.length ? 'Новых результатов · ' + waiting.length : '';
@@ -158,7 +159,8 @@ window.NBAgent = (() => {
       savedPanel = null;
     }
     badge();
-    const focus = opener?.isConnected && opener !== document.body ? opener : document.querySelector('.agent-entry');
+    const focus = opener !== document.body && opener?.offsetWidth ? opener :
+      entry.offsetWidth ? entry : document.querySelector('#topbar [data-action=toggle]');
     focus?.focus({preventScroll:true});
     onClose?.();
     onClose = null;
