@@ -29,27 +29,40 @@ window.NBAgentRules = (() => {
     return found;
   }
 
+  const weekdays = ['воскресенье','понедельник','вторник','среду','четверг','пятницу','субботу'];
+  function validDate(value) {
+    if (!/^\d{4}-\d\d-\d\d$/.test(value)) return false;
+    const parsed = new Date(value + 'T12:00:00');
+    return Number.isFinite(+parsed) && day(parsed) === value;
+  }
+
   function dateIn(text, today) {
-    const relative = text.match(/послезавтра|завтра|сегодня|через (\d{1,3}) (?:день|дня|дней)/);
-    if (relative) {
+    const relative = text.match(/(?<!\p{L})(?:послезавтра|завтра|сегодня|через (\d{1,3}) (?:день|дня|дней))(?!\p{L})/gu) || [];
+    const named = text.split(/[^\p{L}]+/u).filter(word => weekdays.includes(word));
+    const iso = text.match(/\b\d{4}-\d\d-\d\d\b/g) || [];
+    const ru = text.match(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g) || [];
+    const words = text.match(/\b\d{1,2} (?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?!\p{L})(?: \d{4}\b)?/gu) || [];
+    const count = relative.length + named.length + iso.length + ru.length + words.length;
+    if (!count) return;
+    if (count !== 1 || named.length && /следующ|прошл|через неделю/.test(text)) return null;
+    if (relative.length || named.length) {
       const local = new Date(today);
-      local.setDate(local.getDate() + Number(relative[1] ?? ['сегодня','завтра','послезавтра'].indexOf(relative[0])));
+      const offset = named.length ? (weekdays.indexOf(named[0]) - local.getDay() + 7) % 7 :
+        relative[0].startsWith('через') ? Number(relative[0].split(' ')[1]) : ['сегодня','завтра','послезавтра'].indexOf(relative[0]);
+      local.setDate(local.getDate() + offset);
       return day(local);
     }
-    const iso = text.match(/\b(\d{4}-\d\d-\d\d)\b/);
-    const ru = text.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/);
-    const words = text.match(/\b(\d{1,2}) (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?: (\d{4}))?/);
     const pad = value => String(value).padStart(2, '0');
-    let value = iso?.[1];
-    if (ru) value = `${ru[3]}-${pad(ru[2])}-${pad(ru[1])}`;
-    if (words) {
-      const month = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ').indexOf(words[2]) + 1;
-      const tail = `-${pad(month)}-${pad(words[1])}`;
+    let value = iso[0];
+    if (ru.length) value = ru[0].split('.').reverse().map(pad).join('-');
+    if (words.length) {
+      const [date, name, explicitYear] = words[0].split(' ');
+      const month = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ').indexOf(name) + 1;
+      const tail = '-' + pad(month) + '-' + pad(date);
       const year = today.getFullYear();
-      value = (words[3] || year + (year + tail < day(today) ? 1 : 0)) + tail;
+      value = (explicitYear || year + (year + tail < day(today) ? 1 : 0)) + tail;
     }
-    const parsed = new Date(value + 'T12:00:00');
-    if (Number.isFinite(+parsed) && day(parsed) === value) return value;
+    return validDate(value) ? value : null;
   }
 
   function collect(context, draft) {
@@ -153,6 +166,7 @@ window.NBAgentRules = (() => {
   }
 
   function assignee(ask) {
+    if (/ или (?!зап-\d+)/.test(ask)) return;
     if (/^(сними|убери) исполнител/.test(ask)) return '';
     if (/(?:^| )(?:на меня|мне|меня)(?: |$)/.test(ask)) return NB.state.people[0];
     const words = ask.match(/[а-яa-z-]+/g) || [];
@@ -191,6 +205,46 @@ window.NBAgentRules = (() => {
     }
   }
 
+  function changeTask(task, fields) {
+    const {title, status, assignee, start, due} = task;
+    const before = {title, status, assignee, start, due};
+    if (Object.keys(fields).every(key => before[key] === fields[key]))
+      return {lines:[], changes:[], summary:'Эти значения уже стоят в ' + task.id + '.'};
+    const change = {id:task.id, title, status, assignee, due, before, ...fields};
+    return {lines:[], changes:[change], summary:''};
+  }
+
+  const questions = {due:'На какую дату перенести срок?', assignee:'Кого назначить?', status:'Какой статус поставить?'};
+  function requestChange(input, ids, field, value, known = {}) {
+    const choices = ids.length ? ids : input.taskId ? [input.taskId] : input.tasks.map(t => t.id);
+    const missing = ids.find(id => !input.tasks.some(t => t.id === id));
+    if (!choices.length || missing) return {lines:[], changes:[], summary:missing ?
+      'Добавьте ' + missing + ' или проект в источники. Архивные задачи недоступны.' : 'Добавьте задачу или проект в источники.'};
+    if (value != null && (ids.length === 1 || !ids.length && input.taskId)) {
+      return changeTask(input.tasks.find(t => t.id === choices[0]), {...known, [field]:value});
+    }
+    const summary = choices.length > 1 ? 'Какую задачу изменить?' : questions[field];
+    return {lines:[], changes:[], summary, clarify:{ids:choices, field, value:value ?? null, known}};
+  }
+
+  function resolve(clarify, input, id, value) {
+    const error = summary => ({lines:[], changes:[], summary});
+    const task = input?.tasks.find(t => t.id === id);
+    if (!task || !clarify.ids.includes(id)) return error('Задача недоступна. Проверьте источники.');
+    const {field, known} = clarify;
+    if (!Object.hasOwn(questions,field)) return error('Повторите поручение.');
+    if (value == null) return error(questions[field]);
+    const fields = {...known, [field]:value};
+    if (Object.keys(fields).some(key => !Object.hasOwn(questions,key))) return error('Повторите поручение.');
+    if ('status' in fields && !Object.hasOwn(NBTasks.labels,fields.status)) return error(questions.status);
+    if ('assignee' in fields && fields.assignee !== '' && !NB.state.people.includes(fields.assignee)) return error(questions.assignee);
+    if ('due' in fields && fields.due !== '') {
+      if (!validDate(fields.due)) return error(questions.due);
+      if (task.start > fields.due) return error('Задача начинается ' + dateLabel(task.start) + '. Выберите срок не раньше этой даты.');
+    }
+    return changeTask(task,fields);
+  }
+
   function suggest(prompt, input, today = new Date()) {
     const split = prompt.trim().match(/^((?:разбей|раздели|разложи|подзадачи)[^:]*)(?::(.*))?$/isu);
     const ask = normalize(split?.[1] ?? prompt);
@@ -198,8 +252,14 @@ window.NBAgentRules = (() => {
     const ids = [...new Set(ask.match(/зап-\d+/g)?.map(s => s.toUpperCase()))];
     const target = ids[0] || input.taskId;
     const task = input.tasks.find(t => t.id === target);
-    const status = /в работу|в работе|начни/.test(ask) ? 'doing' : /выполнению/.test(ask) ? 'todo' :
-      /бэклог|беклог/.test(ask) ? 'backlog' : /готово|готовые|заверши|закрой/.test(ask) ? 'done' : '';
+    const statuses = [
+      /в работу|в работе|начни/.test(ask) && 'doing',
+      /выполнению/.test(ask) && 'todo',
+      /бэклог|беклог/.test(ask) && 'backlog',
+      /готово|готовые|заверши|закрой|^выполни(?: |$)/.test(ask) && 'done'
+    ].filter(Boolean);
+    const status = statuses.length === 1 ? statuses[0] : '';
+    const due = /^(сними|убери) срок/.test(ask) ? '' : dateIn(ask, today);
     const create = prompt.trim().match(/^(?:создай|создать|добавь|добавить|заведи)\s+задачу(?:\s*[:«"]\s*|\s+)(.+)/isu);
     const meetingRequest = /встреч|протокол|заметк|выделени|материал|резюме|решени/.test(ask);
     if (/^(создай|создать|добавь|задача).*из (выделени|стикер|текст|фрагмент)/.test(ask)) {
@@ -208,26 +268,20 @@ window.NBAgentRules = (() => {
     } else if (create) {
       const title = create[1].trim().replace(/[»"]$/, '');
       result.changes.push({title});
+    } else if (/^(назначь|назначить)(?: |$)/.test(ask) && !ask.includes('срок') || /исполнител/.test(ask)) {
+      return requestChange(input,ids,'assignee',assignee(ask));
+    } else if (/^(?:переведи|заверши|выполни|закрой|начни|перенеси|сдвинь|срок|статус)(?: |$)/.test(ask) ||
+      /^(?:измени|поменяй|установи|поставь|назначь|сними|убери)\s/.test(ask) && (statuses.length || /срок|статус/.test(ask) || due !== undefined) ||
+      /^зап-\d+ (?:в |срок|статус)/.test(ask)) {
+      const wantsDate = due !== undefined || ask.includes('срок') || !statuses.length && /перенеси|сдвинь/.test(ask);
+      if (!wantsDate) return requestChange(input,ids,'status',status || null);
+      return requestChange(input,ids,'due',due,status ? {status} : {});
     } else if (ids.length > 1) {
       result.summary = 'Укажите один номер задачи в поручении.';
     } else if (target && !task) {
       result.summary = `Добавьте ${target} или проект в источники. Архивные задачи недоступны.`;
     } else if (split || /подзадач/.test(ask)) {
       subtasks(task, split?.[2], result);
-    } else if (/^(назначь|назначить)/.test(ask) && !ask.includes('срок') || /исполнител/.test(ask)) {
-      const person = assignee(ask);
-      if (!task) result.summary = 'Выберите одну задачу в источниках или укажите её номер.';
-      else if (person == null) result.summary = 'Укажите одно имя из команды. ' + NB.state.people.join(', ') + '.';
-      else if (task.assignee === person) result.summary = 'Исполнитель уже указан верно.';
-      else result.changes.push({id:task.id, title:task.title, status:task.status, due:task.due, assignee:person});
-    } else if (/^(?:переведи|заверши|закрой|начни|перенеси|сдвинь|срок|статус)\s/.test(ask) ||
-      /^(?:измени|поменяй|установи|поставь|назначь|сними|убери)\s/.test(ask) && (status || /срок|статус/.test(ask) || dateIn(ask,today)) ||
-      /^зап-\d+ (?:в |срок|статус)/.test(ask)) {
-      const due = /^(сними|убери) срок/.test(ask) ? '' : dateIn(ask, today);
-      if (!task) result.summary = 'Добавьте задачу в источники или укажите её номер.';
-      else if (due == null && (!status || ask.includes('срок'))) result.summary = 'Укажите статус или дату. Подойдут «В работе», «Готово», «завтра» и ДД.ММ.ГГГГ.';
-      else if ((!status || task.status === status) && (due == null || due === task.due)) result.summary = 'Эти значения уже стоят в ' + target + '.';
-      else result.changes.push({ id:task.id, title:task.title, status:status || task.status, due:due ?? task.due, assignee:task.assignee });
     } else if (/^(создай|создать|добавь|задача)/.test(ask) && input.blocks.length === 1) {
       fromClip(input.blocks[0], result);
     } else if (meetingRequest || input.blocks.length && /разбери|итог/.test(ask) && !target) {
@@ -239,10 +293,6 @@ window.NBAgentRules = (() => {
       result.summary = 'Такого поручения пока нет. Откройте «Команды» и выберите действие для текущих источников.';
     }
     for (const proposal of result.changes) {
-      if (proposal.id) {
-        proposal.before = { title:task.title, status:task.status, assignee:task.assignee, start:task.start, due:task.due };
-        continue;
-      }
       proposal.status = NB.state.prefs.status;
       proposal.assignee = NB.state.prefs.assign ? NB.state.people[0] : '';
       proposal.due = '';
@@ -341,5 +391,5 @@ window.NBAgentRules = (() => {
       JSON.stringify(before) === JSON.stringify(read());
   }
 
-  return {collect, suggest, prepare, batch, duplicate, dateLabel, snapshot, verify, locate};
+  return {collect, suggest, resolve, prepare, batch, duplicate, dateLabel, snapshot, verify, locate};
 })();

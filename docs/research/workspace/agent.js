@@ -10,9 +10,9 @@ window.NBAgent = (() => {
   const running = job => job.stage === 'read' || job.stage === 'check';
   const pending = job => job.result?.changes.some(p => !p.skip) && !job.decision;
   const stateNames = {read:'Читаю источники', check:'Проверяю задачи', stopped:'Остановлено', failed:'Нужна проверка', ready:'Готово'};
-  const needsInput = result => result && !result.changes.length && !result.lines.length;
+  const needsInput = result => result && !result.clarify && !result.changes.length && !result.lines.length;
   const status = job => job.decision || (pending(job) ? 'На проверку' :
-    needsInput(job.result) ? 'Нет результата' : stateNames[job.stage]);
+    job.result?.clarify ? 'Нужно уточнить' : needsInput(job.result) ? 'Нет результата' : stateNames[job.stage]);
   const when = time => new Date(time).toLocaleString('ru', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   const mark = () => `<span class="agent-mark" aria-hidden="true">${NB.icon('list',17)}</span>`;
   const page = () => NB.state.view === 'note' ? 'note/' + NB.state.noteId : NB.state.view;
@@ -212,7 +212,7 @@ window.NBAgent = (() => {
     }
     if (context.clip) return [context.clip.stickerId ? 'Создай задачу из стикера' : 'Создай задачу из выделения','Составь резюме'];
     if (context.notes.length) return ['Разбери встречу','Составь резюме','Выдели решения'];
-    return ['Составь сводку проекта','Покажи блокировки','Проверь сроки','Покажи мои задачи в работе'];
+    return ['Составь сводку проекта','Покажи блокировки','Проверь сроки','Покажи мои задачи в работе','Перенеси на пятницу'];
   }
 
   function composer() {
@@ -418,6 +418,93 @@ window.NBAgent = (() => {
         ${line.reason && !card ? `<p>${escape(line.reason)}</p>` : ''}</div>`).join('');
   }
 
+  const answers = new WeakMap();
+  function deadline(value) {
+    if (!value) return 'Выберите дату';
+    return new Date(value + 'T12:00:00').toLocaleDateString('ru',
+      {weekday:'long', day:'numeric', month:'long', year:'numeric'});
+  }
+
+  function clarification(job) {
+    const {ids, field, value, known} = job.result.clarify;
+    const answer = answers.get(job) || {id:ids.length === 1 ? ids[0] : '', value, clear:field === 'due' && value === ''};
+    answers.set(job,answer);
+    const choices = ids.map(id => card ? card.draft : task(id)).filter(Boolean);
+    if (!choices.length) return '<p>Задачи недоступны. Проверьте источники.</p>';
+    const name = t => escape(t.id + ' · ' + t.title);
+    const target = ids.length === 1 ? `<strong>${name(choices[0])}</strong>` :
+      `<label class="agent-task">Задача
+        <select name="task" required><option value="">Выберите задачу</option>
+        ${choices.map(t => `<option value="${escape(t.id)}" ${t.id===answer.id?'selected':''}>${name(t)}</option>`).join('')}
+        </select></label>`;
+    let control;
+    if (field === 'due') {
+      const {clear} = answer;
+      control = `<label class="agent-task">Новый срок
+        <span class="sheet-date">
+          <input type="date" name="due" required value="${escape(answer.value || '')}" ${clear?'disabled':''}>
+          <span aria-hidden="true"><span data-deadline>${deadline(answer.value)}</span>${NB.icon('calendar',16)}</span>
+        </span></label>
+        <label><input type="checkbox" name="clear" ${clear?'checked':''}>Снять срок</label>`;
+    } else {
+      const assign = field === 'assignee';
+      const options = assign ? Object.fromEntries(NB.state.people.map(name => [name,name])) : NBTasks.labels;
+      control = `<label class="agent-task">${assign?'Исполнитель':'Статус'}
+        <select name="choice" required><option value="">${assign?'Выберите участника':'Выберите статус'}</option>
+          ${NBTasks.options(options,answer.value)}
+          ${assign ? `<option value="" data-clear-person ${answer.value===''?'selected':''}>Снять исполнителя</option>` : ''}
+        </select></label>`;
+    }
+    return `<form class="agent-clarify" aria-labelledby="agent-question">
+      <h3 id="agent-question">${escape(job.result.summary)}</h3>
+      ${target}
+      ${known?.status ? `<small>Новый статус · ${escape(NBTasks.labels[known.status])}</small>` : ''}
+      ${control}
+      <footer><button type="button" data-reword>Изменить текст</button>
+        <button class="nb-primary" type="submit">Проверить</button></footer>
+    </form>`;
+  }
+
+  function readAnswer(form) {
+    const {task, due, clear, choice} = form.elements;
+    const answer = answers.get(current);
+    if (task) answer.id = task.value;
+    if (due) {
+      answer.clear = clear.checked;
+      due.disabled = answer.clear;
+      answer.value = due.value || null;
+      form.querySelector('[data-deadline]').textContent = deadline(answer.value);
+    } else answer.value = choice.selectedIndex > 0 ? choice.value : null;
+    return answer;
+  }
+
+  async function reviewAnswer(form) {
+    if (committing) return;
+    const job = current;
+    const {id,value,clear} = readAnswer(form);
+    const contents = rules.collect(job.context,card?.draft);
+    const result = rules.resolve(job.result.clarify,contents,id,clear ? '' : value);
+    if (!result.changes.length) return warn(result.summary);
+    committing = true;
+    form.inert = true;
+    try {
+      const snapshot = await rules.snapshot(contents,result.changes);
+      if (job !== current || pane.hidden || !form.isConnected) return;
+      const next = {...job, result:prepare(result), snapshot};
+      if (!card) {
+        const failure = NB.saveProposal({agentJobs:structuredClone(history().map(item => item === job ? next : item))});
+        if (failure) return warn(failure);
+      }
+      Object.assign(job,next);
+      answers.delete(job);
+      message = '';
+      draw('h2');
+    } finally {
+      form.inert = false;
+      committing = false;
+    }
+  }
+
   function results(job) {
     const {result} = job;
     const caption = names(context).join(' + ') || 'Выбрать источники';
@@ -431,7 +518,7 @@ window.NBAgent = (() => {
     if (job.preview && !context.notes.length && !context.clip && !context.taskId && context.project) return source + project();
     if (job.preview && context.taskId && !context.notes.length && !context.clip && !job.error)
       return source + taskPreview(card?.draft || task(context.taskId));
-    const single = result?.changes[0]?.before;
+    const single = result?.changes[0]?.before || result?.clarify;
     const title = job.preview ? context.taskId ? 'Задача ' + escape(context.taskId) :
       context.clip ? 'Задача из фрагмента' : 'Разбор встречи' : escape(job.prompt);
     const picked = result && selection(result);
@@ -440,14 +527,14 @@ window.NBAgent = (() => {
       ${!job.preview ? `<p class="agent-status" role="status">${escape(status(job))} · ${when(job.at)}</p>` : ''}
       ${running(job) ? '<button data-stop>Остановить</button>' : ''}
       ${job.error ? `<p>${escape(job.error)}</p>` : ''}
-      ${result ? `${result.changes.length ? `
+      ${result?.clarify ? clarification(job) : result ? `${result.changes.length ? `
         ${taskHeading(result,allowed,picked)}
         ${result.changes.map((p,i) => proposal(p,i,job.decision)).join('')}
         ${allowed && editing<0 ? `<footer class="agent-decision"><button data-reject>Отклонить</button>
           <button class="nb-primary" data-apply ${picked.count ? '' : 'disabled'}>${applyLabel(result,picked.count)}</button></footer>` : ''}` :
         !result.lines.length || result.lines[0].id && !job.preview ? `<p>${escape(result.summary)}</p>` : ''}
         ${notes(result)}${report(result)}` : ''}
-      ${!job.preview && !running(job) ? `<button data-repeat>${NB.icon('recent')}Повторить</button>` : ''}`;
+      ${!job.preview && !running(job) && !result?.clarify ? `<button data-repeat>${NB.icon('recent')}Повторить</button>` : ''}`;
   }
 
   function draw(focus, keepScroll = false) {
@@ -752,6 +839,11 @@ window.NBAgent = (() => {
       return NB.newTask();
     }
     if ('commands' in a) return toggleCommands();
+    if ('reword' in a) {
+      if (!text) prompt(job.prompt);
+      draw('#agent-prompt',true);
+      return;
+    }
     if ('example' in a) return run(commands()[a.example],true);
     if ('back' in a || 'editCancel' in a) return back();
     if ('repeat' in a) return run(job.prompt,true);
@@ -805,6 +897,7 @@ window.NBAgent = (() => {
   pane.addEventListener('submit', e => {
     e.preventDefault();
     if (e.target.matches('.agent-compose')) return run(text);
+    if (e.target.matches('.agent-clarify')) return reviewAnswer(e.target);
     const change = current.result.changes[editing];
     const title = q('[data-field=title]');
     if (!title.value.trim()) {
@@ -823,6 +916,11 @@ window.NBAgent = (() => {
 
   pane.addEventListener('input', e => {
     const el = e.target;
+    if (el.form?.matches('.agent-clarify')) {
+      readAnswer(el.form);
+      warn('');
+      return;
+    }
     if (el.id === 'agent-prompt') {
       prompt(el.value);
       q('.agent-compose [type=submit]').disabled = !text.trim();
