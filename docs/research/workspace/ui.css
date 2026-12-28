@@ -175,7 +175,7 @@ html[data-theme=light] #mark { filter: brightness(.68) contrast(1.5); }
 #tree > *, #account > * { flex-shrink: 0; }
 #sidebar .nb-destination {
   padding: 0 10px;
-  height: 36px;
+  height: clamp(30px, 5vh - 7px, 36px);
   gap: 11px;
   justify-content: flex-start;
   text-align: left;
@@ -200,7 +200,7 @@ html[data-theme=light] #mark { filter: brightness(.68) contrast(1.5); }
 #sidebar [data-action=create] svg { color: currentColor; }
 .nb-group {
   height: 28px;
-  margin: 21px 0 3px;
+  margin: clamp(8px, 10vh - 65px, 21px) 0 3px;
   padding: 0 2px 0 10px;
   font-size: 12px;
   font-weight: 525;
@@ -388,11 +388,9 @@ html[data-font=mono] :is(.doc, .pref-sample) { font-family: ui-monospace, monosp
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
-@media (max-height: 720px) and (min-width: 761px) and (pointer: fine) {
+@media (max-height: 750px) and (min-width: 761px) and (pointer: fine) {
   :root { --bar-height: 54px; }
-  #sidebar .nb-destination { height: 32px; }
   #sidebar [data-action=create] { margin: 4px 0 6px; }
-  .nb-group { margin-top: 8px; }
   #account { padding-bottom: 10px; }
   #account > div { padding-top: 10px; }
 }

@@ -18,6 +18,17 @@ async function check(page, narrow) {
   }
   await page.goto(url);
   await page.evaluate(() => document.fonts.ready);
+  if (!narrow) {
+    const viewport = page.viewportSize();
+    const tree = page.locator('#tree');
+    await tree.waitFor({state:'visible'});
+    for (const height of [720, 721, 750, 751, 786, 820]) {
+      await page.setViewportSize({width:viewport.width, height});
+      const overflow = await tree.evaluate(el => el.scrollHeight - el.clientHeight);
+      assert.equal(overflow, 0, `Меню демо при высоте ${height} px скрывает ${overflow} px`);
+    }
+    await page.setViewportSize(viewport);
+  }
   await nav('tasks');
   await activate('[data-mode=list]');
   if (narrow) {
