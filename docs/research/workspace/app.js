@@ -342,20 +342,30 @@
   function search() {
     palette.innerHTML = `
       <div class="nb-query">${icon('search', 20)}
-        <input type="search" aria-label="Поиск" placeholder="Поиск и команды">
+        <input type="search" role="combobox" aria-expanded="true" aria-autocomplete="list"
+          aria-controls="results" aria-label="Поиск" placeholder="Поиск и команды">
         <button class="nb-icon" aria-label="Закрыть поиск" title="Закрыть поиск" data-dismiss><kbd>Esc</kbd></button>
       </div>
-      <div id="results"></div>
+      <div class="nb-search-groups" role="group" aria-label="Искать среди">
+        ${['Все', 'Страницы', 'Задачи', 'Команды'].map((name,i) =>
+          `<button data-group="${['', 'Страница', 'Задача', 'Команда'][i]}" aria-pressed="${!i}">${name}</button>`).join('')}
+      </div>
+      <div id="results" role="listbox" aria-label="Результаты поиска"></div>
       <footer><kbd>↑ ↓</kbd>Выбрать <kbd>↵</kbd>Открыть</footer>`;
     const input = palette.querySelector('input');
     const results = byId('results');
     const choices = [
       ...state.notes.map(n => ({
         name: titleOf(n.id), mark: icon('file'), type: 'Страница',
-        extra: plainText(n.blocks.map(b => b.text).join(' ')), run: () => go('note', n.id)
+        blocks:n.blocks.map(b => plainText(b.text || '')),
+        run(index) {
+          go('note', n.id);
+          if (index >= 0) NBNotes.reveal(index);
+        }
       })),
       ...state.tasks.map(t => ({
-        name: t.title, mark: NB.statusIcon(t.status), type: t.id, extra: t.description, run: () => NB.openTask(t.id)
+        name: t.title, mark: NB.statusIcon(t.status), type: t.id, group: 'Задача',
+        extra: [t.description,t.assignee,...t.tags].join(' ').trim(), run: () => NB.openTask(t.id)
       })),
       ...[
         ['Студия', 'home', () => go('home')],
@@ -381,26 +391,63 @@
         ['Сменить тему', 'sun', theme]
       ].map(([name, mark, run]) => ({ name, mark: icon(mark), type: 'Команда', run }))
     ];
-    let position = 0;
+    let position = 0, group = '';
+    palette.querySelector('.nb-search-groups').onclick = event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      group = button.dataset.group;
+      for (const item of button.parentNode.children) item.setAttribute('aria-pressed', item === button);
+      filter();
+      input.focus();
+    };
     function select(index) {
       const rows = results.querySelectorAll('button');
+      input.removeAttribute('aria-activedescendant');
       if (!rows.length) return;
       rows[position]?.classList.remove('current');
+      rows[position]?.setAttribute('aria-selected','false');
       position = (index + rows.length) % rows.length;
       rows[position].classList.add('current');
+      rows[position].setAttribute('aria-selected','true');
+      input.setAttribute('aria-activedescendant', rows[position].id);
       rows[position].scrollIntoView({ block: 'nearest' });
     }
     function filter() {
-      const word = input.value.toLowerCase().trim();
-      const hits = choices.filter(c => [c.name, c.type, c.extra].join(' ').toLowerCase().includes(word));
+      const fold = value => value.toLowerCase().replaceAll('ё','е');
+      const word = fold(input.value.trim());
+      const hits = [];
+      for (const c of choices) {
+        if (group && group !== (c.group || c.type)) continue;
+        const at = fold(c.name).indexOf(word);
+        const type = fold(c.type);
+        const rank = type === word ? 0 : at === 0 ? 1 : at > 0 ? 2 : type.includes(word) ? 3 : 4;
+        if (rank < 4) hits.push({...c, rank});
+        else (c.blocks || [c.extra]).forEach((block, index) => {
+          if (block && fold(block).includes(word)) hits.push({...c, rank, index, block});
+        });
+      }
+      hits.sort((a,b) => a.rank - b.rank);
+      function match(name) {
+        const at = fold(name).indexOf(word);
+        if (!word || at < 0) return esc(name);
+        const start = Math.max(0, at - (mobile.matches ? 9 : 30));
+        const end = at + word.length;
+        const limit = end + (mobile.matches ? 21 : 62);
+        return (start ? '…' : '') + esc(name.slice(start,at)) + '<mark>' + esc(name.slice(at,end)) +
+          '</mark>' + esc(name.slice(end,limit)) + (name.length > limit ? '…' : '');
+      }
       results.innerHTML = hits.map((c, i) => `
-        <button data-index="${i}">${c.mark}<span class="nb-clip">${esc(c.name)}</span><small>${c.type}</small></button>`
+        <button id="hit-${i}" data-index="${i}" role="option" aria-selected="false" tabindex="-1">
+          ${c.mark}<span class="${word ? 'nb-found' : 'nb-clip'}">${match(c.name)}
+          ${c.block ? `<span class="nb-match">${match(c.block)}</span>` : ''}</span><small>${match(c.type)}</small>
+        </button>`
       ).join('') || '<p>Совпадений нет. Попробуйте другое название или номер задачи.</p>';
       results.onclick = event => {
         const row = event.target.closest('button');
         if (!row) return;
         palette.close();
-        hits[row.dataset.index].run();
+        const hit = hits[row.dataset.index];
+        hit.run(hit.index);
       };
       select(0);
     }

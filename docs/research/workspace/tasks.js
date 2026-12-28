@@ -229,6 +229,10 @@
     }
   }
 
+  function blockers(task) {
+    if (task.status === 'done') return [];
+    return NB.state.tasks.filter(t => t.status !== 'done' && task.depends.includes(t.id));
+  }
   function render(root, moved) {
     clearTrace?.();
     const { state, icon, action, avatar, esc } = NB;
@@ -246,7 +250,7 @@
       const draggable = kanban && visible.length > 1;
       const name = task.assignee;
       const owner = name ? `<span class="task-owner nb-clip" title="${esc(name)}" aria-label="${esc(name)}">${esc(name.split(' ')[0])}</span>` : '';
-      const waiting = task.status === 'done' ? [] : state.tasks.filter(t => t.status !== 'done' && task.depends.includes(t.id));
+      const waiting = blockers(task);
       const children = state.tasks.filter(t => t.parent === task.id);
       const completed = children.filter(t => t.status === 'done').length;
       const move = 'В соседнюю колонку · Alt + ← или →';
@@ -582,11 +586,13 @@
       if (active === row) return;
       hide();
       const task = tasks.find(t => t.id === row.dataset.task);
+      const waiting = blockers(task);
       const source = NB.state.notes.find(n => n.blocks.some(b => b.kind === 'task' && b.id === task.id));
       const { esc, icon, avatar } = NB;
       tip.innerHTML = `
         <div>${statusIcon(task.status)}${labels[task.status]}<span>${task.id}</span></div>
         <strong>${esc(task.title)}</strong>
+        ${waiting.length ? `<div class="task-wait">${icon('lock',13)}Ждёт ${waiting.map(t => t.id).join(', ')}</div>` : ''}
         <div>${icon('calendar', 14)}${periodText(task, true)}</div>
         <div>${task.assignee ? avatar(task.assignee) + esc(task.assignee) : 'Исполнитель не назначен'}</div>
         ${task.description ? `<p>${esc(task.description)}</p>` : source ?
@@ -594,9 +600,12 @@
       tip.hidden = false;
       const box = anchor.getBoundingClientRect();
       const { offsetWidth: width, offsetHeight: height } = tip;
-      const above = box.top > height + 20;
+      const links = [...root.querySelectorAll('.task-row[data-chain] .period')].filter(bar => bar !== anchor);
+      const earlier = links.filter(bar => bar.getBoundingClientRect().top < box.top).length;
+      const above = box.top > height + 18 && (box.bottom + height + 18 > innerHeight || earlier * 2 <= links.length);
       const left = (box.left + box.right - width) / 2;
-      tip.style.left = Math.max(8, Math.min(innerWidth - width - 8, left)) + 'px';
+      const room = root.getBoundingClientRect();
+      tip.style.left = Math.max(room.left + 8, Math.min(room.right - width - 8, left)) + 'px';
       tip.style.top = Math.max(8, Math.min(innerHeight - height - 8, above ? box.top - height - 10 : box.bottom + 10)) + 'px';
       active = row;
       row.classList.add('previewing');
