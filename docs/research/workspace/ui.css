@@ -276,6 +276,7 @@ html[data-theme=light] #mark { filter: brightness(.68) contrast(1.5); }
   letter-spacing: -.012em;
 }
 .nb-history { display: flex; flex: none; align-items: center; gap: 2px; }
+.nb-history button:disabled { cursor: not-allowed; }
 .nb-project { color: var(--muted); font-weight: 430; }
 .nb-path i { color: var(--muted); font-style: normal; opacity: .65; }
 .nb-path svg { color: var(--muted); }
@@ -399,6 +400,7 @@ html[data-font=mono] :is(.doc, .pref-sample) { font-family: ui-monospace, monosp
   #sidebar .nb-destination, .nb-icon, #page-menu button, #palette #results button,
   #settings select, .nb-primary, #task-sheet button, #task-sheet input, #task-sheet select { min-height: 44px; }
   #sidebar .nb-icon, .nb-icon { min-width: 44px; }
+  #topbar .nb-project { min-width: 44px; min-height: 44px; }
   #sidebar .nb-nav-row .add-child { opacity: 1; }
   #sidebar .nb-nav-row:not(.folder) .branch { left: var(--indent,0); margin-left: 0; opacity: 1; }
   #sidebar .nb-nav-row:not(.folder) .branch + .nb-destination { padding-left: 44px; }
@@ -413,7 +415,7 @@ html[data-font=mono] :is(.doc, .pref-sample) { font-family: ui-monospace, monosp
   #palette footer { display: none; }
   #topbar { padding: 0 5px; gap: 0; }
   #topbar .nb-path { margin-left: 5px; gap: 6px; }
-  #topbar .nb-project, #topbar i, #topbar .nb-history button:is(:disabled, [data-action=forward]) { display: none; }
+  #topbar .nb-project, #topbar i, #topbar .nb-history button:disabled { display: none; }
   #page-menu { right: 6px; }
 }
 
@@ -434,4 +436,5 @@ html[data-font=mono] :is(.doc, .pref-sample) { font-family: ui-monospace, monosp
 @media (max-width: 390px) {
   #page-menu .agent-compact-star { display: flex; }
   #topbar [data-action=star] { display: none; }
+  .nb-history:has([data-action=forward]:enabled) + .nb-path:has([data-title]) > svg { display: none; }
 }

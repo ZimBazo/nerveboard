@@ -173,14 +173,19 @@
   const history = [here()];
   let cursor = 0;
   let mobileOpen = false;
+  function rememberView() {
+    const entry = history[cursor];
+    if (entry.view !== content.dataset.view) return;
+    entry.scrollTop = content.scrollTop;
+    if (entry.view === 'tasks') entry.tasks = NBTasks.captureView(content);
+  }
   function rememberPage(id) {
     state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
   }
   function openBoardPreview() {
-    const scroll = content.scrollTop;
     transitionBoard(() => {
       go('board');
-      history[cursor].boardScroll = scroll;
+      history[cursor].fromPreview = true;
     });
   }
   function transitionBoard(navigate) {
@@ -195,6 +200,7 @@
     transition.finished.finally(() => html.classList.remove('opening-board'));
   }
   function go(view, id, created = false) {
+    rememberView();
     if (view === 'note' && !findNote(id)) view = 'archive';
     const mine = view === 'tasks' && id === 'mine';
     if (view === 'tasks' && (state.view !== view || state.mine !== mine || id?.status)) NBTasks.resetFilter(id?.status);
@@ -518,20 +524,24 @@
   function move(delta) {
     const from = history[cursor], next = history[cursor + delta];
     if (!next) return;
-    const scroll = delta < 0 ? from.boardScroll : next.boardScroll;
+    const preview = (delta < 0 ? from : next).fromPreview;
     function navigate() {
+      rememberView();
       cursor += delta;
       const {view, noteId, mine} = next;
       Object.assign(state, {view, noteId, mine});
       if (state.view === 'note' && !findNote(noteId)) state.view = 'archive';
-      if (state.view === 'tasks') NBTasks.resetFilter();
+      if (next.tasks) NBTasks.restoreView(next.tasks);
       if (state.view === 'note') rememberPage(noteId);
       save();
       render();
-      content.scrollTop = delta < 0 && scroll != null ? scroll : 0;
-      if (delta < 0 && scroll != null) content.querySelector('.studio-board')?.focus({preventScroll:true});
+      content.scrollTop = state.view === view ? next.scrollTop : 0;
+      let target;
+      if (next.tasks) target = NBTasks.returnToTask(content, next.tasks);
+      if (delta < 0 && preview) target = content.querySelector('.studio-board');
+      (target || content).focus({preventScroll:true});
     }
-    if (scroll != null) return transitionBoard(navigate);
+    if (preview) return transitionBoard(navigate);
     navigate();
   }
   const commands = {

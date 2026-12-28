@@ -79,6 +79,41 @@
   window.NBTasks = {
     seed, modes, statusIcon, labels, priorities, options, open, create, render, switchMode,
     record, recordCreation, update,
+    captureView(root) {
+      const { mode, group, scale, people } = NB.state;
+      const toolbar = root.querySelector('.task-toolbar');
+      return {
+        mode, group, scale, filter, ownerFilter, tagFilter, lastTask,
+        own: ownerFilter === people[0],
+        rowsTop: root.scrollTop > toolbar.offsetTop ? toolbar.offsetTop + toolbar.offsetHeight - root.scrollTop : null,
+        left: root.querySelector('.task-roadmap')?.scrollLeft || 0
+      };
+    },
+    restoreView(view) {
+      const { mode, group, scale } = view;
+      Object.assign(NB.state, { mode, group, scale });
+      filter = view.filter;
+      ownerFilter = view.own ? NB.state.people[0] : view.ownerFilter;
+      tagFilter = view.tagFilter;
+      lastTask = NB.state.tasks.some(t => t.id === view.lastTask) ? view.lastTask : null;
+    },
+    returnToTask(root, view) {
+      const map = root.querySelector('.task-roadmap');
+      if (map) map.scrollLeft = view.left;
+      // «Показать задачу» может занять отдельную строку над списком.
+      const toolbar = root.querySelector('.task-toolbar');
+      function alignRows() {
+        if (view.rowsTop != null) root.scrollTop = toolbar.offsetTop + toolbar.offsetHeight - view.rowsTop;
+      }
+      alignRows();
+      const target = showLastTask(root);
+      alignRows();
+      if (!target) return;
+      // Пользователь мог прокрутить список дальше выбранной задачи.
+      const bounds = root.getBoundingClientRect();
+      const rect = target.getBoundingClientRect();
+      if (rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1) return target;
+    },
     renameAssignee(previous, name) {
       const { tasks, archivedTasks, trashedTasks } = NB.state;
       if (ownerFilter === previous) ownerFilter = name;
@@ -161,10 +196,13 @@
     if (!row) {
       locator.textContent = task.id + (NB.state.mine && task.assignee !== NB.state.people[0] ?
         ' не назначена вам' : ' скрыта фильтром');
-      return;
+      return root.querySelector('.task-summary');
     }
     const target = taskPosition(root, row);
-    if (target.visible) return highlightTask(root, row, task, target, source);
+    if (target.visible) {
+      highlightTask(root, row, task, target, source);
+      return row;
+    }
     const reveal = document.createElement('button');
     reveal.innerHTML = NB.icon('expand', 14) + 'Показать ' + NB.esc(task.id);
     locator.replaceChildren(reveal);
@@ -177,6 +215,7 @@
       if (map) map.scrollLeft += box.left - left - Math.max(0, (view.right - left - box.width) / 2);
       highlightTask(root, row, task, taskPosition(root, row));
     };
+    return reveal;
   }
 
   function highlightTask(root, row, task, target, source) {
