@@ -122,8 +122,11 @@
     if (item.kind === 'file') return icon('file', 18) + esc(NBMedia.file(item.file)?.name || 'Вложение');
     if (item.kind === 'link') return icon('link', 18) + esc(item.text);
     if (item.kind === 'note') {
-      const note = NB.state.notes.find(n => n.id === item.note);
-      return icon('file', 18) + esc(note ? note.title || 'Без названия' : 'Страница недоступна');
+      const page = NB.pageLink(item.note);
+      if (!page) return icon('file', 18) + 'Страница недоступна';
+      const status = page.status ? `<small>${page.status}</small> ` : '';
+      return icon(page.status ? page.view : 'file', 18) +
+        `<span title="${esc(page.title)}">${status}<span>${esc(page.title)}</span></span>`;
     }
     if (item.kind === 'comment') return avatar(item.author);
     if (item.kind === 'frame') return `<span>${esc(item.text || 'Фрейм')}</span>`;

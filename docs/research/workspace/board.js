@@ -241,6 +241,14 @@
       const choices = [];
       const action = (...args) => choices.push(button(...args));
       const task = one && linked(one);
+      const pageId = one && (one.source || one.kind === 'frame' && one.note);
+      const page = pageId && NB.pageLink(pageId);
+      if (page?.status) {
+        action('source', 'Показать страницу «' + esc(page.title) + '» ' + page.status.toLowerCase(), page.view, page.status);
+      } else if (page) {
+        if (one.source) action('source','Открыть исходную страницу','file');
+        else action('source','Открыть страницу фрейма','northeast');
+      }
       if (one?.kind === 'sticky' && task) action('linked','Открыть задачу ' + task.id, 'task', esc(task.id));
       if (window.NBAgent && (task || one?.kind === 'sticky' && one.text?.trim())) {
         action('agent',task ? 'Передать задачу в NervBot' : 'Передать стикер в NervBot','',NBAgent.mark() + 'NervBot');
@@ -259,11 +267,9 @@
         }
       }
       if (one) {
-        if (one.source && state.notes.some(n => n.id === one.source)) action('source','Открыть исходную страницу','file');
-        if (one.kind === 'frame' && state.notes.some(n => n.id === one.note)) action('source','Открыть страницу фрейма','northeast');
         if (one.kind === 'sticky' && !task) action('convert','Превратить в задачу','task');
         if (one.task && state.tasks.some(t => t.id === one.task)) action('links','Показать связи','link');
-        if (one.kind === 'frame') action('page','Собрать страницу из фрейма','file');
+        if (one.kind === 'frame' && !page?.status) action('page','Собрать страницу из фрейма','file');
         if (one.kind === 'link') action('open','Открыть ссылку','link');
         if (['text','sticky','rect','oval'].includes(kind)) {
           action('small','Уменьшить текст','minus');
@@ -435,8 +441,8 @@
         if (state.tasks.some(t => t.id === item.task)) NB.openTask(item.task);
         else notice('Задача недоступна. Проверьте архив и корзину.');
       } else if (item.kind === 'note') {
-        if (state.notes.some(n => n.id === item.note)) NB.go('note',item.note);
-        else notice('Страница недоступна. Проверьте архив и корзину.');
+        if (NB.pageLink(item.note)) NB.go('note',item.note);
+        else notice('Страница недоступна.');
       } else if (item.kind === 'file') NBMedia.download(item.file);
       else if (item.kind === 'image') fit([item]);
       else dialog(item);
@@ -503,7 +509,8 @@
         for (const item of board.items) {
           if (item.points) continue;
           const label = nodes.get(item.id).getAttribute('aria-label') || item.kind;
-          entry('locate',label,item.kind,`data-link="${esc(item.id)}" aria-pressed="${selected.has(item.id)}"`);
+          const glyph = item.kind === 'note' ? 'file' : item.kind;
+          entry('locate',label,glyph,`data-link="${esc(item.id)}" aria-pressed="${selected.has(item.id)}"`);
         }
       } else if (name === 'options') {
         entry('grid', 'Точечная сетка', 'grid', `aria-pressed="${prefs.grid}"`);
@@ -937,9 +944,12 @@
       } else if (['Delete','Backspace'].includes(e.key) && items.length) {
         e.preventDefault();
         change(() => remove(selected));
-      } else if (e.key === 'Enter' && e.altKey) inspector.querySelector('button')?.focus();
-      else if (e.key === 'Enter' && items.length === 1) open(items[0]);
-      else if (e.key === ' ') {
+      } else if (e.key === 'Enter') {
+        // Иначе это же нажатие сработает на кнопке, получившей фокус после перехода.
+        e.preventDefault();
+        if (e.altKey) inspector.querySelector('button')?.focus();
+        else if (items.length === 1) open(items[0]);
+      } else if (e.key === ' ') {
         e.preventDefault();
         space = true;
       } else if (e.code === 'KeyI') upload();
@@ -1022,7 +1032,7 @@
         hide = setTimeout(() => cursor.hidden = true,2400);
       } else if (viewing && data.items) {
         const { items, tasks, notes, prefs, media } = data;
-        Object.assign(NB.state,{tasks,notes,prefs,media,canvas:{items}});
+        Object.assign(NB.state,{tasks,notes,prefs,media,canvas:{items},archivedNotes:[],trashedNotes:[]});
         NBSettings.apply(prefs);
         const stage = surface.querySelector('.board-stage');
         stage.replaceChildren(...items.map(B.node));

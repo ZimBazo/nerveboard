@@ -181,6 +181,10 @@ html[data-theme=light] :is(.board-pen,.board-text,.board-arrow,.board-connector,
   color: var(--text);
   font-size: 15px;
 }
+.board-note > span { min-width: 0; white-space: normal; }
+.board-note small { display: block; font-size: 12px; color: var(--muted); }
+.board-note span > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.board-note small + span { -webkit-line-clamp: 1; }
 .board-task { flex-direction: column; align-items: stretch; gap: 8px; }
 .board-task strong { font-weight: 550; letter-spacing: -.012em; overflow: hidden; }
 .board-task > span { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
@@ -237,7 +241,7 @@ html[data-theme=light] :is(.board-pen,.board-text,.board-arrow,.board-connector,
 .board-actions [data-act=add] { width: auto; padding: 0 10px; color: var(--text); font-weight: 510; }
 .board-inspector, .board-dock { left: 50%; transform: translateX(-50%); overflow-x: auto; scrollbar-width: none; max-width: calc(100% - 24px); touch-action: pan-x; }
 .board-inspector { top: 18px; max-width: calc(100% - 398px); }
-.board-inspector :is([data-act=linked],[data-act=agent]), .board-zoom [data-act=map] {
+.board-inspector :is([data-act=linked],[data-act=agent],[data-act=source]), .board-zoom [data-act=map] {
   width: auto;
   padding: 0 8px;
   font-weight: 510;

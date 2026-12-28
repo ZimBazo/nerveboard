@@ -168,12 +168,16 @@
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
-  function pageView(id) {
-    if (findNote(id)) return 'note';
-    return state.trashedNotes.some(note => note.id === id) ? 'trash' : 'archive';
-  }
   const pageTitle = note => note?.title?.trim() || 'Без названия';
   const titleOf = id => pageTitle(findNote(id));
+  function pageLink(id) {
+    const active = findNote(id);
+    if (active) return {view:'note', title:pageTitle(active)};
+    const archived = state.archivedNotes.find(note => note.id === id);
+    if (archived) return {view:'archive', title:pageTitle(archived), status:'В архиве'};
+    const trashed = state.trashedNotes.find(note => note.id === id);
+    if (trashed) return {view:'trash', title:pageTitle(trashed), status:'В корзине'};
+  }
   const here = () => ({ view: state.view, noteId: state.noteId, mine: state.mine });
   const history = [here()];
   let cursor = 0;
@@ -183,6 +187,10 @@
     if (entry.view !== content.dataset.view) return;
     entry.scrollTop = content.scrollTop;
     if (entry.view === 'tasks') entry.tasks = NBTasks.captureView(content);
+    if (entry.view === 'board') {
+      const items = content.querySelectorAll('.canvas .board-item.selected');
+      entry.boardItem = items.length === 1 ? items[0].dataset.id : undefined;
+    }
   }
   function rememberPage(id) {
     state.recent = [id, ...state.recent.filter(item => item !== id)].slice(0, 3);
@@ -211,7 +219,8 @@
   }
   function go(view, id, created = false) {
     rememberView();
-    if (view === 'note') view = pageView(id);
+    const page = view === 'note' ? pageLink(id) : null;
+    if (view === 'note') view = page?.view || 'archive';
     const mine = view === 'tasks' && id === 'mine';
     if (view === 'tasks' && (state.view !== view || state.mine !== mine || id?.status)) NBTasks.resetFilter(id?.status);
     state.mine = mine;
@@ -224,11 +233,13 @@
     if (last.view !== view || last.noteId !== state.noteId || last.mine !== state.mine) {
       history.splice(++cursor, Infinity, here());
     }
+    if (page?.status) history[cursor].storedPage = id;
     mobileOpen = false;
     save(created);
     render();
     content.scrollTop = 0;
-    content.focus({ preventScroll: true });
+    const target = page?.status && NBStudio.restoreButton(id);
+    (target || content).focus({ preventScroll: true });
   }
   function newPage(parent = null, source = null) {
     const page = {
@@ -587,7 +598,7 @@
       cursor += delta;
       const {view, noteId, mine} = next;
       Object.assign(state, {view, noteId, mine});
-      if (view === 'note') state.view = pageView(noteId);
+      if (view === 'note') state.view = pageLink(noteId)?.view || 'archive';
       if (next.tasks) NBTasks.restoreView(next.tasks);
       if (state.view === 'note') rememberPage(noteId);
       save();
@@ -595,6 +606,9 @@
       content.scrollTop = state.view === view ? next.scrollTop : 0;
       let target;
       if (next.tasks) target = NBTasks.returnToTask(content, next.tasks);
+      if (view === 'note' && state.view !== view) target = NBStudio.restoreButton(noteId);
+      if (next.storedPage) target = NBStudio.restoreButton(next.storedPage);
+      if (next.boardItem) target = content.querySelector(`.board-item[data-id="${CSS.escape(next.boardItem)}"]`);
       if (delta < 0 && preview) target = content.querySelector('.studio-board');
       (target || content).focus({preventScroll:true});
     }
@@ -718,7 +732,7 @@
 
   window.NB = {
     state, save, saveProposal, render, esc, plainText, icon, avatar, go, updateTitle, action,
-    fresh, openAgent, openBoardPreview, newPage, pagePaths, updateTracking, tree, account, key, baseKey,
+    fresh, openAgent, openBoardPreview, newPage, pageLink, pagePaths, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;

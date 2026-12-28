@@ -372,6 +372,7 @@ html[data-motion=on] .studio-schedule:not([data-change=""]) .studio-agenda { ani
 .library-item > span:not(.nb-status) { margin-right: auto; overflow-wrap: anywhere; font-size: 14px; }
 .library-item small { display: block; color: var(--muted); margin-bottom: 6px; }
 div.library-item small { margin: 2px 0 0; font-size: 12px; }
+div.library-item:focus-within { background: var(--hover); }
 .library-item > button { flex: none; color: var(--secondary); background: var(--panel); }
 .library-item > svg { color: var(--accent); }
 @media (max-width: 760px), (pointer: coarse) {

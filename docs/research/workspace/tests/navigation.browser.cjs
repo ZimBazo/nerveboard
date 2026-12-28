@@ -224,10 +224,90 @@ async function checkArchive(page, narrow) {
   assert.equal(await row('print').count(), 1);
 }
 
+async function checkBoardPages(page, narrow) {
+  const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
+  const back = () => activate('#topbar [data-action=back]');
+  const card = '.canvas .board-note';
+  const source = '.board-inspector [data-act=source]';
+  const restore = '.library-item [data-type=Notes][data-id=decisions][data-to=""]';
+  const locate = async id => {
+    await activate('.board-actions [data-act=contents]');
+    await activate(`.board-menu [data-link="${id}"]`);
+  };
+  await page.goto(url);
+  await page.evaluate(() => {
+    const {state} = NB;
+    const {box} = NBBoard;
+    state.canvas = {items:[
+      box('frame', 0, 0, 300, 240, {id:'frame', text:'Обложка', note:'decisions'}),
+      box('sticky', 40, 40, 210, 150, {id:'sticky', text:'Проверить поля', source:'decisions'}),
+      box('note', 350, 80, 240, 68, {id:'direct', note:'decisions'})
+    ]};
+    for (let i = 0; i < 20; i++) {
+      state.archivedNotes.push({id:'draft' + i, title:'Выбор макета', blocks:[]});
+    }
+    NB.go('note', 'plan');
+    NBStudio.move('Notes', 'plan', 'archived');
+    NB.go('board');
+  });
+  await page.reload();
+  assert.match(await page.locator(card).innerText(), /Выбор макета/);
+  assert.match(await page.locator(card).innerText(), /В архиве/);
+  if (narrow) await activate(card);
+  else {
+    await page.locator(card).focus();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+  }
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'archive');
+  assert.equal(await page.locator(restore + ':focus').count(), 1);
+  const row = await page.locator(restore).boundingBox();
+  assert.ok(row.y > 60 && row.y + row.height <= page.viewportSize().height);
+  await back();
+  assert.equal(await page.locator(card + ':focus').count(), 1);
+  await locate('frame');
+  assert.equal(await page.locator('.board-inspector [data-act=page]').count(), 0);
+  if (!narrow) {
+    await page.keyboard.press('Alt+Enter');
+    assert.equal(await page.locator(source + ':focus').count(), 1);
+  }
+  await activate(source);
+  await activate('.library-item [data-id=decisions][data-to=trashed]');
+  await back();
+  assert.match(await page.locator(card).innerText(), /В корзине/);
+  await locate('sticky');
+  await activate(source);
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'trash');
+  assert.equal(await page.locator(restore + ':focus').count(), 1);
+  await activate(restore);
+  await back();
+  assert.equal(await page.locator('.board-sticky:focus').count(), 1);
+  await activate(source);
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'note');
+  assert.equal(await page.evaluate(() => NB.state.noteId), 'decisions');
+  await back();
+  await locate('direct');
+  if (narrow) await activate('#topbar [data-action=toggle]');
+  await activate('#tree [data-action=home]');
+  await back();
+  assert.equal(await page.locator(card + ':focus').count(), 1);
+  await page.reload();
+  await locate('frame');
+  await activate(source);
+  assert.equal(await page.evaluate(() => NB.state.noteId), 'decisions');
+  await back();
+  assert.equal(await page.locator(card).innerText(), 'Выбор макета');
+  await locate('direct');
+  await activate(card);
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'note');
+  assert.equal(await page.evaluate(() => NB.state.noteId), 'decisions');
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const check of [checkTasks, checkPages, checkArchive]) for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true

@@ -38,6 +38,11 @@
     state.recent = state.recent.filter(id => state.notes.some(note => note.id === id));
     NB.go(state.view === 'note' ? 'home' : state.view, state.mine ? 'mine' : null, true);
   }
+  function restoreButton(id) {
+    const button = document.querySelector(`.library-item [data-type=Notes][data-id="${CSS.escape(id)}"][data-to=""]`);
+    button?.scrollIntoView({block:'center'});
+    return button;
+  }
   function render(root) {
     const { state, esc, icon, statusIcon } = NB;
     const isInbox = state.view === 'inbox';
@@ -68,7 +73,11 @@
       <header><h1>${title}</h1>${isInbox && state.inbox.some(item => !item.read) ? '<button data-read>Прочитать всё</button>' : ''}</header>
       ${rows || '<p>' + (isInbox ? 'Новых событий пока нет.' : 'Здесь появятся страницы и задачи из меню документа или карточки.') + '</p>'}
     </article>`;
-    root.querySelector('article').onclick = event => {
+    const library = root.querySelector('article');
+    library.onkeydown = event => {
+      if (!isInbox && event.key === 'Enter' && event.repeat) event.preventDefault();
+    };
+    library.onclick = event => {
       const button = event.target.closest('button');
       if (!button) return;
       const {id, type, to, event: index} = button.dataset;
@@ -158,5 +167,5 @@
     draw();
     dialog.showModal();
   }
-  window.NBStudio = { unread, notify, move, render, login };
+  window.NBStudio = { unread, notify, move, restoreButton, render, login };
 })();
