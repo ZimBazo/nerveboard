@@ -99,12 +99,22 @@
     </svg>`;
   }
 
+  function taskLink(item) {
+    if (!item.task && item.kind !== 'sticky') return;
+    const match = item.task ? task => task.id === item.task : task => task.origin?.stickerId === item.id;
+    const task = NB.state.tasks.find(match);
+    return task ? {id:task.id, task} : NB.storedLink('Tasks', match);
+  }
   function taskCard(item) {
-    const task = NB.state.tasks.find(t => t.id === item.task);
-    if (!task) {
-      const archived = NB.state.archivedTasks.some(t => t.id === item.task);
-      return `<span>${NB.esc(item.task)}</span><strong>${archived ? 'Задача в архиве' : 'Задача недоступна'}</strong>`;
+    const link = taskLink(item);
+    if (!link) return `<span>${NB.esc(item.task)}</span><strong>Задача недоступна</strong>`;
+    if (link.status) {
+      const title = NB.esc(link.title);
+      return `<span>${NB.esc(link.id)}${NB.icon('northeast', 14)}</span>
+        <strong title="${title}">${title}</strong>
+        <span>${NB.icon(link.view, 15)}${link.status}</span>`;
     }
+    const {task} = link;
     const date = task.due && new Date(task.due + 'T12:00:00').toLocaleDateString('ru', { day: 'numeric', month: 'short' });
     return `<span>${NB.statusIcon(task.status)}${NB.esc(task.id)}${NB.icon('expand', 13)}</span>
       <strong>${NB.esc(task.title)}</strong><span>${date ? NB.icon('calendar', 14) + date : 'Без срока'}${NB.avatar(task.assignee)}</span>`;
@@ -229,7 +239,7 @@
 
   window.NBBoard = {
     data, history, remember, task, box, line, bounds, center, inside, reconnect, node, position,
-    preview, pageForFrame, placeBlock, show,
+    preview, pageForFrame, placeBlock, show, taskLink,
     takeFocus() {
       const id = focusId;
       focusId = undefined;

@@ -304,10 +304,72 @@ async function checkBoardPages(page, narrow) {
   assert.equal(await page.evaluate(() => NB.state.noteId), 'decisions');
 }
 
+async function checkBoardTasks(page, narrow) {
+  const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
+  const back = () => activate('#topbar [data-action=back]');
+  const card = '.canvas .board-task[data-task-id="ЗАП-3"]';
+  const sticky = '.canvas .board-sticky';
+  const linked = '.board-inspector [data-act=linked]';
+  const restore = '.library-item [data-type=Tasks][data-id="ЗАП-3"][data-to=""]';
+  const counts = () => page.evaluate(() => [NB.state.tasks.length, NB.state.archivedTasks.length, NB.state.trashedTasks.length]);
+  await page.goto(url);
+  await page.evaluate(() => {
+    const {state} = NB;
+    const task = state.tasks.find(t => t.id === 'ЗАП-3');
+    const sticker = NBBoard.box('sticky', 270, 0, 190, 150, {text:'Согласовать макет', color:'sun'});
+    task.origin = {stickerId:sticker.id, text:sticker.text};
+    state.canvas = {items:[NBBoard.task(task.id, 0, 0), sticker]};
+    // Одинаковые названия и страница с тем же ID не должны перехватить переход.
+    state.archivedNotes.push({id:task.id, title:task.title, blocks:[]});
+    for (let i = 0; i < 20; i++) state.archivedTasks.push({...task, id:'ЗАП-' + (20 + i), origin:null});
+    NB.go('board');
+  });
+  await activate(card);
+  await activate('#task-sheet [data-store=archived]');
+  await page.reload();
+  for (const [view, label] of [['archive','В архиве'], ['trash','В корзине']]) {
+    const text = await page.innerText(card);
+    assert.ok(text.includes(label) && text.includes('Подготовить каталог работ'), text);
+    const before = await counts();
+    await activate(card);
+    assert.equal(await page.getAttribute('#content', 'data-view'), view);
+    assert.deepEqual(await counts(), before);
+    assert.equal(await page.locator(restore + ':focus').count(), 1);
+    const row = await page.locator(restore).boundingBox();
+    assert.ok(row.y > 60 && row.y + row.height <= page.viewportSize().height);
+    assert.match(await page.locator('#library-Tasks-ЗАП-3').innerText(), /ЗАП-3/);
+    await back();
+    assert.equal(await page.locator(card + ':focus').count(), 1);
+    if (narrow) await page.tap(sticky);
+    else {
+      await page.focus(sticky);
+      await page.keyboard.press('Alt+Enter');
+      assert.equal(await page.locator(linked + ':focus').count(), 1);
+    }
+    assert.match(await page.innerText(sticky), /ЗАП-3/);
+    assert.ok((await page.getAttribute(sticky, 'aria-label')).includes(label));
+    assert.equal(await page.locator('.board-inspector [data-act=convert], .board-inspector [data-act=agent]').count(), 0);
+    assert.ok((await page.getAttribute(linked, 'aria-label')).includes(label.toLowerCase()));
+    await activate(linked);
+    assert.deepEqual(await counts(), before);
+    assert.equal(await page.locator(restore + ':focus').count(), 1);
+    await activate(view === 'archive' ? '.library-item [data-type=Tasks][data-id="ЗАП-3"][data-to=trashed]' : restore);
+    await back();
+    assert.equal(await page.locator(sticky + ':focus').count(), 1);
+  }
+  await activate(linked);
+  assert.equal(await page.innerText('#task-sheet h2'), 'ЗАП-3');
+  await activate('#task-sheet [data-dismiss]');
+  await page.reload();
+  await activate(card);
+  assert.equal(await page.innerText('#task-sheet h2'), 'ЗАП-3');
+  assert.equal(await page.evaluate(() => NB.state.tasks.filter(t => t.id === 'ЗАП-3').length), 1);
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages]) for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true

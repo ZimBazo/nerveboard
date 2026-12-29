@@ -38,8 +38,8 @@
     state.recent = state.recent.filter(id => state.notes.some(note => note.id === id));
     NB.go(state.view === 'note' ? 'home' : state.view, state.mine ? 'mine' : null, true);
   }
-  function restoreButton(id) {
-    const button = document.querySelector(`.library-item [data-type=Notes][data-id="${CSS.escape(id)}"][data-to=""]`);
+  function restoreButton({type, id}) {
+    const button = document.querySelector(`.library-item [data-type="${type}"][data-id="${CSS.escape(id)}"][data-to=""]`);
     button?.scrollIntoView({block:'center'});
     return button;
   }
@@ -52,11 +52,11 @@
     const parentPath = !isInbox && NB.pagePaths([...state.notes, ...state.archivedNotes, ...state.trashedNotes]);
     function item(entry, type) {
       const task = type === 'Tasks';
-      const path = task ? '' : parentPath(entry.parent);
+      const detail = task ? entry.id : parentPath(entry.parent);
       const label = `library-${type}-${entry.id}`;
       return `<div class="library-item">
         ${task ? statusIcon(entry.status) : icon('file')}
-        <span id="${label}">${esc(entry.title || 'Без названия')}${path ? `<small>${esc(path)}</small>` : ''}</span>
+        <span id="${label}">${esc(NB.itemTitle(entry))}${detail ? `<small>${esc(detail)}</small>` : ''}</span>
         <button data-type="${type}" data-id="${entry.id}" data-to="" aria-describedby="${label}">Восстановить</button>
         ${archive ? `<button data-type="${type}" data-id="${entry.id}" data-to="trashed" aria-describedby="${label}">В корзину</button>` : ''}
       </div>`;

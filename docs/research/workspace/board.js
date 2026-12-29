@@ -108,7 +108,6 @@
     const selected = new Set(), nodes = new Map();
     const chosen = () => board.items.filter(t => selected.has(t.id));
     const lookup = id => board.items.find(t => t.id === id);
-    const linked = item => state.tasks.find(task => item.task ? task.id === item.task : task.origin?.stickerId === item.id);
     const world = p => ({ x: (p.x - view.x) / view.scale, y: (p.y - view.y) / view.scale });
     const screen = event => {
       const rect = surface.getBoundingClientRect();
@@ -209,14 +208,13 @@
       stage.replaceChildren();
       for (const item of board.items) {
         const node = B.node(item);
-        if (item.kind === 'sticky') {
-          const task = linked(item);
-          if (task) node.insertAdjacentHTML('beforeend', `<small>${NB.icon('link',12)}${esc(task.id)}</small>`);
-        }
+        const link = item.kind === 'sticky' && B.taskLink(item);
+        const label = node.textContent || item.text || node.querySelector('img')?.alt;
+        if (link) node.insertAdjacentHTML('beforeend', `<small>${NB.icon(link.view || 'link',12)}${esc(link.id)}</small>`);
         node.tabIndex = 0;
         node.setAttribute('role','group');
-        node.setAttribute('aria-label', [tools.find(([key]) => key === item.kind)?.[1], node.textContent || item.text ||
-          node.querySelector('img')?.alt].filter(Boolean).join(' · '));
+        node.setAttribute('aria-label', [tools.find(([key]) => key === item.kind)?.[1], label,
+          link?.id, link?.status].filter(Boolean).join(' · '));
         node.onfocus = () => {
           select([item]);
           const rect = node.getBoundingClientRect(), viewport = surface.getBoundingClientRect();
@@ -240,7 +238,12 @@
       const kind = one ? one.kind : tool;
       const choices = [];
       const action = (...args) => choices.push(button(...args));
-      const task = one && linked(one);
+      const link = one && B.taskLink(one);
+      if (one?.kind === 'sticky' && link) {
+        const id = esc(link.id);
+        if (link.status) action('linked', 'Показать задачу ' + id + ' ' + link.status.toLowerCase(), link.view, id + ' · ' + link.status);
+        else action('linked', 'Открыть задачу ' + id, 'task', id);
+      }
       const pageId = one && (one.source || one.kind === 'frame' && one.note);
       const page = pageId && NB.pageLink(pageId);
       if (page?.status) {
@@ -249,9 +252,8 @@
         if (one.source) action('source','Открыть исходную страницу','file');
         else action('source','Открыть страницу фрейма','northeast');
       }
-      if (one?.kind === 'sticky' && task) action('linked','Открыть задачу ' + task.id, 'task', esc(task.id));
-      if (window.NBAgent && (task || one?.kind === 'sticky' && one.text?.trim())) {
-        action('agent',task ? 'Передать задачу в NervBot' : 'Передать стикер в NervBot','',NBAgent.mark() + 'NervBot');
+      if (window.NBAgent && (link?.task || !link && one?.kind === 'sticky' && one.text?.trim())) {
+        action('agent',link ? 'Передать задачу в NervBot' : 'Передать стикер в NervBot','',NBAgent.mark() + 'NervBot');
       }
       const color = one?.color || itemColor();
       if (['pen','marker','arrow','connector','rect','oval','sticky','text','frame'].includes(kind)) {
@@ -267,8 +269,8 @@
         }
       }
       if (one) {
-        if (one.kind === 'sticky' && !task) action('convert','Превратить в задачу','task');
-        if (one.task && state.tasks.some(t => t.id === one.task)) action('links','Показать связи','link');
+        if (one.kind === 'sticky' && !link) action('convert','Превратить в задачу','task');
+        if (one.task && link?.task) action('links','Показать связи','link');
         if (one.kind === 'frame' && !page?.status) action('page','Собрать страницу из фрейма','file');
         if (one.kind === 'link') action('open','Открыть ссылку','link');
         if (['text','sticky','rect','oval'].includes(kind)) {
@@ -435,12 +437,16 @@
       form.showModal();
       field.select();
     }
+    function openTask(item) {
+      const link = B.taskLink(item);
+      if (!link) return notice('Задача недоступна.');
+      if (link.status) return NB.go(link.view, link);
+      NB.openTask(link.id);
+    }
     function open(item) {
       if (!item || item.points) return;
-      if (item.task) {
-        if (state.tasks.some(t => t.id === item.task)) NB.openTask(item.task);
-        else notice('Задача недоступна. Проверьте архив и корзину.');
-      } else if (item.kind === 'note') {
+      if (item.task) return openTask(item);
+      if (item.kind === 'note') {
         if (NB.pageLink(item.note)) NB.go('note',item.note);
         else notice('Страница недоступна.');
       } else if (item.kind === 'file') NBMedia.download(item.file);
@@ -583,9 +589,9 @@
         case 'source': return NB.go('note',first.source || first.note);
         case 'page': return B.pageForFrame(first);
         case 'links': return NBFocus.show(state.tasks.find(t => t.id === first.task), nodes.get(first.id));
-        case 'linked': return NB.openTask(linked(first).id);
+        case 'linked': return openTask(first);
         case 'agent': {
-          const task = linked(first);
+          const task = B.taskLink(first);
           return NBAgent.open(task ? {taskId:task.id} : {stickerId:first.id, text:first.text});
         }
         case 'convert': return convert(first);
@@ -628,7 +634,14 @@
       save();
     }
 
+    // При смене экрана на pointerup касание может отправить click уже в новый список.
+    let clickItem;
     surface.onclick = e => {
+      if (clickItem && e.detail) {
+        const item = clickItem;
+        clickItem = null;
+        return open(item);
+      }
       const btn = e.target.closest('[data-act]');
       if (!btn || btn.closest('dialog')) return;
       act(btn);
@@ -741,6 +754,7 @@
 
     const touches = new Map();
     surface.onpointerdown = e => {
+      clickItem = null;
       if (e.target.closest('button,dialog,.board-editing,.board-controls,.board-dock,.board-menu,.board-map,.board-actions')) return;
       if (e.button !== 0 && e.button !== 1) return;
       e.preventDefault();
@@ -838,7 +852,7 @@
       }
       if (g.mode === 'move') {
         if (g.moved && g.items.length) record(g.before);
-        else if (!g.toggle && !g.handle && ['comment','task','note','file'].includes(g.item?.kind)) open(g.item);
+        else if (!g.toggle && !g.handle && ['comment','task','note','file'].includes(g.item?.kind)) clickItem = g.item;
         return;
       }
       if (g.mode === 'erase') {
@@ -1032,7 +1046,10 @@
         hide = setTimeout(() => cursor.hidden = true,2400);
       } else if (viewing && data.items) {
         const { items, tasks, notes, prefs, media } = data;
-        Object.assign(NB.state,{tasks,notes,prefs,media,canvas:{items},archivedNotes:[],trashedNotes:[]});
+        Object.assign(NB.state,{
+          tasks, notes, prefs, media, canvas:{items},
+          archivedNotes:[], trashedNotes:[], archivedTasks:[], trashedTasks:[]
+        });
         NBSettings.apply(prefs);
         const stage = surface.querySelector('.board-stage');
         stage.replaceChildren(...items.map(B.node));

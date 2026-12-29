@@ -168,15 +168,21 @@
   }
 
   const findNote = id => state.notes.find(page => page.id === id);
-  const pageTitle = note => note?.title?.trim() || 'Без названия';
-  const titleOf = id => pageTitle(findNote(id));
+  const itemTitle = item => item?.title?.trim() || 'Без названия';
+  const titleOf = id => itemTitle(findNote(id));
+  function storedLink(type, match) {
+    const archived = state['archived' + type].find(match);
+    const item = archived || state['trashed' + type].find(match);
+    if (!item) return;
+    return {
+      type, id:item.id, title:itemTitle(item),
+      view:archived ? 'archive' : 'trash', status:archived ? 'В архиве' : 'В корзине'
+    };
+  }
   function pageLink(id) {
     const active = findNote(id);
-    if (active) return {view:'note', title:pageTitle(active)};
-    const archived = state.archivedNotes.find(note => note.id === id);
-    if (archived) return {view:'archive', title:pageTitle(archived), status:'В архиве'};
-    const trashed = state.trashedNotes.find(note => note.id === id);
-    if (trashed) return {view:'trash', title:pageTitle(trashed), status:'В корзине'};
+    if (active) return {view:'note', title:itemTitle(active)};
+    return storedLink('Notes', note => note.id === id);
   }
   const here = () => ({ view: state.view, noteId: state.noteId, mine: state.mine });
   const history = [here()];
@@ -219,8 +225,12 @@
   }
   function go(view, id, created = false) {
     rememberView();
-    const page = view === 'note' ? pageLink(id) : null;
-    if (view === 'note') view = page?.view || 'archive';
+    let row;
+    if (view === 'note') {
+      const page = pageLink(id);
+      view = page?.view || 'archive';
+      if (page?.status) row = page;
+    } else if (view === 'archive' || view === 'trash') row = id;
     const mine = view === 'tasks' && id === 'mine';
     if (view === 'tasks' && (state.view !== view || state.mine !== mine || id?.status)) NBTasks.resetFilter(id?.status);
     state.mine = mine;
@@ -233,12 +243,12 @@
     if (last.view !== view || last.noteId !== state.noteId || last.mine !== state.mine) {
       history.splice(++cursor, Infinity, here());
     }
-    if (page?.status) history[cursor].storedPage = id;
+    if (row) history[cursor].libraryItem = {type:row.type, id:row.id};
     mobileOpen = false;
     save(created);
     render();
     content.scrollTop = 0;
-    const target = page?.status && NBStudio.restoreButton(id);
+    const target = row && NBStudio.restoreButton(row);
     (target || content).focus({ preventScroll: true });
   }
   function newPage(parent = null, source = null) {
@@ -433,13 +443,13 @@
     const notes = new Map(pages.map(note => [note.id, note]));
     const titleCounts = new Map();
     for (const note of pages) {
-      const name = pageTitle(note);
+      const name = itemTitle(note);
       titleCounts.set(name, (titleCounts.get(name) || 0) + 1);
     }
     return function parentPath(id) {
       const path = [];
       for (let note = notes.get(id); note; note = notes.get(note.parent)) {
-        const name = pageTitle(note);
+        const name = itemTitle(note);
         path.unshift(name);
         if (titleCounts.get(name) === 1) break;
       }
@@ -464,7 +474,7 @@
     const parentPath = pagePaths(state.notes);
     const choices = [
       ...state.notes.map(n => ({
-        name: pageTitle(n), mark: icon('file'), type: 'Страница', parent: parentPath(n.parent),
+        name: itemTitle(n), mark: icon('file'), type: 'Страница', parent: parentPath(n.parent),
         blocks:n.blocks.map(b => plainText(b.text || '')),
         run(index) {
           go('note', n.id);
@@ -606,8 +616,8 @@
       content.scrollTop = state.view === view ? next.scrollTop : 0;
       let target;
       if (next.tasks) target = NBTasks.returnToTask(content, next.tasks);
-      if (view === 'note' && state.view !== view) target = NBStudio.restoreButton(noteId);
-      if (next.storedPage) target = NBStudio.restoreButton(next.storedPage);
+      if (view === 'note' && state.view !== view) target = NBStudio.restoreButton({type:'Notes', id:noteId});
+      if (next.libraryItem) target = NBStudio.restoreButton(next.libraryItem);
       if (next.boardItem) target = content.querySelector(`.board-item[data-id="${CSS.escape(next.boardItem)}"]`);
       if (delta < 0 && preview) target = content.querySelector('.studio-board');
       (target || content).focus({preventScroll:true});
@@ -732,7 +742,7 @@
 
   window.NB = {
     state, save, saveProposal, render, esc, plainText, icon, avatar, go, updateTitle, action,
-    fresh, openAgent, openBoardPreview, newPage, pageLink, pagePaths, updateTracking, tree, account, key, baseKey,
+    fresh, openAgent, openBoardPreview, newPage, pageLink, storedLink, itemTitle, pagePaths, updateTracking, tree, account, key, baseKey,
     statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;
