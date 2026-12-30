@@ -114,6 +114,8 @@ window.NBAgent = (() => {
       card = options;
       text = '';
       inspect({project:false, notes:[], taskId:options.taskId});
+    } else if (options.job) {
+      select(options.job);
     } else if (options.screen) {
       inspect(pageContext());
       if (options.screen === 'history') screen = 'history';
@@ -344,10 +346,30 @@ window.NBAgent = (() => {
         <span>→</span><ins>${escape(format(key,p[key]))}</ins></div>`).join('') || '<small>Без изменений</small>';
   }
 
+  function taskLink(id,style,content,attributes = '') {
+    const active = task(id);
+    const stored = !active && NB.storedLink('Tasks', item => item.id === id);
+    if (!active && !stored) return `<div class="${style}">${content}<small>Задача недоступна</small></div>`;
+    const suffix = stored ? `<span class="agent-location">${NB.icon(stored.view,14)}${stored.status}</span>` :
+      style === 'agent-reference' ? NB.icon('northeast',13) : '';
+    return `<button class="${style}" data-task-ref="${escape(id)}" ${attributes}>${content}${suffix}</button>`;
+  }
+
   function taskLabel(label,id) {
-    if (!id || card || !task(id)) return `<small>${escape(label)}</small>`;
-    return `<button class="agent-reference" data-task-ref="${escape(id)}"
-      title="Открыть задачу ${escape(id)}">${escape(label)} ${NB.icon('northeast',13)}</button>`;
+    if (!id || card) return `<small>${escape(label)}</small>`;
+    return taskLink(id,'agent-reference',escape(label),`title="Открыть задачу ${escape(id)}"`);
+  }
+
+  const taskLinks = id => [...pane.querySelectorAll(`[data-task-ref="${CSS.escape(id)}"]`)];
+
+  function returnToResult({id,agent}) {
+    const job = agent.unsaved?.preview ? agent.unsaved : jobs.find(item => item.id === agent.jobId);
+    if (!job) return;
+    open({job});
+    q('section').scrollTop = agent.scrollTop;
+    const link = taskLinks(id)[agent.index];
+    link?.focus({preventScroll:true});
+    link?.scrollIntoView({block:'nearest'});
   }
 
   function proposal(p,index,locked) {
@@ -438,7 +460,7 @@ window.NBAgent = (() => {
     const content = `<span class="agent-key">${escape(t.id)}</span>
       <span><strong class="agent-detail">${escape(t.title)}</strong><small>${escape(detail)}</small></span>`;
     return card ? `<div class="agent-ref">${content}</div>` :
-      `<button class="agent-ref" data-task-ref="${escape(t.id)}" data-state="${escape(t.status)}">${content}</button>`;
+      taskLink(t.id,'agent-ref',content,`data-state="${escape(t.status)}"`);
   }
 
   function project() {
@@ -478,7 +500,7 @@ window.NBAgent = (() => {
     return result.lines.filter(line => line.id).map(line =>
       `<div class="agent-line">${reference({id:line.id,title:line.text},line.label)}
         ${line.links?.map(link => card ? `<small>${escape(link.label)}</small>` :
-          `<button class="agent-dependency" data-task-ref="${escape(link.id)}">${escape(link.label)}</button>`).join('') || ''}
+          taskLink(link.id,'agent-dependency',escape(link.label))).join('') || ''}
         ${line.reason && !card ? `<p>${escape(line.reason)}</p>` : ''}</div>`).join('');
   }
 
@@ -929,9 +951,16 @@ window.NBAgent = (() => {
     if ('apply' in a || 'reject' in a) return decide('apply' in a);
     if ('source' in a) return source(job.result[a.type][a.source].source,`[data-source="${a.source}"][data-type="${a.type}"]`);
     if ('taskRef' in a) {
-      if (!task(a.taskRef)) return warn('Задача недоступна.');
-      close();
-      NB.openTask(a.taskRef);
+      const id = a.taskRef;
+      if (task(id)) {
+        close();
+        return NB.openTask(id);
+      }
+      const agent = {
+        jobId:job.id, unsaved:job.preview ? job : null,
+        index:taskLinks(id).indexOf(b), scrollTop:q('section').scrollTop
+      };
+      if (!NB.openStoredTask({id, agent})) warn('Задача недоступна.');
       return;
     }
     if ('edit' in a) {
@@ -1016,6 +1045,7 @@ window.NBAgent = (() => {
   pane.addEventListener('focusout',() => highlight());
   pane.addEventListener('keydown',e => {
     if (e.isComposing) return;
+    if (e.key === 'Enter' && e.repeat && e.target.matches('[data-task-ref]')) return e.preventDefault();
     if (e.key === '/' && e.target.id === 'agent-prompt' && !text) {
       e.preventDefault();
       return toggleCommands();
@@ -1044,5 +1074,5 @@ window.NBAgent = (() => {
   overlay.addEventListener('close',() => {
     if (!overlay.open && pane.parentNode === overlay) close();
   });
-  return {init, mark, marks, open, source, badge, pageChanged};
+  return {init, mark, marks, open, close, source, badge, pageChanged, returnToResult};
 })();

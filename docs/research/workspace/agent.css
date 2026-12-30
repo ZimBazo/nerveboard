@@ -217,7 +217,17 @@
 }
 #agent .agent-line { padding-block: 7px; }
 #agent .agent-line .agent-ref { padding-block: 4px; }
-.agent-reference, .agent-dependency { font-size: 13px; color: var(--secondary); }
+.agent-reference, .agent-dependency {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  max-width: 100%;
+  min-height: 24px;
+  gap: 4px 9px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.agent-location { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--secondary); }
+#agent .agent-ref > :is(.agent-location, small) { grid-column: 2; }
 #agent .agent-reference { padding: 0; margin-bottom: 4px; }
 .agent-selection {
   display: flex;

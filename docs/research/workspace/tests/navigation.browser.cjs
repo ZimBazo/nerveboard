@@ -7,6 +7,13 @@ const file = process.argv[2] || resolve(__dirname, '../index.html');
 const url = pathToFileURL(file).href;
 const five = '.task-row[data-task="ЗАП-5"]';
 
+async function holdEnter(page, target) {
+  await target.focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+}
+
 async function checkTasks(page, narrow) {
   const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
   const back = () => activate('#topbar [data-action=back]');
@@ -254,12 +261,7 @@ async function checkBoardPages(page, narrow) {
   assert.match(await page.locator(card).innerText(), /Выбор макета/);
   assert.match(await page.locator(card).innerText(), /В архиве/);
   if (narrow) await activate(card);
-  else {
-    await page.locator(card).focus();
-    await page.keyboard.down('Enter');
-    await page.keyboard.down('Enter');
-    await page.keyboard.up('Enter');
-  }
+  else await holdEnter(page, page.locator(card));
   assert.equal(await page.getAttribute('#content', 'data-view'), 'archive');
   assert.equal(await page.locator(restore + ':focus').count(), 1);
   const row = await page.locator(restore).boundingBox();
@@ -410,12 +412,7 @@ async function checkNoteTasks(page, narrow) {
   for (const view of ['archive', 'trash']) {
     const before = await location();
     if (narrow) await open();
-    else {
-      await second.focus();
-      await page.keyboard.down('Enter');
-      await page.keyboard.down('Enter');
-      await page.keyboard.up('Enter');
-    }
+    else await holdEnter(page, second);
     assert.equal(await page.getAttribute('#content', 'data-view'), view);
     assert.deepEqual(await location(), before);
     assert.equal(await page.locator(restore + ':focus').count(), 1);
@@ -451,11 +448,7 @@ async function checkNoteTasks(page, narrow) {
 async function checkInbox(page, narrow) {
   const activate = async (selector, hold = false) => {
     if (narrow) return page.tap(selector);
-    if (!hold) return page.press(selector, 'Enter');
-    await page.focus(selector);
-    await page.keyboard.down('Enter');
-    await page.keyboard.down('Enter');
-    await page.keyboard.up('Enter');
+    return hold ? holdEnter(page, page.locator(selector)) : page.press(selector, 'Enter');
   };
   const back = () => activate('#topbar [data-action=back]');
   const event = i => `.library-item[data-event="${i}"]`;
@@ -506,10 +499,60 @@ async function checkInbox(page, narrow) {
   await focused(event(0));
 }
 
+async function checkAgentLinks(page, narrow) {
+  const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
+  const open = async () => {
+    if (narrow) await activate('#topbar [data-action=toggle]');
+    await activate('.agent-entry');
+  };
+  const task = '#agent .agent-ref[data-task-ref="ЗАП-5"]';
+  const dependency = '#agent .agent-dependency[data-task-ref="ЗАП-5"]';
+  const row = '.library-item [data-type=Tasks][data-id="ЗАП-5"]';
+  const restore = row + '[data-to=""]';
+  const close = () => activate('#agent [data-agent-close]');
+  const follow = selector => narrow ? activate(selector) : holdEnter(page, page.locator(selector));
+  const back = async selector => {
+    await follow('#topbar [data-action=back]');
+    assert.equal(await page.innerText('#agent h2'), 'Составь сводку проекта');
+    assert.equal(await page.locator(selector + ':focus').count(), 1);
+  };
+  await page.goto(url);
+  await open();
+  await page.fill('#agent-prompt', 'Составь сводку проекта');
+  await activate('#agent .agent-compose [type=submit]');
+  await page.waitForSelector('#agent [data-repeat]');
+  const jobs = () => page.evaluate(() => NB.state.agentJobs);
+  const before = await jobs();
+  await activate(task);
+  await activate('#task-sheet [data-store=archived]');
+  await page.reload();
+  await open();
+  await activate('#agent [data-history]');
+  await activate('#agent [data-job]');
+  for (const [view, label, link] of [['archive','В архиве',dependency], ['trash','В корзине',task]]) {
+    for (const selector of [task, dependency]) assert.ok((await page.innerText(selector)).includes(label));
+    await follow(link);
+    assert.equal(await page.getAttribute('#content', 'data-view'), view);
+    assert.equal(await page.locator(restore + ':focus').count(), 1);
+    await back(link);
+    if (narrow) await close();
+    await activate('#topbar [data-action=forward]');
+    assert.ok(await page.isHidden('#agent'));
+    assert.equal(await page.locator(restore + ':focus').count(), 1);
+    await activate(view === 'archive' ? row + '[data-to=trashed]' : restore);
+    await back(link);
+  }
+  assert.doesNotMatch(await page.innerText(task), /В архиве|В корзине/);
+  await activate(dependency);
+  assert.equal(await page.innerText('#task-sheet h2'), 'ЗАП-5');
+  assert.deepEqual(await jobs(), before);
+  assert.equal(await page.evaluate(() => NB.state.tasks.filter(t => t.id === 'ЗАП-5').length), 1);
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks, checkNoteTasks, checkInbox]) for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks, checkNoteTasks, checkInbox, checkAgentLinks]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true

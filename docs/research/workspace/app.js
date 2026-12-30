@@ -209,8 +209,9 @@
   function openStoredTask(source) {
     const row = storedLink('Tasks', task => task.id === source.id);
     if (!row) return false;
+    if (source.agent) NBAgent.close();
     go(row.view, row);
-    // Несколько блоков или уведомлений могут ссылаться на одну задачу и менять порядок.
+    // В одной заметке, ленте или сводке несколько ссылок могут вести к одной задаче.
     history[cursor].taskSource = source;
     return true;
   }
@@ -248,7 +249,7 @@
       rememberPage(id);
     }
     const last = history[cursor];
-    if (last.view !== view || last.noteId !== state.noteId || last.mine !== state.mine) {
+    if (row || last.view !== view || last.noteId !== state.noteId || last.mine !== state.mine) {
       history.splice(++cursor, Infinity, here());
     }
     if (row) history[cursor].libraryItem = {type:row.type, id:row.id};
@@ -612,6 +613,7 @@
     if (!next) return;
     const preview = (delta < 0 ? from : next).fromPreview;
     function navigate() {
+      if (delta > 0 && next.taskSource?.agent) NBAgent.close();
       rememberView();
       cursor += delta;
       const {view, noteId, mine} = next;
@@ -624,7 +626,7 @@
       content.scrollTop = state.view === view ? next.scrollTop : 0;
       let target;
       if (next.tasks) target = NBTasks.returnToTask(content, next.tasks);
-      if (delta < 0 && from.taskSource) {
+      if (delta < 0 && from.taskSource && !from.taskSource.agent) {
         if (state.view === 'inbox') target = NBStudio.eventButton(from.taskSource);
         if (state.view === 'note') {
           const index = findNote(noteId).blocks.indexOf(from.taskSource);
@@ -637,6 +639,7 @@
       if (next.boardItem) target = content.querySelector(`.board-item[data-id="${CSS.escape(next.boardItem)}"]`);
       if (delta < 0 && preview) target = content.querySelector('.studio-board');
       (target || content).focus({preventScroll:true});
+      if (delta < 0 && from.taskSource?.agent) NBAgent.returnToResult(from.taskSource);
     }
     if (preview) return transitionBoard(navigate);
     navigate();
