@@ -1,11 +1,9 @@
 mod agenda;
+mod cover;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    cell::OnceCell,
-    sync::{Arc, LazyLock},
-};
+use std::cell::OnceCell;
 
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
@@ -24,19 +22,13 @@ use crate::{
     ui::*,
 };
 use agenda::Agenda;
-
-// Pre-render the static light cover from the V7 prototype to avoid decoding its SVG filters on entry.
-static SPECTRUM: LazyLock<Arc<Image>> = LazyLock::new(|| {
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        include_bytes!("studio/spectrum.png").to_vec(),
-    ))
-});
+use cover::CoverPicker;
 
 #[derive(Default)]
 pub(crate) struct Studio {
     state: State,
     agenda: Agenda,
+    cover: CoverPicker,
     recent: Vec<Uuid>,
     pub(super) task_panel: Option<Entity<Tasks>>,
     create_focus: OnceCell<FocusHandle>,
@@ -71,6 +63,7 @@ impl Studio {
         // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
         self.state = State::Closed;
         self.task_panel = None;
+        self.cover.menu = None;
     }
 
     pub(super) fn page_changed(&mut self) {
@@ -104,6 +97,7 @@ impl Desktop {
         };
         let id = space.id;
         let workspace = space.workspace_id;
+        self.load_studio_cover(cx);
         let job = self.runtime.spawn(async move {
             tokio::try_join!(
                 client.issues(id),
@@ -297,7 +291,17 @@ impl Desktop {
             .min_h_0()
             .overflow_y_scroll()
             .items_center()
-            .child(self.studio_heading(today, cx));
+            .child(self.studio_heading(today, cx))
+            .when_some(self.studio.cover.error, |content, message| {
+                content.child(
+                    div().w_full().px_6().child(
+                        warning(message)
+                            .id("studio-cover-error")
+                            .test_support()
+                            .aria_label(message),
+                    ),
+                )
+            });
         content = match (&self.studio.state, &self.user) {
             (State::Ready(issues), Some(user)) => content.child(
                 div()
@@ -364,13 +368,15 @@ impl Desktop {
             .w_full()
             .max_w(px(1380.))
             .h(px(128.))
-            .child(
-                img(SPECTRUM.clone())
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
+            .when_some(self.studio.cover.current.image(), |heading, cover| {
+                heading.child(
+                    img(cover)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
+            })
             .child(
                 row()
                     .relative()
@@ -379,12 +385,13 @@ impl Desktop {
                     .gap_3()
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(42.))
                             .line_height(px(52.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(date),
                     )
-                    .child(div().text_color(rgb(MUTED)).child(weekday))
+                    .child(div().flex_none().text_color(rgb(MUTED)).child(weekday))
                     .child(div().flex_1())
                     .when_some(self.space.as_ref(), |row, space| {
                         row.child(
@@ -394,6 +401,7 @@ impl Desktop {
                                 .items_center()
                                 .gap_2()
                                 .min_w_0()
+                                .max_w(relative(0.25))
                                 .rounded_md()
                                 .p_2()
                                 .hover(|s| s.bg(rgb(HOVER)))
@@ -404,7 +412,8 @@ impl Desktop {
                                 .child(div().min_w_0().truncate().child(space.name.clone()))
                                 .child(icon(Glyph::ArrowUpRight, 14.)),
                         )
-                    }),
+                    })
+                    .child(self.studio_cover_button(cx)),
             )
     }
 

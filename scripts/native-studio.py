@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio calendar, links and task cards in two hidden, isolated GPUI windows.
+"""Studio covers, calendar, links and task cards in two hidden GPUI windows.
 
 Requires explicit GUI/DB authorization, TEST_DATABASE_URL for a fresh local
 PG18 instance, psql, the server binary and the signed debug test bundle.
@@ -20,6 +20,7 @@ from native_task_observation import issue_selector, note
 roles = import_module("native-settings-roles")
 duo = import_module("native-duo")
 smoke = duo.smoke
+COVERS = {"spectrum": "Спектр", "prism": "Призма", "silver": "Серебро", "none": "Без фона"}
 
 
 def fixture(address, email, today):
@@ -79,6 +80,53 @@ def open_studio(ui):
     roles.absent(ui, "shell-error", "editor", "task-editor")
 
 
+def check_cover(ui, cover, *, focused=False):
+    trigger = ui.element(f'role:button id:studio-cover label:"Обложка Студии · {COVERS[cover]}"')
+    if focused and not trigger["focused"]:
+        raise RuntimeError("Closing the cover menu must return focus to the palette")
+    roles.absent(ui, "studio-cover-spectrum")
+
+
+def open_covers(ui, selected):
+    trigger = ui.element("role:button id:studio-cover")["bounds"]
+    ui.click("studio-cover")
+    menu = ui.element('role:menu label:"Обложка Студии"')["bounds"]
+    right = menu["x"] + menu["width"]
+    bottom = trigger["y"] + trigger["height"]
+    if (abs(right - (trigger["x"] + trigger["width"])) > 2
+            or not bottom - 1 <= menu["y"] <= bottom + 8
+            or menu["y"] + menu["height"] > ui.window["height"] + 1):
+        raise RuntimeError(f"{ui.name}: cover menu {menu} must open below the palette {trigger}")
+    for key, title in COVERS.items():
+        item = ui.element(f'id:studio-cover-{key} label:"{title}"')
+        if item.get("selected") != (key == selected):
+            raise RuntimeError(f"{ui.name}: expected only {selected} to be marked in the cover menu")
+
+
+def choose_cover(ui, current, cover):
+    open_covers(ui, current)
+    ui.click("studio-cover-" + cover)
+    check_cover(ui, cover, focused=True)
+
+
+def covers(ui):
+    check_cover(ui, "spectrum")
+    button(ui, "studio-cover")
+    open_covers(ui, "spectrum")
+    ui.capture("14-cover-menu")
+    ui.command("key escape")
+    check_cover(ui, "spectrum", focused=True)
+    ui.click("studio-cover")
+    ui.ready("id:studio-cover-spectrum")
+    # The checkmark denotes the saved cover. The first Down highlights the first item.
+    ui.command("key down down down enter")
+    check_cover(ui, "silver", focused=True)
+    ui.capture("15-cover-silver")
+    for current, key in (("silver", "none"), ("none", "prism")):
+        choose_cover(ui, current, key)
+        ui.capture("15-cover-" + key)
+
+
 def check_issues(ui, expected):
     # Match the full accessible titles, including off-screen and visually truncated rows.
     deadline = time.monotonic() + 8
@@ -114,6 +162,8 @@ def filters(ui, issues, today):
     ui.click(day)
     check_issues(ui, mine[:1])
     ui.capture("03-today")
+    covers(ui)
+    check_issues(ui, mine[:1])
     ui.click(day)
     check_issues(ui, mine)
     ui.click("studio-previous")
@@ -366,11 +416,13 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     ui.ready('id:studio-empty-issues label:"Открытых задач пока нет."')
     check_issues(ui, [])
     roles.absent(ui, "studio-page-0")
+    check_cover(ui, "spectrum")
     ui.capture("06-empty")
     ui.click("space-0")
     note(ui, [""], ids=["p"])
     open_studio(ui)
     check_issues(ui, issues[:3])
+    check_cover(ui, "prism")
     if api(base + "/issues") != issues or api(base + "/pages") != pages:
         raise RuntimeError("Unexpected writes after the external update")
     created, day = create_tasks(ui, api, base, issues, member, today)
@@ -397,9 +449,26 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     if not ui.element(smoke.NOTE_INPUT)["focused"]:
         raise RuntimeError("First new note did not receive focus")
     deny_creation(ui, api, empty_base, member)
+    choose_cover(ui, "spectrum", "silver")
+
+
+def check_restart(ui):
+    ui.login()
+    ui.ready('id:space-0 label:"Новый проект"')
+    ui.ready('id:note-title label:"Первая заметка коллеги"')
+    open_studio(ui)
+    check_cover(ui, "silver")
+    open_covers(ui, "silver")
+    ui.command("key escape")
+    check_cover(ui, "silver", focused=True)
+    # The first PNG in a fresh process is decoded asynchronously.
+    ui.command("wait 300")
+    ui.capture("16-cover-restored")
+    ui.logout()
 
 
 def viewport(ui, size):
+    ui.name = size  # Use the viewport in screenshot names, independently of the shared profile.
     width, height = map(int, size.split("x"))
     ui.command(f"resize {width} {height}")
     ui.command("frame 3")
@@ -426,17 +495,25 @@ def main():
             raise RuntimeError("Pinned client differs from the signed test bundle")
         try:
             with smoke.isolated_server() as address:
+                profile = previous_email = None
                 for size in ("1240x800", "960x640"):
                     today = date.today()
                     email = "boris-" + size + "@example.test"
                     data = fixture(address, email, today)
-                    with duo.window(binary, address, screens, size, email, smoke.PASSWORD) as ui:
+                    with duo.window(binary, address, screens, "studio", email, smoke.PASSWORD,
+                                    profile=profile) as ui:
                         viewport(ui, size)
+                        if profile is not None:
+                            ui.email = previous_email
+                            check_restart(ui)
+                            ui.email = email
                         exercise(ui, *data, today)
+                        profile, previous_email = ui.profile, email
                     print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, "
                           "return, revocation, first new note, cancel, create for self and teammate, denied save, "
-                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer",
+                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer, covers",
                           flush=True)
+                print("Passed: restored the reader's cover after restarting with the same profile", flush=True)
         finally:
             acceptance.check_database(url, sys.stdout.buffer)
         acceptance.check_binaries(binaries)

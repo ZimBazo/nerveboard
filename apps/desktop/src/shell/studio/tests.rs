@@ -1,18 +1,28 @@
-use super::{Arc, Issue, IssueStatus, Page, SPECTRUM, State, Studio, SvgRenderer, Uuid};
+use super::{Issue, IssueStatus, Page, State, Studio, SvgRenderer, Uuid, cover::Cover};
+use std::sync::Arc;
 
 #[test]
-fn spectrum_has_visible_color() {
-    let image = SPECTRUM
-        .to_image_data(SvgRenderer::new(Arc::new(())))
-        .unwrap();
-    let bytes = image.as_bytes(0).unwrap();
-    let colors = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|px| px[3] > 60 && px[0].abs_diff(px[2]) > 24)
-        .count();
-    assert!(colors > 500, "{colors} color pixels");
+fn studio_covers_render_distinct_palettes_or_no_background() {
+    let mut counts = Vec::new();
+    for cover in [Cover::Spectrum, Cover::Prism, Cover::Silver] {
+        let image = cover
+            .image()
+            .unwrap()
+            .to_image_data(SvgRenderer::new(Arc::new(())))
+            .unwrap();
+        let bytes = image.as_bytes(0).unwrap();
+        let pixels = bytes.as_chunks::<4>().0;
+        assert!(pixels.iter().any(|px| px[3] > 60 && px[1] < 180));
+        counts.push(
+            pixels
+                .iter()
+                .filter(|px| px[3] > 60 && px[0].abs_diff(px[2]) > 24)
+                .count(),
+        );
+    }
+    assert!(counts[0] > 500 && counts[1] > 500 && counts[0] != counts[1]);
+    assert_eq!(counts[2], 0);
+    assert!(Cover::None.image().is_none());
 }
 
 #[test]
