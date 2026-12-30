@@ -20,7 +20,7 @@ use super::Section;
 use crate::{
     Desktop,
     dialogs::Form,
-    tasks::{CreationEvent, Tasks},
+    tasks::{PanelEvent, Tasks},
     ui::*,
 };
 use agenda::Agenda;
@@ -38,7 +38,7 @@ pub(crate) struct Studio {
     state: State,
     agenda: Agenda,
     recent: Vec<Uuid>,
-    pub(super) creator: Option<Entity<Tasks>>,
+    pub(super) task_panel: Option<Entity<Tasks>>,
     create_focus: OnceCell<FocusHandle>,
 }
 
@@ -70,7 +70,7 @@ impl Studio {
     pub(super) fn close(&mut self) {
         // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
         self.state = State::Closed;
-        self.creator = None;
+        self.task_panel = None;
     }
 
     pub(super) fn page_changed(&mut self) {
@@ -180,7 +180,7 @@ impl Desktop {
             return;
         };
         // An open form must keep its original destination until it closes.
-        if self.dialog.is_none() && self.settings.is_none() && self.studio.creator.is_none() {
+        if self.dialog.is_none() && self.settings.is_none() && self.studio.task_panel.is_none() {
             self.reload_navigation(
                 Some(space.workspace_id),
                 Some(space.id),
@@ -191,67 +191,81 @@ impl Desktop {
         }
     }
 
-    fn new_studio_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn studio_task(&mut self, id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(client), Some(space), Some(user)) = (&self.client, &self.space, &self.user)
         else {
             return;
         };
         if self.busy
-            || !space.role.can_write()
-            || self.studio.creator.is_some()
+            || (id.is_none() && !space.role.can_write())
+            || self.studio.task_panel.is_some()
             || !matches!(self.studio.state, State::Ready(_))
         {
             return;
         }
-        let (due, assignee) = self.studio.agenda.defaults(user);
+        self.studio.agenda.last_issue = id.map(|id| (id, cx.focus_handle()));
         // Keep any unsaved edits in the Tasks section independent of this modal.
-        let creator = cx.new(|cx| {
+        let panel = cx.new(|cx| {
             let mut tasks = Tasks::new(client.clone(), space, self.runtime.clone());
-            tasks.creation_panel(due, assignee, window, cx);
+            if let Some(id) = id {
+                tasks.issue_panel(id, window, cx);
+            } else {
+                let (due, assignee) = self.studio.agenda.defaults(user);
+                tasks.creation_panel(due, assignee, window, cx);
+            }
             tasks
         });
-        cx.subscribe_in(&creator, window, Self::studio_task_event)
+        cx.subscribe_in(&panel, window, Self::studio_task_event)
             .detach();
-        self.studio.creator = Some(creator);
+        self.studio.task_panel = Some(panel);
         cx.notify();
     }
 
     fn studio_task_event(
         &mut self,
         source: &Entity<Tasks>,
-        event: &CreationEvent,
+        event: &PanelEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.studio.creator.as_ref() != Some(source) {
+        if self.studio.task_panel.as_ref() != Some(source) {
             return;
         }
         match event {
-            CreationEvent::Saved(issue) => {
+            PanelEvent::Changed(issue) => {
                 if self.space.as_ref().map(|space| space.id) != Some(issue.space_id) {
                     return;
                 }
                 if let State::Ready(issues) = &mut self.studio.state {
                     let mut issues = std::mem::take(issues);
-                    issues.retain(|row| row.id != issue.id);
-                    issues.push(issue.clone());
+                    if let Some(row) = issues.iter_mut().find(|row| row.id == issue.id) {
+                        *row = issue.clone();
+                    } else {
+                        issues.push(issue.clone());
+                    }
                     self.studio.set_issues(issue.space_id, issues);
                 } else {
                     // A retry can succeed after access was restored. Recheck the role and list.
                     self.load_studio(window, cx);
                 }
             }
-            CreationEvent::AccessDenied => {
+            PanelEvent::Role(role) => {
+                if self.space.as_ref().is_some_and(|space| space.role != *role) {
+                    self.studio.state = State::AccessChanged { denied: false };
+                }
+            }
+            PanelEvent::AccessDenied => {
                 self.studio.state = State::AccessChanged { denied: true };
             }
-            CreationEvent::Closed => {
-                self.studio.creator = None;
+            PanelEvent::Closed => {
+                self.studio.task_panel = None;
                 self.refresh_studio_access(window, cx);
-                if let Some(trigger) = self
-                    .studio
-                    .create_focus
-                    .get()
-                    .filter(|f| f.is_rendered(window))
+                if let (State::Ready(issues), Some(user)) = (&self.studio.state, &self.user)
+                    && let Some(trigger) = self
+                        .studio
+                        .agenda
+                        .return_focus(issues, user.id)
+                        .or_else(|| self.studio.create_focus.get())
                 {
                     window.focus(trigger, cx);
                 }

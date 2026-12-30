@@ -80,6 +80,181 @@ fn follow(app: &Entity<Desktop>, issue: &Issue, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn calendar_cancels_a_pending_link_and_returns_to_the_moved_task_without_losing_a_draft(
+    cx: &mut TestAppContext,
+) {
+    with_note(cx, Role::Member, |app, linked, cx| {
+        follow(&app, &linked, cx);
+        let other = issue(linked.space_id, "Вторая задача");
+        let row = ("studio-issue", 1usize);
+        cx.update(|window, cx| {
+            let tasks = app.read(cx).tasks.clone().unwrap();
+            tasks.update(cx, |tasks, cx| {
+                tasks.loaded(Ok(vec![linked.clone()]), window, cx)
+            });
+            window.render_frame(cx);
+            window.input("!", cx);
+            window.click("nav-studio", cx);
+            app.update(cx, |app, _| {
+                app.studio
+                    .preview_issues(linked.space_id, vec![linked, other.clone()]);
+            });
+            window.click("studio-scope", cx);
+            window.click(row, cx);
+        });
+        cx.update(|window, cx| {
+            let pending = app.read(cx).studio.test_panel();
+            window.press("escape", cx);
+            pending.update(cx, |task, cx| {
+                task.loaded(Ok(vec![other.clone()]), window, cx)
+            });
+            assert!(pending.read(cx).editor.is_none());
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("task-dismiss").is_none());
+            assert_eq!(window.find(row).focused(), Some(true));
+            window.click(row, cx);
+        });
+        cx.update(|window, cx| {
+            let panel = app.read(cx).studio.test_panel();
+            let updated = Issue {
+                title: "Срочная задача".into(),
+                due_date: Some("2027-03-10".into()),
+                version: 2,
+                ..other
+            };
+            panel.update(cx, |task, cx| task.loaded(Ok(vec![updated]), window, cx));
+            window.render_frame(cx);
+            assert_eq!(window.find("task-title").value(), Some("Срочная задача"));
+            window.press("escape", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("task-dismiss").is_none());
+            let first = window.find(("studio-issue", 0usize));
+            assert!(first.label().unwrap().contains("Срочная задача"));
+            assert_eq!(first.focused(), Some(true));
+            window.click("studio-tasks", cx);
+            assert!(window.find("task-title").value().unwrap().contains('!'));
+            window.click("task-dismiss", cx);
+            assert!(app.read(cx).section == Section::Tasks);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn calendar_shows_the_server_version_after_cancelling_a_conflict(cx: &mut TestAppContext) {
+    with_note(cx, Role::Member, |app, mut linked, cx| {
+        let row = ("studio-issue", 0usize);
+        cx.update(|window, cx| {
+            window.click("nav-studio", cx);
+            app.update(cx, |app, _| {
+                app.studio
+                    .preview_issues(linked.space_id, vec![linked.clone()]);
+            });
+            window.click("studio-scope", cx);
+            window.click(row, cx);
+        });
+        cx.update(|window, cx| {
+            let panel = app.read(cx).studio.test_panel();
+            panel.update(cx, |task, cx| {
+                task.loaded(Ok(vec![linked.clone()]), window, cx)
+            });
+            window.input("!", cx);
+            window.click("task-save", cx);
+            linked.title = "Правка коллеги".into();
+            linked.version += 1;
+            linked.status = IssueStatus::Done;
+            panel.update(cx, |task, cx| {
+                assert!(task.busy());
+                task.state = State::Ready;
+                task.conflict(linked, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("task-title").value().unwrap().contains('!'));
+            assert!(window.try_find("task-rebase").is_some());
+            window.click("task-dismiss", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("task-dismiss").is_none());
+            assert!(window.try_find(row).is_none());
+            assert_eq!(window.find("studio-scope").focused(), Some(true));
+            assert!(
+                window
+                    .find("studio-progress")
+                    .label()
+                    .unwrap()
+                    .contains("1 из 1")
+            );
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn calendar_preserves_the_day_on_a_network_error_and_after_archiving_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    with_note(cx, Role::Viewer, |app, mut linked, cx| {
+        let today = Local::now().date_naive();
+        let day = (
+            "studio-day",
+            today.weekday().num_days_from_monday() as usize,
+        );
+        let row = ("studio-issue", 0usize);
+        linked.due_date = Some(today.to_string());
+        cx.update(|window, cx| {
+            window.click("nav-studio", cx);
+            app.update(cx, |app, _| {
+                app.studio
+                    .preview_issues(linked.space_id, vec![linked.clone()]);
+            });
+            window.click("studio-scope", cx);
+            window.click(day, cx);
+            window.click(row, cx);
+        });
+        cx.update(|window, cx| {
+            app.read(cx).studio.test_panel().update(cx, |task, cx| {
+                task.loaded(Err(anyhow::anyhow!("offline")), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("task-error")
+                    .label()
+                    .unwrap()
+                    .contains("подключение")
+            );
+            window.click("task-dismiss", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("task-dismiss").is_none());
+            assert_eq!(window.find(row).focused(), Some(true));
+            window.click(row, cx);
+        });
+        cx.update(|window, cx| {
+            linked.archived = true;
+            app.read(cx).studio.test_panel().update(cx, |task, cx| {
+                task.loaded(Ok(vec![linked]), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("task-archived").is_some());
+            assert!(window.try_find("task-save").is_none());
+            window.click("task-dismiss", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("task-dismiss").is_none());
+            assert_eq!(window.find(day).focused(), Some(true));
+            assert!(window.try_find(row).is_none());
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn calendar_retries_one_request_and_keeps_edits_when_the_original_was_saved(
     cx: &mut TestAppContext,
 ) {
@@ -102,7 +277,9 @@ fn calendar_retries_one_request_and_keeps_edits_when_the_original_was_saved(
             window.render_frame(cx);
             window.input(&original.title, cx);
             window.click("task-save", cx);
-            let request = tasks.read(cx).creation_request.unwrap();
+            let Some(Panel::New(request)) = tasks.read(cx).panel else {
+                panic!("Expected a creation request");
+            };
             assert!(tasks.read(cx).busy());
             window.press("escape", cx);
             assert!(tasks.read(cx).editor.is_some());
@@ -120,7 +297,7 @@ fn calendar_retries_one_request_and_keeps_edits_when_the_original_was_saved(
             assert!(edited.contains('!'));
             window.click("task-save", cx);
             assert!(tasks.read(cx).busy());
-            assert_eq!(tasks.read(cx).creation_request, Some(request));
+            assert!(matches!(tasks.read(cx).panel, Some(Panel::New(id)) if id == request));
             original.status = IssueStatus::Backlog;
             original.due_date = Some("2027-01-01".into());
             tasks.update(cx, |tasks, cx| {

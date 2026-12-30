@@ -86,10 +86,23 @@ fn snapshot_filters_before_progress_and_orders_undated_tasks_last() {
 
 #[cfg(feature = "native-tests")]
 mod navigation {
-    use super::super::{ApiError, CreationEvent, Desktop, Form, Page, Section, Space, State, Uuid};
-    use gpui::{AppContext, Context, TestAppContext, Window, px, size};
+    use super::super::{
+        ApiError, Desktop, Form, Issue, Page, PanelEvent, Section, Space, State, Studio, Tasks,
+        Uuid,
+    };
+    use gpui::{AppContext, Context, Entity, TestAppContext, Window, px, size};
     use gpui_kit::base::Root;
     use nerveboard_core::{Role, User};
+
+    impl Studio {
+        pub(crate) fn preview_issues(&mut self, space: Uuid, issues: Vec<Issue>) {
+            self.set_issues(space, issues);
+        }
+
+        pub(crate) fn test_panel(&self) -> Entity<Tasks> {
+            self.task_panel.clone().unwrap()
+        }
+    }
 
     // Keep Tokio parked and deliver the HTTP response explicitly.
     fn with_studio(
@@ -141,27 +154,27 @@ mod navigation {
                 let id = app.space.as_ref().unwrap().id;
                 app.studio.set_issues(id, vec![]);
                 app.space.as_mut().unwrap().role = Role::Viewer;
-                app.new_studio_task(window, cx);
-                assert!(app.studio.creator.is_none());
+                app.studio_task(None, window, cx);
+                assert!(app.studio.task_panel.is_none());
                 app.space.as_mut().unwrap().role = Role::Member;
-                app.new_studio_task(window, cx);
-                let old = app.studio.creator.clone().unwrap();
-                app.studio_task_event(&old, &CreationEvent::Closed, window, cx);
-                app.new_studio_task(window, cx);
-                let current = app.studio.creator.clone().unwrap();
+                app.studio_task(None, window, cx);
+                let old = app.studio.task_panel.clone().unwrap();
+                app.studio_task_event(&old, &PanelEvent::Closed, window, cx);
+                app.studio_task(None, window, cx);
+                let current = app.studio.task_panel.clone().unwrap();
                 let task = super::issue(id, Some("2027-01-01"));
-                let saved = CreationEvent::Saved(task.clone());
+                let saved = PanelEvent::Changed(task.clone());
                 app.studio_task_event(&old, &saved, window, cx);
-                app.studio_task_event(&old, &CreationEvent::Closed, window, cx);
+                app.studio_task_event(&old, &PanelEvent::Closed, window, cx);
                 assert!(matches!(&app.studio.state, State::Ready(rows) if rows.is_empty()));
-                assert_eq!(app.studio.creator.as_ref(), Some(&current));
+                assert_eq!(app.studio.task_panel.as_ref(), Some(&current));
                 for _ in 0..2 {
                     app.studio_task_event(&current, &saved, window, cx);
                 }
                 assert!(
                     matches!(&app.studio.state, State::Ready(rows) if rows == std::slice::from_ref(&task))
                 );
-                app.studio_task_event(&current, &CreationEvent::AccessDenied, window, cx);
+                app.studio_task_event(&current, &PanelEvent::AccessDenied, window, cx);
                 app.refresh_studio_access(window, cx);
                 assert!(matches!(
                     app.studio.state,
@@ -171,10 +184,10 @@ mod navigation {
                 app.studio_task_event(&current, &saved, window, cx);
                 assert!(matches!(app.studio.state, State::Loading { .. }));
                 assert!(!app.busy);
-                app.studio_task_event(&current, &CreationEvent::AccessDenied, window, cx);
-                app.studio_task_event(&current, &CreationEvent::Closed, window, cx);
+                app.studio_task_event(&current, &PanelEvent::AccessDenied, window, cx);
+                app.studio_task_event(&current, &PanelEvent::Closed, window, cx);
             },
-            |app| assert!(app.busy && app.studio.creator.is_none()),
+            |app| assert!(app.busy && app.studio.task_panel.is_none()),
         );
     }
 

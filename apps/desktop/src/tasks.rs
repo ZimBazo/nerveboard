@@ -6,7 +6,9 @@ mod roadmap;
 mod tests;
 
 use chrono::{Datelike, Local, NaiveDate};
-use gpui::{App, Div, FontWeight, Hsla, ScrollHandle, Task, Window, div, prelude::*, px};
+use gpui::{
+    App, Div, FocusHandle, FontWeight, Hsla, ScrollHandle, Task, Window, div, prelude::*, px,
+};
 use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -19,7 +21,8 @@ use gpui_kit::component::{
 };
 use nerveboard_client::Client;
 use nerveboard_core::{
-    ApiError, CreateIssue, Issue, IssueAssignee, IssueAssignment, IssueStatus, Space, UpdateIssue,
+    ApiError, CreateIssue, Issue, IssueAssignee, IssueAssignment, IssueStatus, Role, Space,
+    UpdateIssue,
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -52,19 +55,25 @@ pub(crate) struct Tasks {
     board_scroll: ScrollHandle,
     issues: Vec<Issue>,
     editor: Option<Editor>,
-    // A standalone creation panel owns one idempotency key until it closes.
-    creation_request: Option<Uuid>,
+    panel: Option<Panel>,
     state: State,
     error: Option<String>,
 }
 
-pub(crate) enum CreationEvent {
-    Saved(Issue),
+enum Panel {
+    // A new task keeps one idempotency key until the panel closes.
+    New(Uuid),
+    Existing(FocusHandle),
+}
+
+pub(crate) enum PanelEvent {
+    Changed(Issue),
+    Role(Role),
     AccessDenied,
     Closed,
 }
 
-impl gpui::EventEmitter<CreationEvent> for Tasks {}
+impl gpui::EventEmitter<PanelEvent> for Tasks {}
 
 enum State {
     Unloaded,
@@ -157,7 +166,7 @@ impl Tasks {
             board_scroll: ScrollHandle::default(),
             issues: Vec::new(),
             editor: None,
-            creation_request: None,
+            panel: None,
             state: State::Unloaded,
             error: None,
         }
@@ -165,6 +174,13 @@ impl Tasks {
 
     fn busy(&self) -> bool {
         matches!(self.state, State::Loading { .. } | State::Saving)
+    }
+
+    pub(crate) fn issue_panel(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.panel = Some(Panel::Existing(focus));
+        self.load(Some(id), window, cx);
     }
 
     pub(crate) fn show(
@@ -212,10 +228,16 @@ impl Tasks {
         let client = self.client.clone();
         let space_id = self.space_id;
         let workspace_id = self.workspace_id;
+        let single = linked_issue.filter(|_| self.panel.is_some());
         let job = self.runtime.spawn(async move {
-            // A role change may have happened while a note or board was open.
-            let (issues, spaces) =
-                tokio::try_join!(client.all_issues(space_id), client.spaces(workspace_id))?;
+            // The displayed task and role may both have changed since the link was rendered.
+            let issues = async {
+                match single {
+                    Some(id) => Ok(vec![client.issue(id).await?]),
+                    None => client.all_issues(space_id).await,
+                }
+            };
+            let (issues, spaces) = tokio::try_join!(issues, client.spaces(workspace_id))?;
             let space = spaces
                 .iter()
                 .find(|space| space.id == space_id)
@@ -223,16 +245,19 @@ impl Tasks {
                     code: "forbidden".into(),
                     message: "Нет доступа к команде.".into(),
                 })?;
-            Ok((issues, space.role.can_write()))
+            Ok((issues, space.role))
         });
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
-            let _ = view.update_in(cx, |this, window, cx| {
-                let issues = result.map(|(issues, can_write)| {
-                    this.can_write = can_write;
-                    issues
-                });
-                this.loaded(issues, window, cx);
+            let _ = view.update_in(cx, |this, window, cx| match result {
+                Ok((issues, role)) => {
+                    this.can_write = role.can_write();
+                    this.loaded(Ok(issues), window, cx);
+                    if this.panel.is_some() {
+                        cx.emit(PanelEvent::Role(role));
+                    }
+                }
+                Err(error) => this.loaded(Err(error), window, cx),
             });
         });
         // Dropping the previous GPUI task cancels delivery of its older snapshot.
@@ -265,6 +290,7 @@ impl Tasks {
                 if access_denied(&error) {
                     self.can_write = false;
                     self.issues.clear();
+                    self.panel_access_denied(cx);
                 }
                 self.fail("загрузить задачи", error);
             }
@@ -290,17 +316,11 @@ impl Tasks {
                 this.state = State::Ready;
                 match result {
                     Ok(Response::Saved(issue)) => this.saved(issue, cx),
-                    Ok(Response::Conflict(issue)) => {
-                        if this.editor.is_none() {
-                            this.error = Some(format!(
-                                "{} уже изменена. Загружена версия {}. Повторите перенос.",
-                                issue.key, issue.version
-                            ));
-                        }
-                        this.upsert(issue);
-                    }
+                    Ok(Response::Conflict(issue)) => this.conflict(issue, cx),
                     Err(error) => {
-                        this.check_creation_access(&error, cx);
+                        if access_denied(&error) {
+                            this.panel_access_denied(cx);
+                        }
                         this.fail("сохранить задачу", error);
                     }
                 }
@@ -311,12 +331,25 @@ impl Tasks {
         cx.notify();
     }
 
-    fn check_creation_access(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
-        if self.creation_request.is_some() && access_denied(error) {
+    fn conflict(&mut self, issue: Issue, cx: &mut Context<Self>) {
+        if self.editor.is_none() {
+            self.error = Some(format!(
+                "{} уже изменена. Загружена версия {}. Повторите перенос.",
+                issue.key, issue.version
+            ));
+        }
+        if self.panel.is_some() {
+            cx.emit(PanelEvent::Changed(issue.clone()));
+        }
+        self.upsert(issue);
+    }
+
+    fn panel_access_denied(&mut self, cx: &mut Context<Self>) {
+        if self.panel.is_some() {
             if let Some(editor) = &mut self.editor {
                 editor.assignee_picker = assignee::AssigneePicker::Closed;
             }
-            cx.emit(CreationEvent::AccessDenied);
+            cx.emit(PanelEvent::AccessDenied);
         }
     }
 
@@ -401,13 +434,13 @@ impl Tasks {
 
 impl Render for Tasks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.creation_request.is_some() {
-            return div()
-                .absolute()
-                .inset_0()
-                .when_some(self.editor.as_ref(), |area, editor| {
-                    area.child(self.editor_panel(editor, cx))
-                });
+        if let Some(panel) = &self.panel {
+            let area = div().absolute().inset_0();
+            return match (&self.editor, panel) {
+                (Some(editor), _) => area.child(self.editor_panel(editor, cx)),
+                (None, Panel::Existing(focus)) => area.child(self.opening_panel(focus, cx)),
+                (None, Panel::New(_)) => area,
+            };
         }
         let today = Local::now().date_naive();
         let waiting = self.issues.is_empty() && (self.busy() || self.error.is_some());

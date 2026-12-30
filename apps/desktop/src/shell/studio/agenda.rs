@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use chrono::{Datelike, Duration, NaiveDate};
 use gpui::{prelude::*, *};
 use gpui_kit::{
@@ -22,6 +24,8 @@ pub(super) struct Agenda {
     team: bool,
     week: Option<NaiveDate>,
     selected: Option<NaiveDate>,
+    pub(super) last_issue: Option<(Uuid, FocusHandle)>,
+    fallback_focus: OnceCell<FocusHandle>,
 }
 
 fn monday(date: NaiveDate) -> NaiveDate {
@@ -62,6 +66,20 @@ impl Agenda {
 
     fn includes(&self, issue: &Issue, user: Uuid) -> bool {
         issue.status != IssueStatus::Done && (self.team || issue.assignee_id() == Some(user))
+    }
+
+    pub(super) fn return_focus(&self, issues: &[Issue], user: Uuid) -> Option<&FocusHandle> {
+        let (id, trigger) = self.last_issue.as_ref()?;
+        // The task can move to a different row or leave the filtered list altogether.
+        if issues.iter().any(|issue| {
+            issue.id == *id
+                && self.includes(issue, user)
+                && self.selected.is_none_or(|day| planned(issue, day))
+        }) {
+            Some(trigger)
+        } else {
+            self.fallback_focus.get()
+        }
     }
 
     fn change_week(&mut self, week: Option<NaiveDate>) {
@@ -106,6 +124,10 @@ impl Agenda {
                         .ghost()
                         .small()
                         .label(scope)
+                        .when(self.selected.is_none(), |button| {
+                            button
+                                .track_focus(self.fallback_focus.get_or_init(|| cx.focus_handle()))
+                        })
                         .icon(icon(
                             if self.team { Glyph::User } else { Glyph::Users },
                             15.,
@@ -138,7 +160,7 @@ impl Agenda {
                                 .label("Новая задача")
                                 .track_focus(focus)
                                 .on_click(cx.listener(|app, _, window, cx| {
-                                    app.new_studio_task(window, cx)
+                                    app.studio_task(None, window, cx)
                                 })),
                         )
                     })
@@ -171,12 +193,10 @@ impl Agenda {
                         .child(text),
                 )
             })
-            .children(
-                active
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, issue)| issue_row(issue, index, today, cx)),
-            )
+            .children(active.into_iter().enumerate().map(|(index, issue)| {
+                let target = self.last_issue.as_ref().filter(|(id, _)| *id == issue.id);
+                issue_row(issue, index, today, target.map(|(_, focus)| focus), cx)
+            }))
     }
 
     fn calendar(&self, active: &[&Issue], today: NaiveDate, cx: &Context<Desktop>) -> Div {
@@ -267,7 +287,11 @@ impl Agenda {
             .when(day == today, |this| {
                 this.bg(rgb(PANEL)).border_color(rgb(0xb0b0bb))
             })
-            .when(selected, |this| this.bg(rgb(ACCENT)).text_color(rgb(PAPER)))
+            .when(selected, |this| {
+                this.bg(rgb(ACCENT))
+                    .text_color(rgb(PAPER))
+                    .track_focus(self.fallback_focus.get_or_init(|| cx.focus_handle()))
+            })
             .when(!selected, |this| this.hover(|s| s.bg(rgb(HOVER))))
             .focus_visible(|s| s.border_color(rgb(0x2772ce)))
             .child(
@@ -303,6 +327,7 @@ fn issue_row(
     issue: &Issue,
     index: usize,
     today: NaiveDate,
+    focus: Option<&FocusHandle>,
     cx: &Context<Desktop>,
 ) -> impl IntoElement + use<> {
     let id = issue.id;
@@ -318,6 +343,7 @@ fn issue_row(
     let label = format!("{} · {status} · {when}", tasks::issue_label(issue));
     control(("studio-issue", index), label.clone())
         .test_support()
+        .when_some(focus, |row, focus| row.track_focus(focus))
         .flex()
         .items_center()
         .gap_3()
@@ -354,9 +380,7 @@ fn issue_row(
         .when_some(issue.assignee.as_ref(), |row, who| {
             row.child(avatar(&who.display_name, 22.))
         })
-        .on_click(
-            cx.listener(move |app, _, window, cx| app.switch(Section::Tasks, Some(id), window, cx)),
-        )
+        .on_click(cx.listener(move |app, _, window, cx| app.studio_task(Some(id), window, cx)))
 }
 
 #[cfg(test)]

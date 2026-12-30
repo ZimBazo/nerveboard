@@ -133,6 +133,9 @@ impl Desktop {
 
     fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section == Section::Studio && section != Section::Studio {
+            if let Some(panel) = &self.studio.task_panel {
+                panel.update(cx, tasks::Tasks::cancel_link);
+            }
             self.studio.close();
         }
         if section != Section::Tasks {
@@ -584,8 +587,8 @@ impl Desktop {
             .size_full()
             .child(self.sidebar(user, cx))
             .child(main)
-            .when_some(self.studio.creator.clone(), |shell, creator| {
-                shell.child(creator)
+            .when_some(self.studio.task_panel.clone(), |shell, panel| {
+                shell.child(panel)
             })
     }
 

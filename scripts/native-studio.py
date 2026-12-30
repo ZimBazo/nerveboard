@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio filters, links and task creation in two hidden, isolated GPUI windows.
+"""Studio calendar, links and task cards in two hidden, isolated GPUI windows.
 
 Requires explicit GUI/DB authorization, TEST_DATABASE_URL for a fresh local
 PG18 instance, psql, the server binary and the signed debug test bundle.
@@ -15,7 +15,7 @@ from importlib import import_module
 sys.dont_write_bytecode = True
 import accept_macos as acceptance
 import native_identity as identity
-from native_task_observation import note
+from native_task_observation import issue_selector, note
 
 roles = import_module("native-settings-roles")
 duo = import_module("native-duo")
@@ -128,17 +128,22 @@ def filters(ui, issues, today):
         raise RuntimeError("The calendar did not return to the current week")
 
 
-def open_task(ui, issue, *, capture=False):
-    button(ui, "studio-issue-0")
-    ui.click("studio-issue-0")
+def open_task(ui, issue, index=0):
+    row = f"studio-issue-{index}"
+    button(ui, row)
+    ui.click(row)
     ui.ready("id:task-title within=task-editor", issue["title"])
     ui.ready(f'id:task-assignee label:"{issue["assignee"]["display_name"]}"')
     if not ui.element("id:task-title")["focused"]:
         raise RuntimeError("Opening a task must focus its title")
-    if capture:
-        ui.capture("05-task")
-    ui.click("task-dismiss")
-    ui.ready("id:tasks-refresh")
+
+
+def returned(ui, issues, focus="studio-issue-0"):
+    check_issues(ui, issues)
+    ui.ready("id:studio-refresh")
+    roles.absent(ui, "task-editor", "tasks-refresh")
+    if not ui.element("id:" + focus)["focused"]:
+        raise RuntimeError(f"Closing a Studio card should return focus to {focus}")
 
 
 def draft(ui, title, assignee):
@@ -197,6 +202,77 @@ def create_tasks(ui, api, base, issues, member, today):
     ui.capture("09-calendar-tasks")
     ui.click("studio-scope")
     check_issues(ui, created[:1])
+    return created, day
+
+
+def edit_tasks(ui, api, base, issues, created, day):
+    ui.click("studio-scope")
+    check_issues(ui, created)
+    week = button(ui, day)
+    first, second = created
+    open_task(ui, second, 1)
+    ui.command("key cmd-a")
+    ui.command("type Проверить оттиск")
+    ui.ready("id:task-title", "Проверить оттиск")
+    ui.command("key escape")
+    returned(ui, created, "studio-issue-1")
+    if api(base + "/issues") != issues + created:
+        raise RuntimeError("Esc wrote a cancelled task edit")
+
+    open_task(ui, second, 1)
+    renamed = dict(second, title="Отправить каталог в печать", version=second["version"] + 1)
+    ui.command("key cmd-a")
+    ui.command("type " + renamed["title"])
+    ui.ready("id:task-title", renamed["title"])
+    ui.click("task-save")
+    returned(ui, [first, renamed], "studio-issue-1")
+    if button(ui, day) != week or button(ui, "studio-scope") != "Мои задачи":
+        raise RuntimeError("Editing a task changed the calendar week or team filter")
+    if api(base + "/issues") != issues + [first, renamed]:
+        raise RuntimeError("Saving must rename only the selected task and keep its ID")
+    ui.capture("11-calendar-renamed")
+
+    open_task(ui, first)
+    ui.command('click role:button label:"Готово" within=task-editor')
+    ui.click("task-save")
+    returned(ui, [renamed], day)
+    done = dict(first, status="done", version=first["version"] + 1)
+    ui.ready(f'id:studio-progress label:"Ход проекта · 3 из {len(issues) + 2} готово. Открыть задачи"')
+    open_task(ui, renamed)
+    ui.click("task-archive")
+    ui.ready('id:studio-empty-issues label:"На этот день открытых задач нет."')
+    returned(ui, [], day)
+    ui.ready(f'id:studio-progress label:"Ход проекта · 3 из {len(issues) + 1} готово. Открыть задачи"')
+    archived = dict(renamed, archived=True, version=renamed["version"] + 1)
+    if api(base + "/issues") != issues + [done] or api("issues/" + renamed["id"]) != archived:
+        raise RuntimeError("Completing or archiving changed the wrong task")
+    if not button(ui, day).endswith("В плане задач — 0"):
+        raise RuntimeError("Completed and archived tasks remained in the calendar")
+    ui.capture("12-calendar-empty")
+
+
+def read_only(ui, api, base, member, issue, today):
+    ui.click("studio-today")
+    open_task(ui, issue)
+    ui.command('click role:button label:"Готово" within=task-editor')
+    api(f"{base}/members/{member['id']}", method="PATCH", role="viewer")
+    ui.click("task-save")
+    ui.ready('id:task-error label:"Не удалось сохранить задачу. Недостаточно прав."')
+    ui.ready("id:task-title", issue["title"])
+    ui.click("task-dismiss")
+    ui.ready(roles.DENIED)
+    open_studio(ui)
+    ui.click(f"studio-day-{today.weekday()}")
+    check_issues(ui, [issue])
+    ui.click("studio-issue-0")
+    ui.ready(f'id:task-view-title label:"{issue["title"]}" within=task-editor')
+    ui.ready("role:button id:task-dismiss label:Закрыть within=task-editor")
+    roles.absent(ui, "studio-new-task", "task-title", "task-save", "task-archive")
+    ui.capture("13-calendar-viewer")
+    ui.click("task-dismiss")
+    returned(ui, [issue])
+    if api("issues/" + issue["id"]) != issue:
+        raise RuntimeError("A denied edit or read-only card changed the task")
 
 
 def deny_creation(ui, api, base, member):
@@ -254,7 +330,18 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     open_studio(ui)
     check_issues(ui, issues[:3])
     issue = issues[0]
-    open_task(ui, issue, capture=True)
+    open_task(ui, issue)
+    ui.capture("05-task")
+    ui.click("task-dismiss")
+    returned(ui, issues[:3])
+
+    # Explicit navigation to Kanban must not bind its own editor to the Studio.
+    ui.click("studio-tasks")
+    ui.click_selector(issue_selector(issue, member["display_name"]))
+    ui.ready("id:task-title within=task-editor", issue["title"])
+    ui.click("task-dismiss")
+    ui.ready("id:tasks-refresh")
+    roles.absent(ui, "studio-refresh")
     open_studio(ui)
     check_issues(ui, issues[:3])
     if api(base + "/issues") != issues or api(base + "/pages") != pages:
@@ -266,9 +353,12 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     if updated != dict(issue, title=changed, version=issue["version"] + 1):
         raise RuntimeError("Unexpected task update")
     issues[0] = updated
+    # Opening a stale row must consult the server even before a manual refresh.
+    open_task(ui, updated)
+    ui.click("task-dismiss")
+    returned(ui, issues[:3])
     ui.click("studio-refresh")
     check_issues(ui, issues[:3])
-    open_task(ui, updated)
 
     ui.click("space-1")
     ui.ready('id:empty-create label:"Создать заметку"')
@@ -283,7 +373,9 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     check_issues(ui, issues[:3])
     if api(base + "/issues") != issues or api(base + "/pages") != pages:
         raise RuntimeError("Unexpected writes after the external update")
-    create_tasks(ui, api, base, issues, member, today)
+    created, day = create_tasks(ui, api, base, issues, member, today)
+    edit_tasks(ui, api, base, issues, created, day)
+    read_only(ui, api, base, member, updated, today)
 
     api(f"{base}/members/{member['id']}", method="DELETE")
     ui.click("studio-refresh")
@@ -342,7 +434,8 @@ def main():
                         viewport(ui, size)
                         exercise(ui, *data, today)
                     print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, "
-                          "return, revocation, first new note, cancel, create for self and teammate, denied save",
+                          "return, revocation, first new note, cancel, create for self and teammate, denied save, "
+                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer",
                           flush=True)
         finally:
             acceptance.check_database(url, sys.stdout.buffer)

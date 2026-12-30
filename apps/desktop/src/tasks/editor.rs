@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Entity, FocusHandle, rgba};
+use gpui::{Entity, rgba};
 use gpui_kit::component::{
     FocusTrapElement,
     calendar::Date,
@@ -97,7 +97,7 @@ impl Tasks {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.creation_request = Some(Uuid::now_v7());
+        self.panel = Some(Panel::New(Uuid::now_v7()));
         self.start_issue(IssueStatus::Backlog, due, assignee, window, cx);
     }
 
@@ -140,6 +140,9 @@ impl Tasks {
             cx.notify();
             return;
         };
+        if self.panel.is_some() {
+            cx.emit(PanelEvent::Changed(issue.clone()));
+        }
         self.edit(
             Some(issue.clone()),
             issue_fields(issue),
@@ -208,19 +211,22 @@ impl Tasks {
     }
 
     fn close_editor(&mut self, cx: &mut Context<Self>) {
-        if !self.busy() {
-            self.editor = None;
-            self.error = None;
-            if self.creation_request.is_some() {
-                cx.emit(CreationEvent::Closed);
-            }
-            cx.notify();
+        if matches!(self.state, State::Saving) {
+            return;
         }
+        self.editor = None;
+        self.error = None;
+        if self.panel.is_some() {
+            // Escape while opening must cancel delivery of the pending response.
+            self.state = State::Ready;
+            cx.emit(PanelEvent::Closed);
+        }
+        cx.notify();
     }
 
     pub(super) fn saved(&mut self, issue: Issue, cx: &mut Context<Self>) {
-        if self.creation_request.is_some() {
-            cx.emit(CreationEvent::Saved(issue.clone()));
+        if self.panel.is_some() {
+            cx.emit(PanelEvent::Changed(issue.clone()));
             // A retry after losing the response can return a task created from an earlier draft.
             if let Some(editor) = &mut self.editor
                 && editor.base.is_none()
@@ -286,7 +292,13 @@ impl Tasks {
                     },
                 },
             ),
-            None => Request::Create(self.creation_request, draft),
+            None => Request::Create(
+                match self.panel {
+                    Some(Panel::New(request)) => Some(request),
+                    _ => None,
+                },
+                draft,
+            ),
         };
         self.request(request, cx);
     }
@@ -552,6 +564,52 @@ impl Tasks {
                         }),
                 );
 
+        self.panel_frame(content.overflow_y_scrollbar(), &editor.focus, cx)
+    }
+
+    pub(super) fn opening_panel(
+        &self,
+        focus: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let content = v_flex()
+            .gap_3()
+            .p_6()
+            .when_some(self.error.as_ref(), |panel, message| {
+                panel.child(
+                    ui::warning(message)
+                        .id("task-error")
+                        .test_support()
+                        .aria_label(message.clone()),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_3()
+                    .when(self.busy(), |row| {
+                        row.child(Spinner::new()).child("Загрузка задачи…")
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("task-dismiss")
+                            .ghost()
+                            .label(if self.busy() {
+                                "Отмена"
+                            } else {
+                                "Закрыть"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))),
+                    ),
+            );
+        self.panel_frame(content, focus, cx)
+    }
+
+    fn panel_frame(
+        &self,
+        content: impl IntoElement,
+        focus: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         div()
             .absolute()
             .inset_0()
@@ -579,8 +637,8 @@ impl Tasks {
                             cx.stop_propagation();
                         }
                     }))
-                    .child(content.overflow_y_scrollbar())
-                    .focus_trap("task-editor", &editor.focus),
+                    .child(content)
+                    .focus_trap("task-editor", focus),
             )
     }
 }
