@@ -98,7 +98,7 @@ fn snapshot_filters_before_progress_and_orders_undated_tasks_last() {
 mod navigation {
     use super::super::{
         ApiError, Desktop, Form, Issue, Page, PanelEvent, Section, Space, State, Studio, Tasks,
-        Uuid,
+        Uuid, Widget, preferences::Change,
     };
     use gpui::{AppContext, Context, Entity, TestAppContext, Window, px, size};
     use gpui_kit::base::Root;
@@ -106,6 +106,9 @@ mod navigation {
 
     impl Studio {
         pub(crate) fn preview_issues(&mut self, space: Uuid, issues: Vec<Issue>) {
+            // These task fixtures park Tokio and start with an empty profile.
+            // Deliver its default preferences together with the issue snapshot.
+            self.preferences.loading = None;
             self.set_issues(space, issues);
         }
 
@@ -148,6 +151,42 @@ mod navigation {
             })
             .unwrap();
         cx.update(|cx| check(app.read(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn a_widget_click_from_the_previous_space_cannot_start_a_write(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        with_studio(
+            cx,
+            |app, window, cx| {
+                app.user = Some(User {
+                    id: Uuid::now_v7(),
+                    display_name: "Ира".into(),
+                    email: "ira@example.org".into(),
+                });
+                let old = app.studio_files().unwrap();
+                let space = Space {
+                    id: Uuid::now_v7(),
+                    role: Role::Viewer,
+                    ..app.space.clone().unwrap()
+                };
+                app.set_space(Some(space.clone()), vec![], window, cx);
+                app.set_section(Section::Studio, cx);
+                app.studio.set_issues(space.id, vec![]);
+                assert!(app.can_customize_studio());
+                let changed = app
+                    .studio
+                    .preferences
+                    .widgets()
+                    .toggled(Widget::Dates)
+                    .unwrap();
+                app.save_studio_preference(&old, Change::Widgets(changed), window, cx);
+            },
+            |app| {
+                assert!(!app.busy);
+                assert!(app.studio.preferences.widgets().has(Widget::Dates));
+            },
+        );
     }
 
     #[gpui_kit::test]

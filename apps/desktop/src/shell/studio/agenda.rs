@@ -13,7 +13,10 @@ use gpui_kit::{
 use nerveboard_core::{Issue, IssueAssignee, IssueStatus, User};
 use uuid::Uuid;
 
-use super::{Desktop, Section, section_header};
+use super::{
+    Desktop, Section, section_header,
+    widgets::{Widget, Widgets},
+};
 use crate::{
     tasks::{self, date, short_date},
     ui::*,
@@ -23,7 +26,7 @@ use crate::{
 pub(super) struct Agenda {
     team: bool,
     week: Option<NaiveDate>,
-    selected: Option<NaiveDate>,
+    pub(super) selected: Option<NaiveDate>,
     pub(super) last_issue: Option<(Uuid, FocusHandle)>,
     fallback_focus: OnceCell<FocusHandle>,
 }
@@ -56,6 +59,12 @@ fn planned(issue: &Issue, day: NaiveDate) -> bool {
 }
 
 impl Agenda {
+    pub(super) fn apply_widgets(&mut self, widgets: &Widgets) {
+        if !widgets.has(Widget::Dates) {
+            self.selected = None;
+        }
+    }
+
     pub(super) fn defaults(&self, user: &User) -> (Option<NaiveDate>, Option<IssueAssignee>) {
         let assignee = (!self.team).then(|| IssueAssignee {
             id: user.id,
@@ -93,6 +102,7 @@ impl Agenda {
         user: Uuid,
         today: NaiveDate,
         create_focus: Option<&FocusHandle>,
+        widgets: &Widgets,
         cx: &Context<Desktop>,
     ) -> Div {
         let mut active: Vec<_> = issues
@@ -109,13 +119,11 @@ impl Agenda {
         } else {
             "Вся команда"
         };
-        let week = self.calendar(&active, today, cx);
-        let mut label = "Все даты".to_owned();
-        if let Some(day) = self.selected {
-            active.retain(|issue| planned(issue, day));
-            label = short_date(day, today.year());
-        }
-        column()
+        // Hide the day filter while a week change is being written. A failed
+        // write restores both the calendar and its previous selection.
+        let dates = widgets.has(Widget::Dates);
+        let selected = self.selected.filter(|_| dates);
+        let schedule = column()
             .min_w_0()
             .flex_1()
             .child(
@@ -124,7 +132,7 @@ impl Agenda {
                         .ghost()
                         .small()
                         .label(scope)
-                        .when(self.selected.is_none(), |button| {
+                        .when(selected.is_none(), |button| {
                             button
                                 .track_focus(self.fallback_focus.get_or_init(|| cx.focus_handle()))
                         })
@@ -138,7 +146,18 @@ impl Agenda {
                         })),
                 ),
             )
-            .child(week)
+            .when(dates, |schedule| {
+                schedule.child(self.calendar(&active, today, cx))
+            });
+        if !widgets.has(Widget::Tasks) && selected.is_none() {
+            return schedule;
+        }
+        let mut label = "Все даты".to_owned();
+        if let Some(day) = selected {
+            active.retain(|issue| planned(issue, day));
+            label = short_date(day, today.year());
+        }
+        schedule
             .child(
                 row()
                     .mt_3()
@@ -176,7 +195,7 @@ impl Agenda {
                     ),
             )
             .when(active.is_empty(), |this| {
-                let text = if self.selected.is_some() {
+                let text = if selected.is_some() {
                     "На этот день открытых задач нет."
                 } else if !self.team && issues.iter().any(|i| i.status != IssueStatus::Done) {
                     "У вас нет открытых задач. Посмотрите задачи команды."

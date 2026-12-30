@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio covers, calendar, links and task cards in two hidden GPUI windows.
+"""Studio widgets, covers, calendar and task cards in two hidden GPUI windows.
 
 Requires explicit GUI/DB authorization, TEST_DATABASE_URL for a fresh local
 PG18 instance, psql, the server binary and the signed debug test bundle.
@@ -21,6 +21,9 @@ roles = import_module("native-settings-roles")
 duo = import_module("native-duo")
 smoke = duo.smoke
 COVERS = {"spectrum": "Спектр", "prism": "Призма", "silver": "Серебро", "none": "Без фона"}
+WIDGETS = {"progress": "Ход проекта", "dates": "Неделя", "load": "Загрузка",
+           "pages": "Продолжить", "tasks": "Задачи"}
+SECOND_SPACE = "Новый проект оформления каталога весенней выставки"
 
 
 def fixture(address, email, today):
@@ -30,7 +33,7 @@ def fixture(address, email, today):
     workspace = f"workspaces/{space['workspace_id']}"
     owner = api("me")["id"]
     member = api("auth/register", display_name="Борис Соколов", email=email, password=smoke.PASSWORD)["user"]
-    empty = api(workspace + "/spaces", name="Новый проект")
+    empty = api(workspace + "/spaces", name=SECOND_SPACE)
     for scope in (workspace, base, f"spaces/{empty['id']}"):
         grant = api(scope + "/members", email=email, role="member")
         if grant["user"] != member or grant["role"] != "member":
@@ -87,16 +90,21 @@ def check_cover(ui, cover, *, focused=False):
     roles.absent(ui, "studio-cover-spectrum")
 
 
-def open_covers(ui, selected):
-    trigger = ui.element("role:button id:studio-cover")["bounds"]
-    ui.click("studio-cover")
-    menu = ui.element('role:menu label:"Обложка Студии"')["bounds"]
+def open_menu(ui, name, selector):
+    trigger = ui.element("role:button id:" + name)["bounds"]
+    ui.click(name)
+    menu = ui.element(selector)["bounds"]
     right = menu["x"] + menu["width"]
     bottom = trigger["y"] + trigger["height"]
     if (abs(right - (trigger["x"] + trigger["width"])) > 2
             or not bottom - 1 <= menu["y"] <= bottom + 8
             or menu["y"] + menu["height"] > ui.window["height"] + 1):
-        raise RuntimeError(f"{ui.name}: cover menu {menu} must open below the palette {trigger}")
+        raise RuntimeError(f"{ui.name}: menu {menu} must open below {name} {trigger}")
+
+
+def open_covers(ui, selected):
+    open_menu(ui, "studio-cover", 'role:menu label:"Обложка Студии"')
+    roles.absent(ui, "studio-widgets-menu")
     for key, title in COVERS.items():
         item = ui.element(f'id:studio-cover-{key} label:"{title}"')
         if item.get("selected") != (key == selected):
@@ -125,6 +133,97 @@ def covers(ui):
     for current, key in (("silver", "none"), ("none", "prism")):
         choose_cover(ui, current, key)
         ui.capture("15-cover-" + key)
+
+
+def check_widgets(ui, hidden, focus):
+    for key, title in WIDGETS.items():
+        # The last visible widget stays checked and disabled. Window.element skips it.
+        items = ui.command(f'find id:studio-widget-{key} label:"{title}"')["elements"]
+        if len(items) != 1 or not items[0]["visible"]:
+            raise RuntimeError(f"{ui.name}: missing widget option {title}")
+        item = items[0]
+        checked = key not in hidden
+        locked = checked and len(hidden) == len(WIDGETS) - 1
+        focused = (item["focused"] is True) if locked else item["focused"]
+        if (item.get("checked") is not checked or bool(item["disabled"]) != locked
+                or focused is not (key == focus)):
+            ui.capture("unexpected-widget")
+            raise RuntimeError(f"{ui.name}: {title} checked={item.get('checked')}, disabled={item['disabled']}, "
+                               f"focused={item['focused']} with hidden={hidden}, focus={focus}")
+
+
+def open_widgets(ui):
+    open_menu(ui, "studio-widgets", 'id:studio-widgets-menu label:"Виджеты"')
+    roles.absent(ui, "studio-cover-spectrum")
+
+
+def close_widgets(ui):
+    ui.command("key escape")
+    roles.absent(ui, "studio-widgets-menu", "studio-widgets-error")
+    if not ui.element("id:studio-widgets")["focused"]:
+        raise RuntimeError("Closing widget settings must return focus to their button")
+
+
+def widgets(ui, mine, day):
+    if button(ui, "studio-widgets") != "Настроить виджеты":
+        raise RuntimeError("Missing widget settings label")
+    open_widgets(ui)
+    check_widgets(ui, set(), "progress")
+    ui.capture("17-widgets")
+    open_covers(ui, "prism")
+    open_widgets(ui)
+    ui.command("key end space")
+    check_widgets(ui, {"tasks"}, "tasks")
+    close_widgets(ui)
+    roles.absent(ui, "studio-tasks", "studio-new-task", "studio-issue-0")
+    ui.click(day)
+    check_issues(ui, mine[:1])
+    ui.capture("18-widgets-day")
+    ui.click(day)
+    roles.absent(ui, "studio-issue-0", "studio-tasks")
+    ui.click(day)
+    check_issues(ui, mine[:1])
+
+    open_widgets(ui)
+    ui.command("key down enter")
+    ui.click("studio-widget-load")
+    ui.click("studio-widget-pages")
+    hidden = {"tasks", "dates", "load", "pages"}
+    check_widgets(ui, hidden, "pages")
+    ui.command("key home")
+    check_widgets(ui, hidden, "dates")
+    ui.capture("19-widgets-locked")
+    close_widgets(ui)
+    roles.absent(ui, "studio-scope", day, "studio-tasks", "studio-issue-0", "studio-pages", "studio-load")
+    button(ui, "studio-progress")
+    ui.capture("20-widgets-progress")
+
+    open_widgets(ui)
+    for key in ("pages", "load", "tasks"):
+        ui.click("studio-widget-" + key)
+    check_widgets(ui, {"dates"}, "tasks")
+    close_widgets(ui)
+    roles.absent(ui, day, "studio-previous")
+    check_issues(ui, mine)
+    ui.capture("21-widgets-tasks")
+    open_widgets(ui)
+    ui.click("studio-widget-dates")
+    check_widgets(ui, set(), "dates")
+    close_widgets(ui)
+    if ui.element("id:" + day).get("selected") is not False:
+        raise RuntimeError("Hiding the week did not clear the previously selected day")
+    check_issues(ui, mine)
+
+
+def check_long_heading(ui):
+    if button(ui, "studio-board") != "Открыть доску · " + SECOND_SPACE:
+        raise RuntimeError("The board link lost the full space name")
+    right = 0
+    for name in ("studio-board", "studio-cover", "studio-widgets"):
+        bounds = ui.element("role:button id:" + name)["bounds"]
+        if bounds["x"] < right or bounds["x"] + bounds["width"] > ui.window["width"] + 1:
+            raise RuntimeError(f"{ui.name}: {name} overlaps another heading action or leaves the window")
+        right = bounds["x"] + bounds["width"]
 
 
 def check_issues(ui, expected):
@@ -166,6 +265,7 @@ def filters(ui, issues, today):
     check_issues(ui, mine[:1])
     ui.click(day)
     check_issues(ui, mine)
+    widgets(ui, mine, day)
     ui.click("studio-previous")
     if button(ui, day) == week[today.weekday()]:
         raise RuntimeError("The calendar did not move to the previous week")
@@ -410,6 +510,10 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     ui.click("studio-refresh")
     check_issues(ui, issues[:3])
 
+    open_widgets(ui)
+    ui.click("studio-widget-load")
+    close_widgets(ui)
+    roles.absent(ui, "studio-load")
     ui.click("space-1")
     ui.ready('id:empty-create label:"Создать заметку"')
     open_studio(ui)
@@ -417,12 +521,20 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     check_issues(ui, [])
     roles.absent(ui, "studio-page-0")
     check_cover(ui, "spectrum")
+    check_long_heading(ui)
+    ui.ready('id:studio-empty-load label:"Открытых задач пока нет."')
     ui.capture("06-empty")
     ui.click("space-0")
     note(ui, [""], ids=["p"])
     open_studio(ui)
     check_issues(ui, issues[:3])
     check_cover(ui, "prism")
+    roles.absent(ui, "studio-load")
+    open_widgets(ui)
+    check_widgets(ui, {"load"}, "progress")
+    ui.click("studio-widget-load")
+    close_widgets(ui)
+    ui.ready('id:studio-load label:"Загрузка"')
     if api(base + "/issues") != issues or api(base + "/pages") != pages:
         raise RuntimeError("Unexpected writes after the external update")
     created, day = create_tasks(ui, api, base, issues, member, today)
@@ -432,7 +544,7 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     api(f"{base}/members/{member['id']}", method="DELETE")
     ui.click("studio-refresh")
     ui.ready(roles.DENIED)
-    ui.ready('id:space-0 label:"Новый проект"')
+    ui.ready(f'id:space-0 label:"{SECOND_SPACE}"')
     ui.ready('id:empty-create label:"Создать заметку"')
     roles.absent(ui, "space-1", "page-0", "studio-issue-0", "studio-page-0", "editor", "task-editor")
     ui.capture("07-revoked")
@@ -450,11 +562,23 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
         raise RuntimeError("First new note did not receive focus")
     deny_creation(ui, api, empty_base, member)
     choose_cover(ui, "spectrum", "silver")
+    open_widgets(ui)
+    for key in ("progress", "dates", "pages", "tasks"):
+        ui.click("studio-widget-" + key)
+    check_widgets(ui, set(WIDGETS) - {"load"}, "tasks")
+    close_widgets(ui)
+    check_empty_load(ui)
+    ui.capture("22-widgets-viewer")
+
+
+def check_empty_load(ui):
+    ui.ready('id:studio-empty-load label:"Открытых задач пока нет."')
+    roles.absent(ui, "studio-progress", "studio-new-task", "studio-scope", "studio-pages", "studio-tasks")
 
 
 def check_restart(ui):
     ui.login()
-    ui.ready('id:space-0 label:"Новый проект"')
+    ui.ready(f'id:space-0 label:"{SECOND_SPACE}"')
     ui.ready('id:note-title label:"Первая заметка коллеги"')
     open_studio(ui)
     check_cover(ui, "silver")
@@ -464,6 +588,11 @@ def check_restart(ui):
     # The first PNG in a fresh process is decoded asynchronously.
     ui.command("wait 300")
     ui.capture("16-cover-restored")
+    check_empty_load(ui)
+    open_widgets(ui)
+    check_widgets(ui, set(WIDGETS) - {"load"}, "progress")
+    ui.capture("23-widgets-restored")
+    close_widgets(ui)
     ui.logout()
 
 
@@ -511,9 +640,9 @@ def main():
                         profile, previous_email = ui.profile, email
                     print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, "
                           "return, revocation, first new note, cancel, create for self and teammate, denied save, "
-                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer, covers",
+                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer, covers, widgets",
                           flush=True)
-                print("Passed: restored the reader's cover after restarting with the same profile", flush=True)
+                print("Passed: restored the reader's cover and widgets after restarting with the same profile", flush=True)
         finally:
             acceptance.check_database(url, sys.stdout.buffer)
         acceptance.check_binaries(binaries)

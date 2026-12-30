@@ -1,7 +1,9 @@
 mod agenda;
 mod cover;
+mod preferences;
 #[cfg(test)]
 mod tests;
+mod widgets;
 
 use std::cell::OnceCell;
 
@@ -23,12 +25,16 @@ use crate::{
 };
 use agenda::Agenda;
 use cover::CoverPicker;
+use preferences::Preferences;
+use widgets::{Widget, WidgetPicker};
 
 #[derive(Default)]
 pub(crate) struct Studio {
     state: State,
     agenda: Agenda,
+    preferences: Preferences,
     cover: CoverPicker,
+    widgets: WidgetPicker,
     recent: Vec<Uuid>,
     pub(super) task_panel: Option<Entity<Tasks>>,
     create_focus: OnceCell<FocusHandle>,
@@ -63,7 +69,9 @@ impl Studio {
         // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
         self.state = State::Closed;
         self.task_panel = None;
+        self.preferences.loading = None;
         self.cover.menu = None;
+        self.widgets.menu = None;
     }
 
     pub(super) fn page_changed(&mut self) {
@@ -97,7 +105,7 @@ impl Desktop {
         };
         let id = space.id;
         let workspace = space.workspace_id;
-        self.load_studio_cover(cx);
+        self.load_studio_preferences(cx);
         let job = self.runtime.spawn(async move {
             tokio::try_join!(
                 client.issues(id),
@@ -276,6 +284,8 @@ impl Desktop {
             .filter(|space| space.role.can_write())
             .map(|_| self.studio.create_focus.get_or_init(|| cx.focus_handle()));
         let loading = matches!(self.studio.state, State::Loading { .. });
+        let prefs = &self.studio.preferences;
+        let widgets = prefs.widgets();
         let toolbar = toolbar()
             .child(icon(Glyph::Layers, 16.))
             .child(div().font_weight(FontWeight::MEDIUM).child("Студия"))
@@ -292,18 +302,24 @@ impl Desktop {
             .overflow_y_scroll()
             .items_center()
             .child(self.studio_heading(today, cx))
-            .when_some(self.studio.cover.error, |content, message| {
-                content.child(
-                    div().w_full().px_6().child(
-                        warning(message)
-                            .id("studio-cover-error")
-                            .test_support()
-                            .aria_label(message),
-                    ),
-                )
-            });
+            .children(
+                [
+                    ("studio-cover-error", prefs.cover_error),
+                    ("studio-widgets-error", prefs.widgets_error),
+                ]
+                .into_iter()
+                .filter_map(|(id, error)| {
+                    let message = error?;
+                    Some(
+                        div()
+                            .w_full()
+                            .px_6()
+                            .child(warning(message).id(id).test_support().aria_label(message)),
+                    )
+                }),
+            );
         content = match (&self.studio.state, &self.user) {
-            (State::Ready(issues), Some(user)) => content.child(
+            (State::Ready(issues), Some(user)) if prefs.loading.is_none() => content.child(
                 div()
                     .flex()
                     .flex_none()
@@ -312,20 +328,38 @@ impl Desktop {
                     .px(relative(0.04))
                     .gap_x(relative(0.045))
                     .pb_8()
-                    .child(
-                        self.studio
-                            .agenda
-                            .render(issues, user.id, today, create_focus, cx),
-                    )
-                    .child(
-                        column()
-                            .flex_none()
-                            .w(relative(0.34))
-                            .min_w_0()
-                            .child(self.studio_pages(cx))
-                            .child(progress(issues, cx))
-                            .child(workload(issues)),
-                    ),
+                    .when(widgets.schedule(), |body| {
+                        body.child(self.studio.agenda.render(
+                            issues,
+                            user.id,
+                            today,
+                            create_focus,
+                            widgets,
+                            cx,
+                        ))
+                    })
+                    .when(widgets.summary(), |body| {
+                        body.child(
+                            column()
+                                .flex_none()
+                                .w(if widgets.schedule() {
+                                    relative(0.34)
+                                } else {
+                                    relative(1.)
+                                })
+                                .min_w_0()
+                                .gap_6()
+                                .when(widgets.has(Widget::Pages), |column| {
+                                    column.child(self.studio_pages(cx))
+                                })
+                                .when(widgets.has(Widget::Progress), |column| {
+                                    column.child(progress(issues, cx))
+                                })
+                                .when(widgets.has(Widget::Load), |column| {
+                                    column.child(workload(issues))
+                                }),
+                        )
+                    }),
             ),
             (State::AccessChanged { .. }, _) => content.child(
                 div()
@@ -368,7 +402,7 @@ impl Desktop {
             .w_full()
             .max_w(px(1380.))
             .h(px(128.))
-            .when_some(self.studio.cover.current.image(), |heading, cover| {
+            .when_some(self.studio.preferences.cover.image(), |heading, cover| {
                 heading.child(
                     img(cover)
                         .absolute()
@@ -413,17 +447,26 @@ impl Desktop {
                                 .child(icon(Glyph::ArrowUpRight, 14.)),
                         )
                     })
-                    .child(self.studio_cover_button(cx)),
+                    .child(
+                        row()
+                            .flex_none()
+                            .gap_1()
+                            .child(self.studio_cover_button(cx))
+                            .child(self.studio_widgets_button(cx)),
+                    ),
             )
     }
 
-    fn studio_pages(&self, cx: &Context<Self>) -> Div {
+    fn studio_pages(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mut pages = self.studio.pages(&self.pages).peekable();
         let writable = self
             .space
             .as_ref()
             .is_some_and(|space| space.role.can_write());
         column()
+            .id("studio-pages")
+            .test_support()
+            .aria_label("Продолжить")
             .child(section_header("Продолжить").when(writable, |this| {
                 this.child(self.form_button("studio-new-page", Form::Page, cx))
             }))
@@ -482,6 +525,20 @@ impl Desktop {
     }
 }
 
+fn studio_popover(menu: impl IntoElement) -> Div {
+    let popup = anchored()
+        .anchor(Anchor::TopRight)
+        .snap_to_window_with_margin(px(8.))
+        .child(menu);
+    div()
+        .absolute()
+        .top_full()
+        .right_0()
+        .mt_1()
+        .size_0()
+        .child(deferred(popup))
+}
+
 fn section_header(label: &'static str) -> Div {
     row()
         .justify_between()
@@ -518,7 +575,6 @@ fn progress(issues: &[Issue], cx: &Context<Desktop>) -> impl IntoElement {
     .test_support()
     .flex()
     .flex_col()
-    .mt_6()
     .gap_3()
     .rounded_md()
     .py_2()
@@ -536,7 +592,7 @@ fn progress(issues: &[Issue], cx: &Context<Desktop>) -> impl IntoElement {
     .on_click(cx.listener(|app, _, window, cx| app.switch(Section::Tasks, None, window, cx)))
 }
 
-fn workload(issues: &[Issue]) -> Div {
+fn workload(issues: &[Issue]) -> impl IntoElement + use<> {
     let mut counts = std::collections::HashMap::new();
     for issue in issues
         .iter()
@@ -551,16 +607,26 @@ fn workload(issues: &[Issue]) -> Div {
     let mut people: Vec<_> = counts.into_values().collect();
     people.sort_by_key(|&(name, n)| (std::cmp::Reverse(n), name));
     let max = people.first().map_or(0, |&(_, n)| n);
-    column().when(!people.is_empty(), |this| {
-        this.mt_6()
-            .gap_3()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Загрузка"))
-            .children(people.into_iter().map(|(name, n)| {
-                row()
-                    .gap_3()
-                    .child(caption(name.to_owned()).w(relative(0.44)).truncate())
-                    .child(meter(n, max))
-                    .child(caption(n.to_string()))
-            }))
-    })
+    column()
+        .id("studio-load")
+        .test_support()
+        .aria_label("Загрузка")
+        .gap_3()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child("Загрузка"))
+        .when(people.is_empty(), |column| {
+            let text = "Открытых задач пока нет.";
+            column.child(
+                caption(text)
+                    .id("studio-empty-load")
+                    .test_support()
+                    .aria_label(text),
+            )
+        })
+        .children(people.into_iter().map(|(name, n)| {
+            row()
+                .gap_3()
+                .child(caption(name.to_owned()).w(relative(0.44)).truncate())
+                .child(meter(n, max))
+                .child(caption(n.to_string()))
+        }))
 }
