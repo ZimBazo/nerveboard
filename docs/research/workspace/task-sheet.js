@@ -58,7 +58,8 @@
     sheet.style.setProperty('--card-h', rect.height + 'px');
   }
 
-  window.NBTaskSheet = function(task, creating, callback) {
+  window.NBTaskSheet = function(task, {onCreate, focusAfterSave = true}) {
+    const creating = !!onCreate;
     const { state, esc, action, icon } = NB;
     const { labels, priorities, statusIcon, options } = NBTasks;
     const fromDeadlines = document.activeElement.closest('.studio-tasks-block');
@@ -298,7 +299,7 @@
         }});
       }
       if (!store && !related && !source && !button.hasAttribute('data-subtask')) return;
-      sheet.close();
+      sheet.close('navigate');
       if (store) {
         NBStudio.move('Tasks', task.id, store);
         if (state.view === 'note' || state.view === 'inbox') restoreFocus();
@@ -362,10 +363,10 @@
       }
       if (dirty) NBStudio.notify(task, creating ? 'Задача создана' : 'Задача изменена');
       sheet.close();
-      if (callback) callback(task.id);
+      onCreate?.(task.id);
       if (dirty) NB.save(true);
       NB.render();
-      restoreFocus();
+      if (focusAfterSave) restoreFocus();
       locateCard(!creating && task.id);
     };
     drawLinks();

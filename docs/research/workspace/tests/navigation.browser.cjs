@@ -543,9 +543,37 @@ async function checkAgentLinks(page, narrow) {
     await back(link);
   }
   assert.doesNotMatch(await page.innerText(task), /В архиве|В корзине/);
+  const title = '#task-sheet [name=title]';
+  const returned = async selector => {
+    await page.waitForSelector(selector + ':focus', {timeout:3000});
+    assert.equal(await page.innerText('#agent h2'), 'Составь сводку проекта');
+    assert.equal(await page.inputValue('#agent-prompt'), 'Покажи сроки');
+    assert.ok(await page.isHidden('#task-sheet'));
+    assert.deepEqual(await jobs(), before);
+  };
+  await page.fill('#agent-prompt', 'Покажи сроки');
+  const report = await page.innerText(task);
   await activate(dependency);
   assert.equal(await page.innerText('#task-sheet h2'), 'ЗАП-5');
-  assert.deepEqual(await jobs(), before);
+  await page.fill(title, 'Уточнить подписи к фотографиям');
+  await follow('#task-sheet [type=submit]');
+  await returned(dependency);
+  assert.equal(await page.innerText(task), report);
+  await activate(task);
+  assert.equal(await page.inputValue(title), 'Уточнить подписи к фотографиям');
+  await page.fill(title, 'Не сохранять');
+  if (narrow) await activate('#task-sheet footer [data-dismiss]');
+  else {
+    await page.keyboard.down('Escape');
+    await page.waitForSelector(task + ':focus', {timeout:3000});
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+  }
+  await returned(task);
+  await activate(dependency);
+  assert.equal(await page.inputValue(title), 'Уточнить подписи к фотографиям');
+  await activate('#task-sheet header [data-dismiss]');
+  await returned(dependency);
   assert.equal(await page.evaluate(() => NB.state.tasks.filter(t => t.id === 'ЗАП-5').length), 1);
 }
 

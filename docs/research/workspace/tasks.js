@@ -60,20 +60,29 @@
     record(task, 'Задача изменена', source, changes);
     return true;
   }
-  function open(id) {
+  function open(id, onReturn) {
     lastTask = id;
     NBPrism(document.querySelector(`.task-kanban .task-row[data-task="${id}"]`));
     document.querySelector('.task-locator')?.replaceChildren();
-    NBTaskSheet(NB.state.tasks.find(task => task.id === id), false);
+    sheet.returnValue = '';
+    sheet.onclose = () => {
+      if (sheet.open) return;
+      sheet.onclose = null;
+      if (onReturn && sheet.returnValue !== 'navigate') return onReturn();
+      const root = document.getElementById('content');
+      if (NB.state.view === 'tasks' && !root.querySelector('.task-trace')) showLastTask(root);
+    };
+    NBTaskSheet(NB.state.tasks.find(task => task.id === id), {focusAfterSave:!onReturn});
   }
   function create(callback, title = '', status = NB.state.prefs.status, fields = {}) {
     const { state } = NB;
     const assignee = state.mine || state.prefs.assign ? state.people[0] : '';
+    sheet.onclose = null;
     NBTaskSheet({ id: 'ЗАП-' + state.nextTask, title, status, assignee,
-      parent: '', tags: [], depends: [], priority: 'none', ...fields }, true, id => {
+      parent: '', tags: [], depends: [], priority: 'none', ...fields }, {onCreate(id) {
         lastTask = id;
         callback?.(id);
-      });
+      }});
   }
 
   window.NBTasks = {
@@ -139,12 +148,6 @@
     root.querySelector('.task-toolbar [aria-pressed=true]').focus();
     if (changed) showLastTask(root, source);
   }
-
-  sheet.onclose = () => {
-    const root = document.getElementById('content');
-    if (sheet.open || sheet.classList.contains('creating') || NB.state.view !== 'tasks') return;
-    if (!root.querySelector('.task-trace')) showLastTask(root);
-  };
 
   function taskPosition(root, row) {
     const view = root.getBoundingClientRect();

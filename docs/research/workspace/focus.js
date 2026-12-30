@@ -104,7 +104,7 @@
       close();
       if (sheet.open) {
         if (button === current) return;
-        sheet.close();
+        sheet.close('navigate');
       }
       if (button === current) NB.openTask(task.id);
       else links[nodes.indexOf(button)].open();

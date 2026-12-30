@@ -952,14 +952,14 @@ window.NBAgent = (() => {
     if ('source' in a) return source(job.result[a.type][a.source].source,`[data-source="${a.source}"][data-type="${a.type}"]`);
     if ('taskRef' in a) {
       const id = a.taskRef;
-      if (task(id)) {
-        close();
-        return NB.openTask(id);
-      }
       const agent = {
         jobId:job.id, unsaved:job.preview ? job : null,
         index:taskLinks(id).indexOf(b), scrollTop:q('section').scrollTop
       };
+      if (task(id)) {
+        close();
+        return NB.openTask(id, () => returnToResult({id, agent}));
+      }
       if (!NB.openStoredTask({id, agent})) warn('Задача недоступна.');
       return;
     }
@@ -1045,7 +1045,7 @@ window.NBAgent = (() => {
   pane.addEventListener('focusout',() => highlight());
   pane.addEventListener('keydown',e => {
     if (e.isComposing) return;
-    if (e.key === 'Enter' && e.repeat && e.target.matches('[data-task-ref]')) return e.preventDefault();
+    if (e.repeat && (e.key === 'Escape' || e.key === 'Enter' && e.target.matches('[data-task-ref]'))) return e.preventDefault();
     if (e.key === '/' && e.target.id === 'agent-prompt' && !text) {
       e.preventDefault();
       return toggleCommands();
