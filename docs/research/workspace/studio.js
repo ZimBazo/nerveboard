@@ -36,6 +36,11 @@
       destination.push(entry);
     }
     state.recent = state.recent.filter(id => state.notes.some(note => note.id === id));
+    if (state.view === 'note' && type === 'Tasks') {
+      NB.save(true);
+      NB.render();
+      return;
+    }
     NB.go(state.view === 'note' ? 'home' : state.view, state.mine ? 'mine' : null, true);
   }
   function restoreButton({type, id}) {

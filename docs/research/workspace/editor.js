@@ -113,7 +113,18 @@
     return `<button type="button" data-do="${action}" title="${label}" aria-label="${label}">${icon}${text}</button>`;
   }
 
-  function taskLine(task) {
+  function taskLine(id) {
+    const task = NB.state.tasks.find(t => t.id === id);
+    if (!task) {
+      const link = NB.storedLink('Tasks', t => t.id === id);
+      if (!link) return `<span tabindex="0" class="doc-task missing">${NB.esc(id)} · Задача недоступна</span>`;
+      return `<button class="doc-task stored" data-do="open" data-task-id="${NB.esc(id)}">
+        ${NB.icon(link.view, 16)}
+        <span class="doc-id">${NB.esc(id)}</span>
+        <span class="doc-subject">${NB.esc(link.title)}</span>
+        <span class="doc-location">${link.status}</span>
+      </button>`;
+    }
     const due = task.due && new Date(task.due + 'T12:00:00').toLocaleDateString('ru', { day: 'numeric', month: 'short' });
     return `<button class="doc-task" data-do="open" data-task-id="${NB.esc(task.id)}">
       ${NB.statusIcon(task.status)}
@@ -246,12 +257,8 @@
     else if (block.kind === 'image' || block.kind === 'file') el.insertAdjacentHTML('beforeend',attachment(block));
     else if (block.kind === 'table') el.insertAdjacentHTML('beforeend',table(block));
     else if (block.kind === 'divider') el.insertAdjacentHTML('beforeend','<hr tabindex="0" aria-label="Разделитель">');
-    else if (block.kind === 'task') {
-      const task = NB.state.tasks.find(t => t.id === block.id);
-      const archived = NB.state.archivedTasks.some(t => t.id === block.id);
-      el.insertAdjacentHTML('beforeend', task ? taskLine(task) :
-        `<span tabindex="0" class="doc-task missing">${NB.esc(block.id)} · ${archived ? 'Задача в архиве' : 'Задача недоступна'}</span>`);
-    } else {
+    else if (block.kind === 'task') el.insertAdjacentHTML('beforeend', taskLine(block.id));
+    else {
       if (block.kind === 'check') {
         const toggle = document.createElement('input');
         toggle.type = 'checkbox';
@@ -718,7 +725,10 @@
         redraw(i);
         lineAt(i).querySelector('th:last-child').focus();
       }
-      if (trigger.dataset.do === 'open') NB.openTask(items[i].id);
+      if (trigger.dataset.do === 'open') {
+        trigger.focus({preventScroll:true});
+        NB.openNoteTask(block);
+      }
       if (trigger.dataset.do === 'insert') insertMenu(i, trigger.getBoundingClientRect(), false);
       if (trigger.dataset.do === 'options') optionsMenu(i, trigger);
     };

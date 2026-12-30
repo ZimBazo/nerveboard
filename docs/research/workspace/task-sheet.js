@@ -62,6 +62,7 @@
     const { state, esc, action, icon } = NB;
     const { labels, priorities, statusIcon, options } = NBTasks;
     const fromDeadlines = document.activeElement.closest('.studio-tasks-block');
+    const fromBlock = document.activeElement.closest('.doc-task-block')?.dataset.index;
     const assignees = Object.fromEntries(state.people.map(name => [name, name]));
     const originIndex = task.origin && window.NBAgent ? NBAgentRules.locate(task.origin) : -1;
     const origin = originIndex >= 0 && state.notes.find(note => note.id === task.origin.id);
@@ -297,7 +298,11 @@
       }
       if (!store && !related && !source && !button.hasAttribute('data-subtask')) return;
       sheet.close();
-      if (store) return NBStudio.move('Tasks', task.id, store);
+      if (store) {
+        NBStudio.move('Tasks', task.id, store);
+        if (state.view === 'note') restoreFocus();
+        return;
+      }
       if (button.hasAttribute('data-origin')) return NBAgent.source(task.origin);
       if (source) return NB.go('note', source);
       if (related) return NB.openTask(related);
@@ -310,6 +315,14 @@
         form.requestSubmit();
       }
     };
+    function restoreFocus() {
+      const id = CSS.escape(task.id);
+      const links = [...document.querySelectorAll(`#content :is([data-task-id="${id}"], [data-task="${id}"])`)]
+        .filter(node => !node.closest('[inert], [hidden]'));
+      const block = fromBlock && links.find(node => node.closest('.doc-task-block')?.dataset.index === fromBlock);
+      const deadline = fromDeadlines && links.find(node => node.closest('.studio-tasks-block'));
+      (block || deadline || links[0] || document.querySelector('.task-summary') || document.getElementById('content')).focus();
+    }
     form.onsubmit = event => {
       event.preventDefault();
       const values = draft();
@@ -347,10 +360,7 @@
       if (callback) callback(task.id);
       if (dirty) NB.save(true);
       NB.render();
-      const links = [...document.querySelectorAll(`#content :is([data-task-id="${task.id}"], [data-task="${task.id}"])`)]
-        .filter(node => !node.closest('[inert], [hidden]'));
-      const link = fromDeadlines && links.find(node => node.closest('.studio-tasks-block')) || links[0];
-      (link || document.querySelector('.task-summary') || document.getElementById('content')).focus();
+      restoreFocus();
       locateCard(!creating && task.id);
     };
     drawLinks();

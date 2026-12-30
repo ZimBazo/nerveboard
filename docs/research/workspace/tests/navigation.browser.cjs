@@ -366,10 +366,92 @@ async function checkBoardTasks(page, narrow) {
   assert.equal(await page.evaluate(() => NB.state.tasks.filter(t => t.id === 'ЗАП-3').length), 1);
 }
 
+async function checkNoteTasks(page, narrow) {
+  const activate = selector => narrow ? page.tap(selector) : page.press(selector, 'Enter');
+  const back = () => activate('#topbar [data-action=back]');
+  const links = page.locator('.doc-content .doc-task[data-task-id="ЗАП-3"]');
+  const second = links.nth(1);
+  const open = () => narrow ? second.tap() : second.press('Enter');
+  const row = '.library-item [data-type=Tasks][data-id="ЗАП-3"]';
+  const restore = row + '[data-to=""]';
+  const location = () => page.evaluate(() => {
+    const {tasks, archivedTasks, trashedTasks} = NB.state;
+    return [tasks, archivedTasks, trashedTasks].map(list => list.map(t => t.id));
+  });
+  const checkReturn = async () => {
+    assert.equal(await page.getAttribute('#content', 'data-view'), 'note');
+    assert.equal(await page.evaluate(() => NB.state.noteId), 'plan');
+    assert.ok(await second.evaluate(link => link === document.activeElement));
+    const rect = await second.boundingBox();
+    assert.ok(rect.y > 48 && rect.y + rect.height <= page.viewportSize().height);
+  };
+  await page.goto(url);
+  await page.evaluate(() => {
+    const {state} = NB;
+    const note = state.notes.find(n => n.id === 'plan');
+    const task = state.tasks.find(t => t.id === 'ЗАП-3');
+    state.archivedNotes.push({id:task.id, title:task.title, blocks:[]});
+    for (let i = 0; i < 20; i++) {
+      state.archivedTasks.push({...task, id:'ЗАП-' + (20 + i)});
+      note.blocks.push({kind:'paragraph', text:'Материалы к встрече ' + i});
+    }
+    note.blocks.push({kind:'task', id:task.id}, {kind:'task', id:'ЗАП-999'});
+    NB.go('note', note.id);
+  });
+  await page.evaluate(() => document.fonts.ready);
+  await open();
+  await activate('#task-sheet [data-store=archived]');
+  await checkReturn();
+  assert.equal(await links.count(), 2);
+  assert.match(await second.innerText(), /Подготовить каталог работ/);
+  assert.match(await second.innerText(), /В архиве/);
+  await activate('.doc-task.missing');
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'note');
+  for (const view of ['archive', 'trash']) {
+    const before = await location();
+    if (narrow) await open();
+    else {
+      await second.focus();
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+    }
+    assert.equal(await page.getAttribute('#content', 'data-view'), view);
+    assert.deepEqual(await location(), before);
+    assert.equal(await page.locator(restore + ':focus').count(), 1);
+    await back();
+    await checkReturn();
+    await activate('#topbar [data-action=forward]');
+    assert.equal(await page.locator(restore + ':focus').count(), 1);
+    await activate(view === 'archive' ? row + '[data-to=trashed]' : restore);
+    await back();
+    await checkReturn();
+    if (view === 'archive') assert.match(await links.first().innerText(), /В корзине/);
+  }
+  await open();
+  assert.equal(await page.innerText('#task-sheet h2'), 'ЗАП-3');
+  await page.fill('#task-sheet [name=title]', 'Сверить каталог');
+  await activate('#task-sheet [type=submit]');
+  await checkReturn();
+  assert.deepEqual(await links.locator('.doc-subject').allTextContents(), ['Сверить каталог', 'Сверить каталог']);
+  await page.reload();
+  assert.equal(await links.count(), 2);
+  await open();
+  assert.equal(await page.inputValue('#task-sheet [name=title]'), 'Сверить каталог');
+  assert.equal(await page.evaluate(() => NB.state.tasks.filter(t => t.id === 'ЗАП-3').length), 1);
+  await page.keyboard.press('Escape');
+  await activate(narrow ? '#topbar [data-action=search]' : '#tree [data-action=search]');
+  await page.fill('#palette input', 'ЗАП-3');
+  await activate('#results [role=option].current');
+  await activate('#task-sheet [data-store=trashed]');
+  assert.ok(await links.first().evaluate(link => link === document.activeElement));
+  assert.match(await second.innerText(), /В корзине/);
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks]) for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks, checkNoteTasks]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true

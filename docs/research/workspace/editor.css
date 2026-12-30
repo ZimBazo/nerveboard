@@ -287,7 +287,8 @@
   letter-spacing: -.005em;
   text-align: left;
 }
-.doc-id, .doc-task time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.doc-id, .doc-task time, .doc-location { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.doc-task.stored > svg { color: var(--muted); }
 .doc-task.missing { color: var(--muted); }
 .doc-id { flex: none; min-width: 43px; }
 .doc-subject { flex: 1; overflow-wrap: anywhere; }
@@ -343,6 +344,12 @@
   .doc-handles { padding-right: 2px; }
   .doc-task { gap: 7px; }
   .doc-task time { display: none; }
+  .doc-task.stored {
+    display: grid;
+    grid-template-columns: 16px auto 1fr;
+    row-gap: 2px;
+  }
+  .doc-location { grid-column: 3; }
   .doc-id { min-width: auto; }
 }
 @media (max-width: 455px) {
