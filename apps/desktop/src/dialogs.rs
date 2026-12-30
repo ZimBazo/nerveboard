@@ -151,6 +151,10 @@ impl Desktop {
         self.dialog = None;
         self.settings = None;
         self.error = None;
+        if self.section == crate::shell::Section::Studio {
+            // A successful form submission may still navigate away in this update.
+            cx.defer_in(window, Self::refresh_studio_access);
+        }
         if let Some(trigger) = self.return_focus.take().filter(|f| f.is_rendered(window)) {
             window.focus(&trigger, cx);
         } else if self.section == crate::shell::Section::Notes

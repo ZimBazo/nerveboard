@@ -10,7 +10,7 @@ use gpui_kit::{
     TestSupportExt,
     component::{Disableable, spinner::Spinner},
 };
-use nerveboard_core::{ApiError, Issue, IssueStatus, Page};
+use nerveboard_core::{ApiError, Issue, IssueStatus, Page, Space};
 use uuid::Uuid;
 
 use super::Section;
@@ -38,8 +38,12 @@ enum State {
     Closed,
     Loading {
         _task: Task<()>,
+        pages_changed: bool,
     },
     Ready(Vec<Issue>),
+    AccessChanged {
+        denied: bool,
+    },
     Failed(&'static str),
 }
 
@@ -56,6 +60,12 @@ impl Studio {
     pub(super) fn close(&mut self) {
         // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
         self.state = State::Closed;
+    }
+
+    pub(super) fn page_changed(&mut self) {
+        if let State::Loading { pages_changed, .. } = &mut self.state {
+            *pages_changed = true;
+        }
     }
 
     pub(super) fn remember(&mut self, page: &Page) {
@@ -93,39 +103,81 @@ impl Desktop {
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = view.update_in(cx, |app, window, cx| {
-                if app.section != Section::Studio || app.space.as_ref().map(|s| s.id) != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok((issues, mut pages, spaces)) if app.space.as_ref().is_some_and(|s| spaces.contains(s)) => {
-                        pages.retain(|page| page.space_id == id);
-                        app.pages = pages;
-                        app.studio.set_issues(id, issues);
-                    }
-                    Ok(_) => {
-                        app.studio.state = State::Failed("Доступ изменился. Обновите список пространств.");
-                        app.reload(Some(workspace), Some(id), window, cx);
-                    }
-                    Err(error) => {
-                        let code = error.downcast_ref::<ApiError>().map(|e| e.code.as_str());
-                        let reason = match code {
-                            Some("unauthorized") => "Войдите в аккаунт заново.",
-                            Some("forbidden" | "not_found") => "Нет доступа к пространству. Обновите список пространств.",
-                            _ => "Не удалось загрузить Студию. Проверьте подключение и обновите страницу.",
-                        };
-                        app.studio.state = State::Failed(reason);
-                        if matches!(code, Some("forbidden" | "not_found")) && !app.busy
-                            && app.dialog.is_none() && app.settings.is_none()
-                        {
-                            app.access_denied(window, cx);
-                        }
-                    }
-                }
-                cx.notify();
+                app.studio_loaded(id, result, window, cx)
             });
         });
-        self.studio.state = State::Loading { _task: task };
+        self.studio.state = State::Loading {
+            _task: task,
+            pages_changed: false,
+        };
         cx.notify();
+    }
+
+    fn studio_loaded(
+        &mut self,
+        id: Uuid,
+        result: anyhow::Result<(Vec<Issue>, Vec<Page>, Vec<Space>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.space.as_ref() else {
+            return;
+        };
+        if self.section != Section::Studio || space.id != id {
+            return;
+        }
+        match result {
+            Ok((issues, mut pages, spaces)) if spaces.contains(space) => {
+                // Renames and archiving do not advance the document revision.
+                // A live event can arrive after the pages query but before the other two.
+                if matches!(
+                    self.studio.state,
+                    State::Loading {
+                        pages_changed: true,
+                        ..
+                    }
+                ) {
+                    return self.load_studio(window, cx);
+                }
+                pages.retain(|page| page.space_id == id);
+                self.pages = pages;
+                self.studio.set_issues(id, issues);
+            }
+            Ok((_, _, spaces)) => {
+                self.studio.state = State::AccessChanged {
+                    denied: !spaces.iter().any(|s| s.id == id),
+                };
+            }
+            Err(error) => {
+                let code = error.downcast_ref::<ApiError>().map(|e| e.code.as_str());
+                self.studio.state = match code {
+                    Some("forbidden" | "not_found") => State::AccessChanged { denied: true },
+                    Some("unauthorized") => State::Failed("Войдите в аккаунт заново."),
+                    _ => State::Failed(
+                        "Не удалось загрузить Студию. Проверьте подключение и обновите страницу.",
+                    ),
+                };
+            }
+        }
+        self.refresh_studio_access(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_studio_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (State::AccessChanged { denied }, Some(space)) = (&self.studio.state, &self.space)
+        else {
+            return;
+        };
+        // An open form must keep its original destination until it closes.
+        if self.dialog.is_none() && self.settings.is_none() {
+            self.reload_navigation(
+                Some(space.workspace_id),
+                Some(space.id),
+                *denied,
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn studio_view(&self, cx: &Context<Self>) -> AnyElement {
@@ -167,6 +219,12 @@ impl Desktop {
                             .child(progress(issues, cx))
                             .child(workload(issues)),
                     ),
+            ),
+            (State::AccessChanged { .. }, _) => content.child(
+                div()
+                    .w_full()
+                    .px_6()
+                    .child(warning("Доступ изменился. Обновите список пространств.")),
             ),
             (State::Failed(message), _) => {
                 content.child(div().w_full().px_6().child(warning(message)))

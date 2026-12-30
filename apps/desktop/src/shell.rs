@@ -386,6 +386,7 @@ impl Desktop {
 
     pub(super) fn remember_page(&mut self, page: &Page) {
         if let Some(previous) = self.pages.iter_mut().find(|item| item.id == page.id) {
+            self.studio.page_changed();
             previous.title.clone_from(&page.title);
             previous.archived = page.archived;
             previous.revision = previous.revision.max(page.revision);
@@ -531,6 +532,8 @@ impl Desktop {
                 if let Some(editor) = &self.editor {
                     editor.update(cx, Editor::refresh_links);
                     window.focus(&editor.focus_handle(cx), cx);
+                } else if let Some(page) = self.pages.iter().find(|page| !page.archived).cloned() {
+                    return self.open_page(page, window, cx);
                 }
             }
             _ => {}

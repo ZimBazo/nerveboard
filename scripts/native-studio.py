@@ -57,7 +57,7 @@ def fixture(address, email, today):
         raise RuntimeError("Unexpected active resources after archiving one note and one task")
     if [issue.get("assignee", {}).get("id") for issue in issues[:5]] != [member["id"]] * 3 + [owner, None]:
         raise RuntimeError("Unexpected assignment of the five open Studio tasks")
-    return api, base, pages, issues, member
+    return api, base, pages, issues, member, f"spaces/{empty['id']}"
 
 
 def button(ui, name):
@@ -141,7 +141,7 @@ def open_task(ui, issue, *, capture=False):
     ui.ready("id:tasks-refresh")
 
 
-def exercise(ui, api, base, pages, issues, member, today):
+def exercise(ui, api, base, pages, issues, member, empty_base, today):
     ui.login()
     note(ui, [""], ids=["p"])
     if ui.element("id:note-title")["label"] != pages[0]["title"]:
@@ -215,6 +215,18 @@ def exercise(ui, api, base, pages, issues, member, today):
     roles.absent(ui, "space-1", "page-0", "studio-issue-0", "studio-page-0", "editor", "task-editor")
     ui.capture("07-revoked")
 
+    # A colleague creates the first page while this space has no active editor.
+    open_studio(ui)
+    ui.ready('id:studio-empty-issues label:"Открытых задач пока нет."')
+    api(empty_base + "/pages", title="Первая заметка коллеги")
+    ui.click("studio-refresh")
+    ui.ready('id:studio-page-0 label:"Первая заметка коллеги"')
+    ui.click("nav-notes")
+    ui.ready('id:note-title label:"Первая заметка коллеги"')
+    note(ui, [""], ids=["p"])
+    if not ui.element(smoke.NOTE_INPUT)["focused"]:
+        raise RuntimeError("First new note did not receive focus")
+
 
 def viewport(ui, size):
     width, height = map(int, size.split("x"))
@@ -250,7 +262,7 @@ def main():
                     with duo.window(binary, address, screens, size, email, smoke.PASSWORD) as ui:
                         viewport(ui, size)
                         exercise(ui, *data, today)
-                    print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, return, revocation",
+                    print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, return, revocation, first new note",
                           flush=True)
         finally:
             acceptance.check_database(url, sys.stdout.buffer)

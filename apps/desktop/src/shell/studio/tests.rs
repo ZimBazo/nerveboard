@@ -83,3 +83,124 @@ fn snapshot_filters_before_progress_and_orders_undated_tasks_last() {
     studio.close();
     assert!(matches!(studio.state, State::Closed));
 }
+
+#[cfg(feature = "native-tests")]
+mod navigation {
+    use super::super::{ApiError, Desktop, Form, Page, Section, Space, State, Uuid};
+    use gpui::{AppContext, Context, TestAppContext, Window, px, size};
+    use gpui_kit::base::Root;
+    use nerveboard_core::Role;
+
+    // Keep Tokio parked and deliver the HTTP response explicitly.
+    fn with_studio(
+        cx: &mut TestAppContext,
+        run: impl FnOnce(&mut Desktop, &mut Window, &mut Context<Desktop>),
+        check: impl FnOnce(&Desktop),
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut view = None;
+        let handle = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let app = cx.new(|cx| Desktop::new(runtime.handle().clone(), window, cx));
+            view = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let app = view.unwrap();
+        handle
+            .update(cx, |_, window, cx| {
+                app.update(cx, |app, cx| {
+                    app.client =
+                        Some(nerveboard_client::Client::new("http://127.0.0.1:1").unwrap());
+                    app.space = Some(Space {
+                        id: Uuid::now_v7(),
+                        workspace_id: Uuid::now_v7(),
+                        name: "Первый проект".into(),
+                        role: Role::Member,
+                    });
+                    app.set_section(Section::Studio, cx);
+                    app.load_studio(window, cx);
+                    run(app, window, cx);
+                });
+            })
+            .unwrap();
+        cx.update(|cx| check(app.read(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn access_change_waits_for_the_page_form_to_close(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for denied in [false, true] {
+            with_studio(
+                cx,
+                |app, window, cx| {
+                    let space = app.space.clone().unwrap();
+                    app.show_form(Form::Page, window, cx);
+                    let result = if denied {
+                        Err(ApiError {
+                            code: "forbidden".into(),
+                            message: String::new(),
+                        }
+                        .into())
+                    } else {
+                        let changed = Space {
+                            role: Role::Viewer,
+                            ..space.clone()
+                        };
+                        Ok((vec![], vec![], vec![changed]))
+                    };
+                    app.studio_loaded(space.id, result, window, cx);
+                    assert!(
+                        matches!(app.studio.state, State::AccessChanged { denied: d } if d == denied)
+                    );
+                    assert!(app.dialog.is_some());
+                    assert!(!app.busy);
+                    assert_eq!(app.space.as_ref(), Some(&space));
+                    app.dismiss(window, cx);
+                },
+                |app| assert!(app.busy),
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn late_snapshot_cannot_undo_live_page_changes(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        with_studio(
+            cx,
+            |app, window, cx| {
+                let space = app.space.clone().unwrap();
+                let old = Page {
+                    id: Uuid::now_v7(),
+                    space_id: space.id,
+                    title: "План".into(),
+                    revision: 1,
+                    archived: false,
+                };
+                app.pages = vec![old.clone()];
+                let new = Page {
+                    title: "Итоги".into(),
+                    archived: true,
+                    ..old.clone()
+                };
+                app.remember_page(&new);
+                app.studio_loaded(
+                    space.id,
+                    Ok((vec![], vec![old], vec![space.clone()])),
+                    window,
+                    cx,
+                );
+                assert_eq!(app.pages.as_slice(), std::slice::from_ref(&new));
+                assert!(matches!(
+                    app.studio.state,
+                    State::Loading {
+                        pages_changed: false,
+                        ..
+                    }
+                ));
+                app.studio_loaded(space.id, Ok((vec![], vec![new], vec![space])), window, cx);
+            },
+            |app| assert!(matches!(app.studio.state, State::Ready(_))),
+        );
+    }
+}
