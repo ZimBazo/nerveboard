@@ -86,10 +86,10 @@ fn snapshot_filters_before_progress_and_orders_undated_tasks_last() {
 
 #[cfg(feature = "native-tests")]
 mod navigation {
-    use super::super::{ApiError, Desktop, Form, Page, Section, Space, State, Uuid};
+    use super::super::{ApiError, CreationEvent, Desktop, Form, Page, Section, Space, State, Uuid};
     use gpui::{AppContext, Context, TestAppContext, Window, px, size};
     use gpui_kit::base::Root;
-    use nerveboard_core::Role;
+    use nerveboard_core::{Role, User};
 
     // Keep Tokio parked and deliver the HTTP response explicitly.
     fn with_studio(
@@ -125,6 +125,57 @@ mod navigation {
             })
             .unwrap();
         cx.update(|cx| check(app.read(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn calendar_ignores_stale_panels_and_waits_for_dismissal_after_denial(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        with_studio(
+            cx,
+            |app, window, cx| {
+                app.user = Some(User {
+                    id: Uuid::now_v7(),
+                    display_name: "Ира".into(),
+                    email: "ira@example.org".into(),
+                });
+                let id = app.space.as_ref().unwrap().id;
+                app.studio.set_issues(id, vec![]);
+                app.space.as_mut().unwrap().role = Role::Viewer;
+                app.new_studio_task(window, cx);
+                assert!(app.studio.creator.is_none());
+                app.space.as_mut().unwrap().role = Role::Member;
+                app.new_studio_task(window, cx);
+                let old = app.studio.creator.clone().unwrap();
+                app.studio_task_event(&old, &CreationEvent::Closed, window, cx);
+                app.new_studio_task(window, cx);
+                let current = app.studio.creator.clone().unwrap();
+                let task = super::issue(id, Some("2027-01-01"));
+                let saved = CreationEvent::Saved(task.clone());
+                app.studio_task_event(&old, &saved, window, cx);
+                app.studio_task_event(&old, &CreationEvent::Closed, window, cx);
+                assert!(matches!(&app.studio.state, State::Ready(rows) if rows.is_empty()));
+                assert_eq!(app.studio.creator.as_ref(), Some(&current));
+                for _ in 0..2 {
+                    app.studio_task_event(&current, &saved, window, cx);
+                }
+                assert!(
+                    matches!(&app.studio.state, State::Ready(rows) if rows == std::slice::from_ref(&task))
+                );
+                app.studio_task_event(&current, &CreationEvent::AccessDenied, window, cx);
+                app.refresh_studio_access(window, cx);
+                assert!(matches!(
+                    app.studio.state,
+                    State::AccessChanged { denied: true }
+                ));
+                assert!(!app.busy);
+                app.studio_task_event(&current, &saved, window, cx);
+                assert!(matches!(app.studio.state, State::Loading { .. }));
+                assert!(!app.busy);
+                app.studio_task_event(&current, &CreationEvent::AccessDenied, window, cx);
+                app.studio_task_event(&current, &CreationEvent::Closed, window, cx);
+            },
+            |app| assert!(app.busy && app.studio.creator.is_none()),
+        );
     }
 
     #[gpui_kit::test]

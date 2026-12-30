@@ -8,7 +8,7 @@ use gpui_kit::{
         tooltip::Tooltip,
     },
 };
-use nerveboard_core::{Issue, IssueStatus};
+use nerveboard_core::{Issue, IssueAssignee, IssueStatus, User};
 use uuid::Uuid;
 
 use super::{Desktop, Section, section_header};
@@ -52,6 +52,14 @@ fn planned(issue: &Issue, day: NaiveDate) -> bool {
 }
 
 impl Agenda {
+    pub(super) fn defaults(&self, user: &User) -> (Option<NaiveDate>, Option<IssueAssignee>) {
+        let assignee = (!self.team).then(|| IssueAssignee {
+            id: user.id,
+            display_name: user.display_name.clone(),
+        });
+        (self.selected, assignee)
+    }
+
     fn includes(&self, issue: &Issue, user: Uuid) -> bool {
         issue.status != IssueStatus::Done && (self.team || issue.assignee_id() == Some(user))
     }
@@ -66,6 +74,7 @@ impl Agenda {
         issues: &[Issue],
         user: Uuid,
         today: NaiveDate,
+        create_focus: Option<&FocusHandle>,
         cx: &Context<Desktop>,
     ) -> Div {
         let mut active: Vec<_> = issues
@@ -112,10 +121,27 @@ impl Agenda {
                 row()
                     .mt_3()
                     .h(px(42.))
-                    .justify_between()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .child(caption(format!("{label} · {}", active.len())))
+                    .child(
+                        caption(format!("{label} · {}", active.len()))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when_some(create_focus, |row, focus| {
+                        row.child(
+                            Button::new("studio-new-task")
+                                .ghost()
+                                .small()
+                                .icon(icon(Glyph::Plus, 14.))
+                                .label("Новая задача")
+                                .track_focus(focus)
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.new_studio_task(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("studio-tasks")
                             .ghost()
@@ -337,7 +363,29 @@ fn issue_row(
 mod tests {
     use super::super::tests::issue;
     use super::{Agenda, Duration, IssueStatus, NaiveDate, Uuid, monday, planned};
-    use nerveboard_core::IssueAssignee;
+    use nerveboard_core::{IssueAssignee, User};
+
+    #[test]
+    fn draft_uses_the_selected_day_and_personal_scope_independently() {
+        let me = User {
+            id: Uuid::now_v7(),
+            display_name: "Ира".into(),
+            email: "ira@example.org".into(),
+        };
+        let day = "2027-01-01".parse::<NaiveDate>().unwrap();
+        let mut agenda = Agenda::default();
+        let (due, who) = agenda.defaults(&me);
+        assert_eq!(due, None);
+        let who = who.unwrap();
+        assert_eq!(who.id, me.id);
+        assert_eq!(who.display_name, me.display_name);
+        agenda.selected = Some(day);
+        assert_eq!(agenda.defaults(&me), (Some(day), Some(who)));
+        agenda.team = true;
+        assert_eq!(agenda.defaults(&me), (Some(day), None));
+        agenda.change_week(Some(monday(day) - Duration::weeks(1)));
+        assert_eq!(agenda.defaults(&me), (None, None));
+    }
 
     #[test]
     fn agenda_matches_current_user_or_team_but_never_done() {

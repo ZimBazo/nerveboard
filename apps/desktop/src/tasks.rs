@@ -52,9 +52,19 @@ pub(crate) struct Tasks {
     board_scroll: ScrollHandle,
     issues: Vec<Issue>,
     editor: Option<Editor>,
+    // A standalone creation panel owns one idempotency key until it closes.
+    creation_request: Option<Uuid>,
     state: State,
     error: Option<String>,
 }
+
+pub(crate) enum CreationEvent {
+    Saved(Issue),
+    AccessDenied,
+    Closed,
+}
+
+impl gpui::EventEmitter<CreationEvent> for Tasks {}
 
 enum State {
     Unloaded,
@@ -67,7 +77,7 @@ enum State {
 }
 
 enum Request {
-    Create(CreateIssue),
+    Create(Option<Uuid>, CreateIssue),
     Update(Uuid, UpdateIssue),
     Archive(Uuid, i64),
 }
@@ -77,10 +87,23 @@ enum Response {
     Conflict(Issue),
 }
 
+fn access_denied(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<ApiError>().is_some_and(|error| {
+        matches!(
+            error.code.as_str(),
+            "forbidden" | "not_found" | "unauthorized"
+        )
+    })
+}
+
 impl Request {
     async fn execute(self, client: Client, space_id: Uuid) -> anyhow::Result<Response> {
         match self {
-            Self::Create(data) => client
+            Self::Create(Some(id), data) => client
+                .create_issue_once(space_id, id, &data)
+                .await
+                .map(Response::Saved),
+            Self::Create(None, data) => client
                 .create_issue(space_id, &data)
                 .await
                 .map(Response::Saved),
@@ -134,6 +157,7 @@ impl Tasks {
             board_scroll: ScrollHandle::default(),
             issues: Vec::new(),
             editor: None,
+            creation_request: None,
             state: State::Unloaded,
             error: None,
         }
@@ -238,12 +262,7 @@ impl Tasks {
                 }
             }
             Err(error) => {
-                if error.downcast_ref::<ApiError>().is_some_and(|error| {
-                    matches!(
-                        error.code.as_str(),
-                        "forbidden" | "not_found" | "unauthorized"
-                    )
-                }) {
+                if access_denied(&error) {
                     self.can_write = false;
                     self.issues.clear();
                 }
@@ -270,10 +289,7 @@ impl Tasks {
             let _ = view.update(cx, |this, cx| {
                 this.state = State::Ready;
                 match result {
-                    Ok(Response::Saved(issue)) => {
-                        this.upsert(issue);
-                        this.editor = None;
-                    }
+                    Ok(Response::Saved(issue)) => this.saved(issue, cx),
                     Ok(Response::Conflict(issue)) => {
                         if this.editor.is_none() {
                             this.error = Some(format!(
@@ -283,13 +299,25 @@ impl Tasks {
                         }
                         this.upsert(issue);
                     }
-                    Err(error) => this.fail("сохранить задачу", error),
+                    Err(error) => {
+                        this.check_creation_access(&error, cx);
+                        this.fail("сохранить задачу", error);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn check_creation_access(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        if self.creation_request.is_some() && access_denied(error) {
+            if let Some(editor) = &mut self.editor {
+                editor.assignee_picker = assignee::AssigneePicker::Closed;
+            }
+            cx.emit(CreationEvent::AccessDenied);
+        }
     }
 
     fn fail(&mut self, action: &str, error: anyhow::Error) {
@@ -373,6 +401,14 @@ impl Tasks {
 
 impl Render for Tasks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.creation_request.is_some() {
+            return div()
+                .absolute()
+                .inset_0()
+                .when_some(self.editor.as_ref(), |area, editor| {
+                    area.child(self.editor_panel(editor, cx))
+                });
+        }
         let today = Local::now().date_naive();
         let waiting = self.issues.is_empty() && (self.busy() || self.error.is_some());
         v_flex()

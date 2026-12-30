@@ -80,6 +80,69 @@ fn follow(app: &Entity<Desktop>, issue: &Issue, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn calendar_retries_one_request_and_keeps_edits_when_the_original_was_saved(
+    cx: &mut TestAppContext,
+) {
+    with_note(cx, Role::Member, |app, mut original, cx| {
+        cx.update(|window, cx| {
+            let tasks = app.update(cx, |app, cx| {
+                let panel = cx.new(|cx| {
+                    let mut tasks = Tasks::new(
+                        app.client.clone().unwrap(),
+                        app.space.as_ref().unwrap(),
+                        app.runtime.clone(),
+                    );
+                    tasks.creation_panel(Some("2027-01-01".parse().unwrap()), None, window, cx);
+                    tasks
+                });
+                app.tasks = Some(panel.clone());
+                app.section = Section::Tasks;
+                panel
+            });
+            window.render_frame(cx);
+            window.input(&original.title, cx);
+            window.click("task-save", cx);
+            let request = tasks.read(cx).creation_request.unwrap();
+            assert!(tasks.read(cx).busy());
+            window.press("escape", cx);
+            assert!(tasks.read(cx).editor.is_some());
+
+            // The first response was lost. The writer changes the draft and retries.
+            tasks.update(cx, |tasks, cx| {
+                tasks.state = State::Ready;
+                tasks.fail("сохранить задачу", anyhow::anyhow!("offline"));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("task-title", cx);
+            window.input("!", cx);
+            let edited = window.find("task-title").value().unwrap().to_owned();
+            assert!(edited.contains('!'));
+            window.click("task-save", cx);
+            assert!(tasks.read(cx).busy());
+            assert_eq!(tasks.read(cx).creation_request, Some(request));
+            original.status = IssueStatus::Backlog;
+            original.due_date = Some("2027-01-01".into());
+            tasks.update(cx, |tasks, cx| {
+                tasks.state = State::Ready;
+                tasks.saved(original, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("task-title").value(), Some(edited.as_str()));
+            assert_eq!(window.find("task-save").label(), Some("Сохранить"));
+            assert!(
+                window
+                    .find("task-error")
+                    .label()
+                    .unwrap()
+                    .contains("уже создана")
+            );
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn note_opens_fresh_card_and_keeps_unsaved_edits(cx: &mut TestAppContext) {
     with_note(cx, Role::Member, |app, linked, cx| {
         let other = issue(linked.space_id, "Другая задача");

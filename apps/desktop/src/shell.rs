@@ -580,7 +580,13 @@ impl Desktop {
                     .overflow_hidden()
                     .child(self.content(cx)),
             );
-        row().size_full().child(self.sidebar(user, cx)).child(main)
+        row()
+            .size_full()
+            .child(self.sidebar(user, cx))
+            .child(main)
+            .when_some(self.studio.creator.clone(), |shell, creator| {
+                shell.child(creator)
+            })
     }
 
     fn sidebar(&self, user: &User, cx: &Context<Self>) -> Div {

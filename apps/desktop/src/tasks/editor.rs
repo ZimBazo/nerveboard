@@ -58,6 +58,16 @@ impl Editor {
     }
 }
 
+fn issue_fields(issue: &Issue) -> CreateIssue {
+    CreateIssue {
+        title: issue.title.clone(),
+        status: issue.status.to_owned(),
+        start_date: issue.start_date.clone(),
+        due_date: issue.due_date.clone(),
+        assignee_id: issue.assignee_id(),
+    }
+}
+
 // Copy only fields changed in this draft onto the server version, then let the
 // author review the result before submitting a new, versioned request.
 fn rebase(mut draft: CreateIssue, base: &Issue, latest: &Issue) -> CreateIssue {
@@ -80,9 +90,31 @@ fn rebase(mut draft: CreateIssue, base: &Issue, latest: &Issue) -> CreateIssue {
 }
 
 impl Tasks {
+    pub(crate) fn creation_panel(
+        &mut self,
+        due: Option<NaiveDate>,
+        assignee: Option<IssueAssignee>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.creation_request = Some(Uuid::now_v7());
+        self.start_issue(IssueStatus::Backlog, due, assignee, window, cx);
+    }
+
     pub(super) fn new_issue(
         &mut self,
         status: IssueStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_issue(status, None, None, window, cx);
+    }
+
+    fn start_issue(
+        &mut self,
+        status: IssueStatus,
+        due: Option<NaiveDate>,
+        assignee: Option<IssueAssignee>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -93,10 +125,10 @@ impl Tasks {
             title: String::new(),
             status,
             start_date: None,
-            due_date: None,
-            assignee_id: None,
+            due_date: due.map(|date| date.to_string()),
+            assignee_id: assignee.as_ref().map(|person| person.id),
         };
-        self.edit(None, fields, None, window, cx);
+        self.edit(None, fields, assignee, window, cx);
     }
 
     pub(super) fn open_issue(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -108,16 +140,9 @@ impl Tasks {
             cx.notify();
             return;
         };
-        let fields = CreateIssue {
-            title: issue.title.clone(),
-            status: issue.status.to_owned(),
-            start_date: issue.start_date.clone(),
-            due_date: issue.due_date.clone(),
-            assignee_id: issue.assignee_id(),
-        };
         self.edit(
             Some(issue.clone()),
-            fields,
+            issue_fields(issue),
             issue.assignee.clone(),
             window,
             cx,
@@ -186,8 +211,33 @@ impl Tasks {
         if !self.busy() {
             self.editor = None;
             self.error = None;
+            if self.creation_request.is_some() {
+                cx.emit(CreationEvent::Closed);
+            }
             cx.notify();
         }
+    }
+
+    pub(super) fn saved(&mut self, issue: Issue, cx: &mut Context<Self>) {
+        if self.creation_request.is_some() {
+            cx.emit(CreationEvent::Saved(issue.clone()));
+            // A retry after losing the response can return a task created from an earlier draft.
+            if let Some(editor) = &mut self.editor
+                && editor.base.is_none()
+                && (issue.archived || editor.fields(cx) != issue_fields(&issue))
+            {
+                self.error = Some(if issue.archived {
+                    "Задача уже создана и находится в архиве.".into()
+                } else {
+                    "Задача уже создана. Проверьте правки и сохраните их в этой карточке.".into()
+                });
+                editor.base = Some(issue);
+                return;
+            }
+        } else {
+            self.upsert(issue);
+        }
+        self.close_editor(cx);
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -236,7 +286,7 @@ impl Tasks {
                     },
                 },
             ),
-            None => Request::Create(draft),
+            None => Request::Create(self.creation_request, draft),
         };
         self.request(request, cx);
     }
@@ -434,6 +484,9 @@ impl Tasks {
                 .when_some(self.error.as_ref(), |panel, error| {
                     panel.child(
                         div()
+                            .id("task-error")
+                            .test_support()
+                            .aria_label(error.clone())
                             .text_sm()
                             .text_color(cx.theme().danger)
                             .child(error.clone()),

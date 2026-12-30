@@ -130,6 +130,9 @@ impl Tasks {
             let task = cx.spawn(async move |view, cx| {
                 let result = request.await;
                 let _ = view.update(cx, |this, cx| {
+                    if let Ok(Err(error)) = &result {
+                        this.check_creation_access(error, cx);
+                    }
                     if let Some(editor) = this.editor.as_mut() {
                         editor.assignee_picker = match result {
                             Ok(Ok(members)) => AssigneePicker::Open(members),

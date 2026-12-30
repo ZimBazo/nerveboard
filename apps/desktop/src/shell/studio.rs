@@ -2,7 +2,10 @@ mod agenda;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    cell::OnceCell,
+    sync::{Arc, LazyLock},
+};
 
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
@@ -14,7 +17,12 @@ use nerveboard_core::{ApiError, Issue, IssueStatus, Page, Space};
 use uuid::Uuid;
 
 use super::Section;
-use crate::{Desktop, dialogs::Form, ui::*};
+use crate::{
+    Desktop,
+    dialogs::Form,
+    tasks::{CreationEvent, Tasks},
+    ui::*,
+};
 use agenda::Agenda;
 
 // Pre-render the static light cover from the V7 prototype to avoid decoding its SVG filters on entry.
@@ -30,6 +38,8 @@ pub(crate) struct Studio {
     state: State,
     agenda: Agenda,
     recent: Vec<Uuid>,
+    pub(super) creator: Option<Entity<Tasks>>,
+    create_focus: OnceCell<FocusHandle>,
 }
 
 #[derive(Default)]
@@ -60,6 +70,7 @@ impl Studio {
     pub(super) fn close(&mut self) {
         // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
         self.state = State::Closed;
+        self.creator = None;
     }
 
     pub(super) fn page_changed(&mut self) {
@@ -169,7 +180,7 @@ impl Desktop {
             return;
         };
         // An open form must keep its original destination until it closes.
-        if self.dialog.is_none() && self.settings.is_none() {
+        if self.dialog.is_none() && self.settings.is_none() && self.studio.creator.is_none() {
             self.reload_navigation(
                 Some(space.workspace_id),
                 Some(space.id),
@@ -180,8 +191,82 @@ impl Desktop {
         }
     }
 
+    fn new_studio_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(space), Some(user)) = (&self.client, &self.space, &self.user)
+        else {
+            return;
+        };
+        if self.busy
+            || !space.role.can_write()
+            || self.studio.creator.is_some()
+            || !matches!(self.studio.state, State::Ready(_))
+        {
+            return;
+        }
+        let (due, assignee) = self.studio.agenda.defaults(user);
+        // Keep any unsaved edits in the Tasks section independent of this modal.
+        let creator = cx.new(|cx| {
+            let mut tasks = Tasks::new(client.clone(), space, self.runtime.clone());
+            tasks.creation_panel(due, assignee, window, cx);
+            tasks
+        });
+        cx.subscribe_in(&creator, window, Self::studio_task_event)
+            .detach();
+        self.studio.creator = Some(creator);
+        cx.notify();
+    }
+
+    fn studio_task_event(
+        &mut self,
+        source: &Entity<Tasks>,
+        event: &CreationEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.studio.creator.as_ref() != Some(source) {
+            return;
+        }
+        match event {
+            CreationEvent::Saved(issue) => {
+                if self.space.as_ref().map(|space| space.id) != Some(issue.space_id) {
+                    return;
+                }
+                if let State::Ready(issues) = &mut self.studio.state {
+                    let mut issues = std::mem::take(issues);
+                    issues.retain(|row| row.id != issue.id);
+                    issues.push(issue.clone());
+                    self.studio.set_issues(issue.space_id, issues);
+                } else {
+                    // A retry can succeed after access was restored. Recheck the role and list.
+                    self.load_studio(window, cx);
+                }
+            }
+            CreationEvent::AccessDenied => {
+                self.studio.state = State::AccessChanged { denied: true };
+            }
+            CreationEvent::Closed => {
+                self.studio.creator = None;
+                self.refresh_studio_access(window, cx);
+                if let Some(trigger) = self
+                    .studio
+                    .create_focus
+                    .get()
+                    .filter(|f| f.is_rendered(window))
+                {
+                    window.focus(trigger, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn studio_view(&self, cx: &Context<Self>) -> AnyElement {
         let today = Local::now().date_naive();
+        let create_focus = self
+            .space
+            .as_ref()
+            .filter(|space| space.role.can_write())
+            .map(|_| self.studio.create_focus.get_or_init(|| cx.focus_handle()));
         let loading = matches!(self.studio.state, State::Loading { .. });
         let toolbar = toolbar()
             .child(icon(Glyph::Layers, 16.))
@@ -209,7 +294,11 @@ impl Desktop {
                     .px(relative(0.04))
                     .gap_x(relative(0.045))
                     .pb_8()
-                    .child(self.studio.agenda.render(issues, user.id, today, cx))
+                    .child(
+                        self.studio
+                            .agenda
+                            .render(issues, user.id, today, create_focus, cx),
+                    )
                     .child(
                         column()
                             .flex_none()

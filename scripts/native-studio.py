@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio filters and links in two hidden, isolated GPUI windows.
+"""Studio filters, links and task creation in two hidden, isolated GPUI windows.
 
 Requires explicit GUI/DB authorization, TEST_DATABASE_URL for a fresh local
 PG18 instance, psql, the server binary and the signed debug test bundle.
@@ -141,6 +141,83 @@ def open_task(ui, issue, *, capture=False):
     ui.ready("id:tasks-refresh")
 
 
+def draft(ui, title, assignee):
+    button(ui, "studio-new-task")
+    ui.click("studio-new-task")
+    if not ui.element("id:task-title within=task-editor", "")["focused"]:
+        raise RuntimeError("New task must focus its empty title")
+    ui.ready(f'id:task-assignee label:"{assignee}"')
+    ui.fill("task-title", title)
+
+
+def create_tasks(ui, api, base, issues, member, today):
+    # The same weekday next week is outside all fixture tasks, even on Sundays.
+    due = today + timedelta(days=7)
+    day = f"studio-day-{due.weekday()}"
+    ui.click("studio-next")
+    ui.click(day)
+    check_issues(ui, [])
+    draft(ui, "Отменённая задача", member["display_name"])
+    ui.click("task-dismiss")
+    roles.absent(ui, "task-editor")
+    if not ui.element("id:studio-new-task")["focused"]:
+        raise RuntimeError("Cancelling a draft should return focus to the new task button")
+    if api(base + "/issues") != issues:
+        raise RuntimeError("Cancelled Studio draft wrote data")
+
+    created = []
+    owner = issues[3]["assignee"]
+    for title, person in (("Проверить макет", member), ("Отправить в печать", owner)):
+        if person == owner:
+            ui.click("studio-scope")
+            draft(ui, title, "Без ответственного")
+            ui.click("task-assignee")
+            ui.click(f"task-assignee-{owner['id']}")
+            ui.ready(f'id:task-assignee label:"{owner["display_name"]}"')
+            ui.capture("08-calendar-draft")
+        else:
+            draft(ui, title, member["display_name"])
+        ui.click("task-save")
+        count = len(created) + 1
+        ui.ready(f'id:studio-progress label:"Ход проекта · 2 из {len(issues) + count} готово. Открыть задачи"')
+        roles.absent(ui, "task-editor")
+        if not ui.element("id:studio-new-task")["focused"]:
+            raise RuntimeError("Saving a draft should return focus to the new task button")
+        rows = api(base + "/issues")
+        if len(rows) != len(issues) + count or rows[:-1] != issues + created:
+            raise RuntimeError("Saving a draft should add exactly one task and leave earlier tasks unchanged")
+        issue = rows[-1]
+        if (issue["title"] != title or issue["due_date"] != due.isoformat() or issue["start_date"] is not None
+                or issue["assignee"]["id"] != person["id"] or api("issues/" + issue["id"]) != issue):
+            raise RuntimeError("Saved task lost its date, assignee or server identity")
+        created.append(issue)
+        check_issues(ui, created)
+        if not button(ui, day).endswith(f"В плане задач — {count}"):
+            raise RuntimeError("Calendar count did not update after saving")
+    ui.capture("09-calendar-tasks")
+    ui.click("studio-scope")
+    check_issues(ui, created[:1])
+
+
+def deny_creation(ui, api, base, member):
+    open_studio(ui)
+    title = "Не создавать после отзыва прав"
+    draft(ui, title, member["display_name"])
+    api(f"{base}/members/{member['id']}", method="PATCH", role="viewer")
+    ui.click("task-save")
+    ui.ready('id:task-error label:"Не удалось сохранить задачу. Недостаточно прав."')
+    ui.ready("id:task-title", title)
+    ui.capture("10-calendar-denied")
+    ui.click("task-dismiss")
+    ui.ready(roles.DENIED)
+    ui.ready('id:note-title label:"Первая заметка коллеги"')
+    open_studio(ui)
+    ui.ready("id:studio-empty-issues")
+    roles.absent(ui, "studio-new-task", "task-editor")
+    if api(base + "/issues"):
+        raise RuntimeError("Revoked writer created a task")
+
+
 def exercise(ui, api, base, pages, issues, member, empty_base, today):
     ui.login()
     note(ui, [""], ids=["p"])
@@ -206,6 +283,7 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     check_issues(ui, issues[:3])
     if api(base + "/issues") != issues or api(base + "/pages") != pages:
         raise RuntimeError("Unexpected writes after the external update")
+    create_tasks(ui, api, base, issues, member, today)
 
     api(f"{base}/members/{member['id']}", method="DELETE")
     ui.click("studio-refresh")
@@ -226,6 +304,7 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     note(ui, [""], ids=["p"])
     if not ui.element(smoke.NOTE_INPUT)["focused"]:
         raise RuntimeError("First new note did not receive focus")
+    deny_creation(ui, api, empty_base, member)
 
 
 def viewport(ui, size):
@@ -262,7 +341,8 @@ def main():
                     with duo.window(binary, address, screens, size, email, smoke.PASSWORD) as ui:
                         viewport(ui, size)
                         exercise(ui, *data, today)
-                    print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, return, revocation, first new note",
+                    print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, "
+                          "return, revocation, first new note, cancel, create for self and teammate, denied save",
                           flush=True)
         finally:
             acceptance.check_database(url, sys.stdout.buffer)
