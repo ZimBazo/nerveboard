@@ -45,7 +45,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_exact_allowlist_and_no_glob_dispatch(self):
         scripts = {p.stem.removeprefix("native-") for p in (accept.ROOT / "scripts").glob("native-*.py")}
-        self.assertEqual(len(accept.SCENARIOS), 22)
+        self.assertEqual(len(accept.SCENARIOS), 23)
         self.assertEqual(set(accept.SCENARIOS), scripts - {"pilot-team", "nervbot", "bundle"})
         for scenario in accept.SCENARIOS:
             steps = list(accept.plan(accept.options(["--scenario", scenario])))

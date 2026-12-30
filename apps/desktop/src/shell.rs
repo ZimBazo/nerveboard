@@ -1,3 +1,5 @@
+mod studio;
+
 use gpui::{prelude::*, *};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
@@ -8,6 +10,7 @@ use gpui_kit::component::{
 };
 use nerveboard_core::{Page, Role, Space, User};
 use nerveboard_live::LiveNote;
+pub(crate) use studio::Studio;
 use uuid::Uuid;
 
 use crate::{
@@ -111,6 +114,7 @@ impl NoteSession {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
+    Studio,
     Notes,
     Tasks,
     Board,
@@ -128,6 +132,9 @@ impl Desktop {
     }
 
     fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section == Section::Studio && section != Section::Studio {
+            self.studio.close();
+        }
         if section != Section::Tasks {
             self.cancel_task_link(cx);
         }
@@ -239,6 +246,7 @@ impl Desktop {
             self.set_section(Section::Notes, cx);
         }
         if self.space != space {
+            self.studio = Studio::default();
             self.editor = None;
             self.tasks = None;
             self.board = None;
@@ -246,6 +254,10 @@ impl Desktop {
         }
         self.space = space;
         self.pages = pages;
+        if self.section == Section::Studio {
+            self.load_studio(window, cx);
+            return;
+        }
         let still_open = self.editor.as_ref().is_some_and(|editor| {
             self.pages
                 .iter()
@@ -367,6 +379,7 @@ impl Desktop {
         self.error = None;
         self.set_section(Section::Notes, cx);
         window.focus(&editor.focus_handle(cx), cx);
+        self.studio.remember(&editor.read(cx).page);
         self.editor = Some(editor);
         cx.notify();
     }
@@ -469,6 +482,7 @@ impl Desktop {
         };
         let runtime = &self.runtime;
         match section {
+            Section::Studio => self.load_studio(window, cx),
             Section::Tasks => {
                 let tasks = self.tasks.get_or_insert_with(|| {
                     cx.new(|_| tasks::Tasks::new(client.clone(), space, runtime.clone()))
@@ -617,6 +631,7 @@ impl Desktop {
         let current_space = self.space.as_ref().map(|s| s.id);
         let spaces = column()
             .id("space-list")
+            .flex_none()
             .max_h(px(102.))
             .overflow_y_scroll()
             .children(self.spaces.iter().enumerate().map(|(idx, space)| {
@@ -648,6 +663,7 @@ impl Desktop {
             }));
         let current_page = self.editor.as_ref().map(|editor| editor.read(cx).page.id);
         let sections = [
+            (Section::Studio, "nav-studio", "Студия", Glyph::Layers),
             (Section::Tasks, "nav-tasks", "Задачи", Glyph::SquareCheck),
             (Section::Board, "nav-board", "Доска", Glyph::PanelsTopLeft),
             (Section::Tools, "nav-tools", "Инструменты", Glyph::Blocks),
@@ -844,6 +860,7 @@ impl Desktop {
 
     fn content(&self, cx: &Context<Self>) -> AnyElement {
         let view = match self.section {
+            Section::Studio => return self.studio_view(cx),
             Section::Notes => self.editor.clone().map(IntoElement::into_any_element),
             Section::Tasks => self.tasks.clone().map(IntoElement::into_any_element),
             Section::Board => self.board.clone().map(IntoElement::into_any_element),

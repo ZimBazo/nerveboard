@@ -7,17 +7,17 @@ use nerveboard_core::Role;
 
 pub use gpui_kit::assets::IconName as Glyph;
 
-pub const PAPER: u32 = 0xfffefa;
-pub const PANEL: u32 = 0xf5f5f0;
-pub const HOVER: u32 = 0xe8eae4;
-pub const LINE: u32 = 0xdfe3dc;
-pub const INK: u32 = 0x202622;
-pub const MUTED: u32 = 0x545e58;
-pub const ACCENT: u32 = 0x146451;
-pub const TINT: u32 = 0xdcece4;
+pub const PAPER: u32 = 0xffffff;
+pub const PANEL: u32 = 0xf7f7f8;
+pub const HOVER: u32 = 0xeeeeef;
+pub const LINE: u32 = 0xe0e0e4;
+pub const INK: u32 = 0x202027;
+pub const MUTED: u32 = 0x585861;
+pub const ACCENT: u32 = 0x343441;
+pub const TINT: u32 = 0xe2e2e7;
 pub const ERROR: u32 = 0x9d322a;
-pub const OK: u32 = ACCENT;
-pub const SCRIM: u32 = 0x14231d48;
+pub const OK: u32 = 0x146451;
+pub const SCRIM: u32 = 0x17171e48;
 
 pub fn init(cx: &mut App) {
     gpui_kit::component::set_locale("ru");
@@ -32,7 +32,7 @@ pub fn init(cx: &mut App) {
         colors.border = rgb(LINE).into();
         colors.muted = rgb(PANEL).into();
         colors.muted_foreground = rgb(MUTED).into();
-        colors.input = rgb(0xc4cbc5).into();
+        colors.input = rgb(0xc4c4cb).into();
         colors.ring = rgb(ACCENT).into();
         colors.accent = rgb(HOVER).into();
         colors.accent_foreground = colors.foreground;
@@ -49,11 +49,11 @@ pub fn init(cx: &mut App) {
         colors.danger = rgb(ERROR).into();
         colors.success = rgb(OK).into();
         colors.warning = rgb(0x8d5a19).into();
-        colors.info = rgb(0x45665d).into();
+        colors.info = rgb(0x335b98).into();
         colors.primary = rgb(ACCENT).into();
         colors.primary_foreground = rgb(PAPER).into();
-        colors.primary_hover = rgb(0x105341).into();
-        colors.primary_active = rgb(0x0b4334).into();
+        colors.primary_hover = rgb(0x24242d).into();
+        colors.primary_active = rgb(0x121217).into();
         colors.link = colors.primary;
         colors.link_hover = colors.primary_hover;
         colors.button = colors.background;

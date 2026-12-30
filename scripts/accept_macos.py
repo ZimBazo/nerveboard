@@ -23,7 +23,7 @@ ROOT = identity.ROOT
 TARGET = identity.TARGET
 SERVER = TARGET / "debug/nerveboard-server"
 SCENARIOS = (
-    "first-run", "smoke", "typing", "duo", "block-kinds", "bold", "block-groups",
+    "first-run", "smoke", "studio", "typing", "duo", "block-kinds", "bold", "block-groups",
     "recovery", "recovery-move", "recovery-before-ack", "recovery-refusal", "recovery-resolution",
     "issue-link", "issue-create", "issue-concurrent", "issue-restart", "issue-assignee",
     "archive", "task-cycle", "settings-roles", "server-switch", "mods",

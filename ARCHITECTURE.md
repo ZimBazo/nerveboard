@@ -2,6 +2,10 @@
 
 Настольный клиент на Rust и GPUI обращается к серверу Axum по HTTP и WebSocket. Сервер хранит общие данные в PostgreSQL. Локальная очередь SQLite позволяет продолжать редактирование заметки при потере связи.
 
+## Студия
+
+[Оболочка](apps/desktop/src/shell.rs) открывает [Студию](apps/desktop/src/shell/studio.rs) внутри текущего пространства. При входе в раздел и обновлении клиент запрашивает задачи, список заметок и членство на сервере. [Календарь](apps/desktop/src/shell/studio/agenda.rs) фильтрует этот снимок локально. При выходе из раздела клиент отбрасывает снимок задач и отменяет доставку ответа. При смене пространства сбрасывает также фильтры и список недавних ID. Карточка открывается по серверному ID через [Tasks::show](apps/desktop/src/tasks.rs). Заметки используют тот же путь открытия, что и боковая панель.
+
 ## Путь правки заметки
 
 1. Production [host GPUI](apps/desktop/src/notes.rs) владеет `Entity<BlockSurface>`, metadata/status/task presentation, не текстом/LiveNote. [BlockSurface](apps/desktop/src/notes/surface.rs) принимает единственный v1 [LiveNote](crates/live/src/lib.rs), владеет одним focus/input handler, preedit и geometry. [Input model](apps/desktop/src/notes/surface/model.rs) переводит UTF-16 диапазоны в anchored команды, [paint](apps/desktop/src/notes/surface/paint.rs) рисует колонку/wrapping/caret/selection и делает caret reveal через host scroll. `SurfaceChanged` обновляет status/metadata/toolbar; `PageChanged`/`PageAction` сохранены для shell. Displayed token проверяется до записи; непринятый текст/IME остаётся отдельным memory UI draft без retry. [Контракт B6.2b](docs/editor.md#production-host-b62b). [Меню типа](apps/desktop/src/notes/kind.rs) передаёт исходную ревизию и ID в `BlockSurface`; [правила клавиш и смены типа](docs/editor.md#ввод-и-выбор-типа-в-gpui-b71e) остаются в sync.

@@ -25,6 +25,7 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::ui;
+pub(crate) use assignee::issue_label;
 use editor::Editor;
 
 const STATUSES: [IssueStatus; 4] = [
@@ -429,7 +430,7 @@ impl Render for Tasks {
     }
 }
 
-fn status_name(status: &IssueStatus) -> &'static str {
+pub(crate) fn status_name(status: &IssueStatus) -> &'static str {
     match status {
         IssueStatus::Backlog => "Бэклог",
         IssueStatus::Todo => "К выполнению",
@@ -447,7 +448,7 @@ fn status_color(status: &IssueStatus, cx: &App) -> Hsla {
     }
 }
 
-fn status_mark(status: &IssueStatus, cx: &App) -> Div {
+pub(crate) fn status_mark(status: &IssueStatus, cx: &App) -> Div {
     let color = status_color(status, cx);
     let mark = h_flex()
         .flex_none()
@@ -471,11 +472,11 @@ fn status_mark(status: &IssueStatus, cx: &App) -> Div {
     }
 }
 
-fn date(value: Option<&str>) -> Option<NaiveDate> {
+pub(crate) fn date(value: Option<&str>) -> Option<NaiveDate> {
     value?.parse().ok()
 }
 
-fn short_date(date: NaiveDate, year: i32) -> String {
+pub(crate) fn short_date(date: NaiveDate, year: i32) -> String {
     const MONTHS: [&str; 12] = [
         "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
     ];

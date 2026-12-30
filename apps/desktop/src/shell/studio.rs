@@ -1,0 +1,396 @@
+mod agenda;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, LazyLock};
+
+use chrono::{Datelike, Local, NaiveDate};
+use gpui::{prelude::*, *};
+use gpui_kit::{
+    TestSupportExt,
+    component::{Disableable, spinner::Spinner},
+};
+use nerveboard_core::{ApiError, Issue, IssueStatus, Page};
+use uuid::Uuid;
+
+use super::Section;
+use crate::{Desktop, dialogs::Form, ui::*};
+use agenda::Agenda;
+
+// Pre-render the static light cover from the V7 prototype to avoid decoding its SVG filters on entry.
+static SPECTRUM: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("studio/spectrum.png").to_vec(),
+    ))
+});
+
+#[derive(Default)]
+pub(crate) struct Studio {
+    state: State,
+    agenda: Agenda,
+    recent: Vec<Uuid>,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Closed,
+    Loading {
+        _task: Task<()>,
+    },
+    Ready(Vec<Issue>),
+    Failed(&'static str),
+}
+
+impl Studio {
+    fn set_issues(&mut self, space_id: Uuid, mut issues: Vec<Issue>) {
+        issues.retain(|issue| issue.space_id == space_id && !issue.archived);
+        issues.sort_by_key(|issue| {
+            let due = crate::tasks::date(issue.due_date.as_deref());
+            (due.is_none(), due)
+        });
+        self.state = State::Ready(issues);
+    }
+
+    pub(super) fn close(&mut self) {
+        // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
+        self.state = State::Closed;
+    }
+
+    pub(super) fn remember(&mut self, page: &Page) {
+        if !page.archived {
+            self.recent.retain(|id| *id != page.id);
+            self.recent.insert(0, page.id);
+            self.recent.truncate(3);
+        }
+    }
+
+    fn pages<'a>(&'a self, pages: &'a [Page]) -> impl Iterator<Item = &'a Page> {
+        self.recent
+            .iter()
+            .filter_map(|id| pages.iter().find(|page| page.id == *id))
+            .chain(pages.iter().filter(|page| !self.recent.contains(&page.id)))
+            .filter(|page| !page.archived)
+            .take(3)
+    }
+}
+
+impl Desktop {
+    pub(super) fn load_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(space)) = (self.client.clone(), self.space.clone()) else {
+            return;
+        };
+        let id = space.id;
+        let workspace = space.workspace_id;
+        let job = self.runtime.spawn(async move {
+            tokio::try_join!(
+                client.issues(id),
+                client.all_pages(id),
+                client.spaces(workspace)
+            )
+        });
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update_in(cx, |app, window, cx| {
+                if app.section != Section::Studio || app.space.as_ref().map(|s| s.id) != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok((issues, mut pages, spaces)) if app.space.as_ref().is_some_and(|s| spaces.contains(s)) => {
+                        pages.retain(|page| page.space_id == id);
+                        app.pages = pages;
+                        app.studio.set_issues(id, issues);
+                    }
+                    Ok(_) => {
+                        app.studio.state = State::Failed("Доступ изменился. Обновите список пространств.");
+                        app.reload(Some(workspace), Some(id), window, cx);
+                    }
+                    Err(error) => {
+                        let code = error.downcast_ref::<ApiError>().map(|e| e.code.as_str());
+                        let reason = match code {
+                            Some("unauthorized") => "Войдите в аккаунт заново.",
+                            Some("forbidden" | "not_found") => "Нет доступа к пространству. Обновите список пространств.",
+                            _ => "Не удалось загрузить Студию. Проверьте подключение и обновите страницу.",
+                        };
+                        app.studio.state = State::Failed(reason);
+                        if matches!(code, Some("forbidden" | "not_found")) && !app.busy
+                            && app.dialog.is_none() && app.settings.is_none()
+                        {
+                            app.access_denied(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.studio.state = State::Loading { _task: task };
+        cx.notify();
+    }
+
+    pub(super) fn studio_view(&self, cx: &Context<Self>) -> AnyElement {
+        let today = Local::now().date_naive();
+        let loading = matches!(self.studio.state, State::Loading { .. });
+        let toolbar = toolbar()
+            .child(icon(Glyph::Layers, 16.))
+            .child(div().font_weight(FontWeight::MEDIUM).child("Студия"))
+            .child(div().flex_1())
+            .child(
+                icon_button("studio-refresh", Glyph::RefreshCw, "Обновить Студию")
+                    .disabled(self.busy || loading)
+                    .on_click(cx.listener(|app, _, window, cx| app.load_studio(window, cx))),
+            );
+        let mut content = column()
+            .id("studio-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .items_center()
+            .child(self.studio_heading(today, cx));
+        content = match (&self.studio.state, &self.user) {
+            (State::Ready(issues), Some(user)) => content.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .max_w(px(1380.))
+                    .px(relative(0.04))
+                    .gap_x(relative(0.045))
+                    .pb_8()
+                    .child(self.studio.agenda.render(issues, user.id, today, cx))
+                    .child(
+                        column()
+                            .flex_none()
+                            .w(relative(0.34))
+                            .min_w_0()
+                            .child(self.studio_pages(cx))
+                            .child(progress(issues, cx))
+                            .child(workload(issues)),
+                    ),
+            ),
+            (State::Failed(message), _) => {
+                content.child(div().w_full().px_6().child(warning(message)))
+            }
+            _ => content.child(row().gap_2().child(Spinner::new()).child("Загрузка…")),
+        };
+        column()
+            .size_full()
+            .child(toolbar)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn studio_heading(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
+        const MONTHS: [&str; 12] = [
+            "января",
+            "февраля",
+            "марта",
+            "апреля",
+            "мая",
+            "июня",
+            "июля",
+            "августа",
+            "сентября",
+            "октября",
+            "ноября",
+            "декабря",
+        ];
+        let date = format!("{} {}", today.day(), MONTHS[today.month0() as usize]);
+        let weekday = agenda::weekday(today);
+        row()
+            .relative()
+            .flex_none()
+            .w_full()
+            .max_w(px(1380.))
+            .h(px(128.))
+            .child(
+                img(SPECTRUM.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            .child(
+                row()
+                    .relative()
+                    .w_full()
+                    .px(relative(0.04))
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(42.))
+                            .line_height(px(52.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(date),
+                    )
+                    .child(div().text_color(rgb(MUTED)).child(weekday))
+                    .child(div().flex_1())
+                    .when_some(self.space.as_ref(), |row, space| {
+                        row.child(
+                            control("studio-board", format!("Открыть доску · {}", space.name))
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .rounded_md()
+                                .p_2()
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.switch(Section::Board, None, window, cx)
+                                }))
+                                .child(icon(Glyph::PanelsTopLeft, 16.))
+                                .child(div().min_w_0().truncate().child(space.name.clone()))
+                                .child(icon(Glyph::ArrowUpRight, 14.)),
+                        )
+                    }),
+            )
+    }
+
+    fn studio_pages(&self, cx: &Context<Self>) -> Div {
+        let mut pages = self.studio.pages(&self.pages).peekable();
+        let writable = self
+            .space
+            .as_ref()
+            .is_some_and(|space| space.role.can_write());
+        column()
+            .child(section_header("Продолжить").when(writable, |this| {
+                this.child(self.form_button("studio-new-page", Form::Page, cx))
+            }))
+            .when(pages.peek().is_none(), |this| {
+                this.child(caption("Здесь пока нет заметок.").mt_4())
+            })
+            .children(pages.enumerate().map(|(index, page)| {
+                let page = page.clone();
+                let recent = self.studio.recent.contains(&page.id);
+                control(("studio-page", index), page.title.clone())
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(68.))
+                    .px_1()
+                    .min_w_0()
+                    .border_0()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .focus_visible(|s| s.bg(rgb(TINT)))
+                    .hover(|s| s.bg(rgb(PANEL)))
+                    .child(
+                        row()
+                            .justify_center()
+                            .w(px(50.))
+                            .h(px(38.))
+                            .flex_none()
+                            .rounded_md()
+                            .bg(rgb(PANEL))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .child(icon(Glyph::FileText, 19.).text_color(rgb(MUTED))),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(page.title.clone()),
+                            )
+                            .child(caption(if recent {
+                                "Недавно открыта"
+                            } else {
+                                "Заметка"
+                            })),
+                    )
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.open_page(page.clone(), window, cx)
+                    }))
+            }))
+    }
+}
+
+fn section_header(label: &'static str) -> Div {
+    row()
+        .justify_between()
+        .h(px(46.))
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .child(
+            div()
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label),
+        )
+}
+
+fn meter(value: usize, total: usize) -> Div {
+    let fraction = value as f32 / total.max(1) as f32;
+    div()
+        .h(px(5.))
+        .flex_1()
+        .bg(rgb(LINE))
+        .child(div().h_full().w(relative(fraction)).bg(rgb(ACCENT)))
+}
+
+fn progress(issues: &[Issue], cx: &Context<Desktop>) -> impl IntoElement {
+    let done = issues
+        .iter()
+        .filter(|issue| issue.status == IssueStatus::Done)
+        .count();
+    let counts = format!("{done} из {} готово", issues.len());
+    control(
+        "studio-progress",
+        format!("Ход проекта · {counts}. Открыть задачи"),
+    )
+    .test_support()
+    .flex()
+    .flex_col()
+    .mt_6()
+    .gap_3()
+    .rounded_md()
+    .py_2()
+    .hover(|s| s.bg(rgb(PANEL)))
+    .child(
+        row()
+            .flex_wrap()
+            .gap_1()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Ход проекта"))
+            .child(icon(Glyph::ArrowUpRight, 14.))
+            .child(div().flex_1())
+            .child(caption(counts)),
+    )
+    .child(row().child(meter(done, issues.len())))
+    .on_click(cx.listener(|app, _, window, cx| app.switch(Section::Tasks, None, window, cx)))
+}
+
+fn workload(issues: &[Issue]) -> Div {
+    let mut counts = std::collections::HashMap::new();
+    for issue in issues
+        .iter()
+        .filter(|issue| issue.status != IssueStatus::Done)
+    {
+        let name = issue
+            .assignee
+            .as_ref()
+            .map_or("Без исполнителя", |who| &who.display_name);
+        counts.entry(issue.assignee_id()).or_insert((name, 0)).1 += 1;
+    }
+    let mut people: Vec<_> = counts.into_values().collect();
+    people.sort_by_key(|&(name, n)| (std::cmp::Reverse(n), name));
+    let max = people.first().map_or(0, |&(_, n)| n);
+    column().when(!people.is_empty(), |this| {
+        this.mt_6()
+            .gap_3()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Загрузка"))
+            .children(people.into_iter().map(|(name, n)| {
+                row()
+                    .gap_3()
+                    .child(caption(name.to_owned()).w(relative(0.44)).truncate())
+                    .child(meter(n, max))
+                    .child(caption(n.to_string()))
+            }))
+    })
+}

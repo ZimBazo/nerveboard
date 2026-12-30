@@ -7,7 +7,7 @@ pub(super) enum AssigneePicker {
     Failed,
 }
 
-pub(super) fn issue_label(issue: &Issue) -> String {
+pub(crate) fn issue_label(issue: &Issue) -> String {
     let archive = if issue.archived {
         " · В архиве"
     } else {
