@@ -60,7 +60,7 @@ def held_view(ui, *, reopened):
     # PauseBlocks and DraftSaved are separate events. Wait for the latter.
     label = recovery.held_label(count, count, True)
     ui.ready(f'id:note-live-state label:"{label}"')
-    ui.ready('role:button id:local-draft label:"Скопировать черновик LiveNote"')
+    ui.ready('role:button id:local-draft label:"Скопировать черновик заметки"')
     state = recovery.held_observation(ui, ["" if reopened else TEXT], ids=["p"], tasks=[],
                                       pending=count, held=count, durable=True)
     reason = "Block queue held: recorded server refusal" if reopened else f"forbidden: {DENIED}"

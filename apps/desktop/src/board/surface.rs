@@ -243,7 +243,7 @@ impl Board {
             SyncState::Loading if empty => Some("Загружаем доску…"),
             SyncState::LoadFailed(_) if empty => Some("Не удалось загрузить доску"),
             SyncState::Ready if empty && self.can_edit() => {
-                Some("Нарисуйте что-нибудь или добавьте карточку задачи")
+                Some("Выберите инструмент или добавьте карточку задачи")
             }
             SyncState::Ready if empty => Some("На доске пока нет объектов"),
             _ => None,
@@ -258,6 +258,8 @@ impl Board {
             .overflow_hidden()
             .cursor(cursor)
             .track_focus(&self.focus)
+            .tab_stop(true)
+            .focus_visible(|canvas| canvas.border_1().border_color(cx.theme().ring))
             .on_key_down(cx.listener(|board, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     if board.gesture.take().is_none() {

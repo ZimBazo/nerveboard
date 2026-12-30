@@ -10,8 +10,7 @@ use gpui::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
-        avatar::Avatar,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -27,7 +26,7 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use self::roster::{Change, Person, Roster, Scope};
-use crate::ui::role_label;
+use crate::ui::{avatar, caption, role_label, tab, toolbar};
 
 pub(crate) struct AccessDenied;
 impl gpui::EventEmitter<AccessDenied> for People {}
@@ -215,21 +214,9 @@ impl People {
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let team = self.space.as_ref().map(|space| Scope::Team(space.id));
         let company = self.scope == Scope::Company;
-        h_flex()
-            .w_full()
-            .flex_none()
-            .gap_1()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        toolbar()
             .child(
-                Button::new("people-company")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::Building2))
-                    .label("Компания")
-                    .selected(company)
+                tab("people-company", "Компания", company)
                     .disabled(self.busy())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.scope != Scope::Company {
@@ -238,12 +225,7 @@ impl People {
                     })),
             )
             .child(
-                Button::new("people-team")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::Users))
-                    .label("Команда")
-                    .selected(!company)
+                tab("people-team", "Команда", !company)
                     .disabled(team.is_none() || self.busy())
                     .when(team.is_none(), |button| {
                         button.tooltip("Сначала выберите команду")
@@ -257,8 +239,9 @@ impl People {
                     })),
             )
             .child(div().flex_1())
+            .child(caption("Поиск"))
             .child(
-                div().w(px(248.)).min_w_0().child(
+                div().w(px(216.)).min_w_0().child(
                     Input::new(&self.search)
                         .id("people-search")
                         .small()
@@ -294,8 +277,8 @@ impl People {
         h_flex()
             .flex_none()
             .px_5()
-            .pt_5()
-            .pb_3()
+            .pt(px(32.))
+            .pb(px(16.))
             .gap_3()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -308,7 +291,7 @@ impl People {
                         div()
                             .id("people-scope")
                             .truncate()
-                            .text_lg()
+                            .text_size(px(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name.clone())
                             .tooltip(move |window, cx| {
@@ -318,6 +301,7 @@ impl People {
                     .child(
                         div()
                             .flex_none()
+                            .text_size(px(13.))
                             .text_color(cx.theme().muted_foreground)
                             .child(count),
                     ),
@@ -326,6 +310,7 @@ impl People {
                 div()
                     .w(rems(11.))
                     .flex_none()
+                    .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
                     .child(match self.scope {
                         Scope::Company => "Роль в компании",
@@ -350,11 +335,7 @@ impl People {
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.65))
             .hover(move |row| row.bg(hover))
-            .child(
-                Avatar::new()
-                    .name(user.display_name.clone())
-                    .with_size(px(34.)),
-            )
+            .child(avatar(&user.display_name, 32.))
             .child(
                 v_flex()
                     .id(SharedString::from(format!("people-contact-{}", user.id)))
@@ -490,7 +471,7 @@ impl Render for People {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = v_flex()
             .w_full()
-            .max_w(px(980.))
+            .max_w(px(864.))
             .flex_1()
             .min_h_0()
             .children(self.notice(cx));

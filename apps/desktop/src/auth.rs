@@ -156,6 +156,7 @@ impl Desktop {
         };
         self.user = None;
         self.settings = None;
+        self.return_focus = None;
         self.dialog = None;
         self.workspaces.clear();
         self.workspace = None;
@@ -179,8 +180,14 @@ impl Desktop {
         let register = self.auth.register;
         let field = |label: &'static str, input: Input| {
             column()
+                .flex_none()
                 .gap(px(6.))
-                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label),
+                )
                 .child(
                     input
                         .aria_label(label)
@@ -190,20 +197,24 @@ impl Desktop {
                 )
         };
         let form = column()
-            .w(px(354.))
-            .gap_3()
+            .w(px(340.))
+            .flex_none()
+            .py(px(32.))
+            .gap(px(16.))
             .child(
-                row().mb_2().gap_3().child(logo(38.)).child(
+                row().gap(px(8.)).child(logo(26.)).child(
                     div()
-                        .text_size(px(25.))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child("Nervboard"),
                 ),
             )
             .child(
                 div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family("Georgia")
+                    .text_size(px(32.))
+                    .line_height(px(42.))
+                    .mb(px(8.))
                     .child(if register {
                         "Создать аккаунт"
                     } else {
@@ -251,6 +262,8 @@ impl Desktop {
                 Button::new("login-submit")
                     .primary()
                     .large()
+                    .h(px(40.))
+                    .mt(px(4.))
                     .w_full()
                     .loading(self.busy)
                     .label(if register {
@@ -261,67 +274,68 @@ impl Desktop {
                     .on_click(cx.listener(|app, _, window, cx| app.authenticate(window, cx))),
             )
             .child(
+                row().justify_center().gap_1().child(
+                    Button::new("auth-mode")
+                        .ghost()
+                        .text_size(px(14.))
+                        .text_color(rgb(ACCENT))
+                        .disabled(self.busy)
+                        .label(if register {
+                            "Войти"
+                        } else {
+                            "Зарегистрироваться"
+                        })
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            let auth = &mut app.auth;
+                            auth.register = !auth.register;
+                            auth.password.update(cx, |p, cx| {
+                                p.set_masked(true, window, cx);
+                                p.set_value("", window, cx);
+                            });
+                            let first = if auth.register {
+                                &auth.name
+                            } else {
+                                &auth.email
+                            };
+                            window.focus(&first.focus_handle(cx), cx);
+                            app.error = None;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
                 row()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .pt(px(12.))
                     .justify_center()
-                    .gap_1()
-                    .child(caption(if register {
-                        "Уже есть аккаунт?"
-                    } else {
-                        "Нет аккаунта?"
-                    }))
                     .child(
-                        Button::new("auth-mode")
+                        Button::new("connection-settings")
                             .ghost()
                             .small()
-                            .text_color(rgb(ACCENT))
+                            .icon(icon(Glyph::Settings, 14.))
+                            .aria_expanded(self.auth.connection_open)
+                            .text_color(rgb(MUTED))
                             .disabled(self.busy)
-                            .label(if register {
-                                "Войти"
+                            .label(if self.auth.connection_open {
+                                "Скрыть настройки подключения"
                             } else {
-                                "Зарегистрироваться"
+                                "Настройки подключения"
                             })
                             .on_click(cx.listener(|app, _, window, cx| {
                                 let auth = &mut app.auth;
-                                auth.register = !auth.register;
-                                auth.password.update(cx, |p, cx| {
-                                    p.set_masked(true, window, cx);
-                                    p.set_value("", window, cx);
-                                });
-                                let first = if auth.register {
+                                auth.connection_open = !auth.connection_open;
+                                let field = if auth.connection_open {
+                                    &auth.server
+                                } else if auth.register {
                                     &auth.name
                                 } else {
                                     &auth.email
                                 };
-                                window.focus(&first.focus_handle(cx), cx);
-                                app.error = None;
+                                window.focus(&field.focus_handle(cx), cx);
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(
-                Button::new("connection-settings")
-                    .ghost()
-                    .small()
-                    .text_color(rgb(MUTED))
-                    .disabled(self.busy)
-                    .label(if self.auth.connection_open {
-                        "Скрыть настройки подключения"
-                    } else {
-                        "Настройки подключения"
-                    })
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        let auth = &mut app.auth;
-                        auth.connection_open = !auth.connection_open;
-                        let field = if auth.connection_open {
-                            &auth.server
-                        } else if auth.register {
-                            &auth.name
-                        } else {
-                            &auth.email
-                        };
-                        window.focus(&field.focus_handle(cx), cx);
-                        cx.notify();
-                    })),
             )
             .when(self.auth.connection_open, |this| {
                 this.child(field(
@@ -329,20 +343,15 @@ impl Desktop {
                     Input::new(&self.auth.server).id("login-server"),
                 ))
             });
-        column()
-            .size_full()
-            .justify_center()
-            .items_center()
-            .bg(rgb(PANEL))
-            .child(
-                div()
-                    .rounded(px(16.))
-                    .bg(rgb(PAPER))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .shadow_sm()
-                    .p(px(32.))
-                    .child(form),
-            )
+        column().size_full().child(
+            column()
+                .id("auth-form")
+                .size_full()
+                .overflow_y_scroll()
+                .items_center()
+                .child(div().flex_1())
+                .child(form)
+                .child(div().flex_1()),
+        )
     }
 }

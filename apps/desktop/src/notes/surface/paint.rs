@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 pub(super) const LINE_HEIGHT: Pixels = px(26.);
 pub(super) const TASK_WIDTH: Pixels = px(28.);
-pub(super) const HANDLE: Pixels = px(30.);
+pub(in crate::notes) const HANDLE: Pixels = px(30.);
 const GAP: Pixels = px(8.);
 const BODY_SIZE: Pixels = px(16.);
 const GUTTER: Pixels = px(34.); // 26 px target and an 8 px gap before the text
@@ -356,8 +356,9 @@ fn handle(row: usize, selected: bool, writable: bool, show_tooltip: bool) -> Any
         .size(LINE_HEIGHT)
         .rounded(px(4.))
         .text_color(rgb(if selected { ACCENT } else { MUTED }))
-        .hover(|this| this.bg(rgb(TINT)).text_color(rgb(INK)))
-        .child(icon(Glyph::GripVertical, 16.))
+        .when(!selected, |this| this.opacity(0.48))
+        .hover(|this| this.opacity(1.).bg(rgb(TINT)).text_color(rgb(INK)))
+        .child(icon(Glyph::GripVertical, 14.))
         .into_any_element()
 }
 

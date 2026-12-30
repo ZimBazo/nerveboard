@@ -45,7 +45,8 @@ impl Local {
         } else {
             "Папка с локальными Wasm-модами"
         };
-        let hint = "Разрешения сохраняются сразу. Отчёты запускаются вручную в разделе «Инструменты → Моды».";
+        let hint =
+            "Разрешения сохраняются сразу. Запускайте отчёты в разделе «Инструменты → Моды».";
         let empty = "Моды не найдены. Выберите папку с подпапками пакетов.";
         column()
             .gap_3()
@@ -53,15 +54,18 @@ impl Local {
             .child(
                 Input::new(&self.path)
                     .id("mods-path")
+                    .aria_label(source)
                     .disabled(fixed || busy),
             )
             .child(
                 row()
                     .gap_2()
+                    .flex_wrap()
                     .when(!fixed, |this| {
                         this.child(
                             Button::new("mods-choose")
                                 .small()
+                                .ghost()
                                 .label("Выбрать папку…")
                                 .disabled(busy)
                                 .on_click(
@@ -71,6 +75,7 @@ impl Local {
                         .child(
                             Button::new("mods-apply")
                                 .small()
+                                .primary()
                                 .label("Применить путь")
                                 .disabled(busy)
                                 .on_click(cx.listener(|app, _, window, cx| {
@@ -88,6 +93,7 @@ impl Local {
                     .child(
                         Button::new("mods-refresh")
                             .small()
+                            .ghost()
                             .label("Обновить каталог")
                             .disabled(busy)
                             .on_click(
@@ -221,10 +227,7 @@ impl Local {
                                 .min_w_0()
                                 .flex_1()
                                 .child(div().truncate().child(title))
-                                .child(
-                                    caption("Черновик LiveNote · SQLite notes-v1".to_owned())
-                                        .truncate(),
-                                ),
+                                .child(caption("Личный черновик на этом устройстве").truncate()),
                         )
                         .child(
                             Button::new(("draft-reveal", i))

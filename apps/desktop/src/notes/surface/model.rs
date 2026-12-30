@@ -180,7 +180,7 @@ impl Input {
                 != self.state.blocks.as_ref().map(|state| state.displayed)
                 && self.composition.is_some()
             {
-                self.warning = Some("Заметка изменилась во время IME. Ввод не отправлен; скопируйте черновик и вернитесь к заметке.".into());
+                self.warning = Some("Пока вы вводили текст, заметка изменилась. Скопируйте ввод перед возвратом к заметке.".into());
             }
             self.state = next;
         } else {
@@ -256,7 +256,7 @@ impl Input {
             // Only the active marked range can commit its original anchored intent.
             if range != composition.marked {
                 self.warning = Some(
-                    "IME изменил диапазон. Скопируйте черновик перед возвратом к заметке.".into(),
+                    "Место вставки изменилось. Скопируйте ввод перед возвратом к заметке.".into(),
                 );
             }
             let command = with_text(composition.command, text);
@@ -265,8 +265,10 @@ impl Input {
             match self.command(range.clone(), text, live) {
                 Ok(command) => self.displayed().ok().map(|displayed| (displayed, command)),
                 Err(_) => {
-                    self.warning =
-                        Some("Диапазон устарел. Ввод не отправлен; скопируйте черновик.".into());
+                    self.warning = Some(
+                        "Выделенный текст изменился. Скопируйте ввод перед возвратом к заметке."
+                            .into(),
+                    );
                     None
                 }
             }
@@ -274,7 +276,8 @@ impl Input {
             None
         };
         if self.projection.replace(range.clone(), text).is_err() {
-            self.warning = Some("Недопустимая граница UTF-16; правка не отправлена.".into());
+            self.warning =
+                Some("Не удалось определить границу символа. Правка не отправлена.".into());
             return;
         }
         let caret = range.start + text.encode_utf16().count();
@@ -287,7 +290,12 @@ impl Input {
         {
             match live.command(displayed, command) {
                 Ok(state) => self.adopt(state),
-                Err(_) => self.warning = Some("Правка не принята (устаревший диапазон, лимит или доступ). Скопируйте черновик перед возвратом к заметке.".into()),
+                Err(_) => {
+                    self.warning = Some(
+                        "Не удалось применить правку. Скопируйте ввод перед возвратом к заметке."
+                            .into(),
+                    )
+                }
             }
         }
     }
@@ -304,7 +312,10 @@ impl Input {
                 true
             }
             Err(_) => {
-                self.warning = Some("Действие не принято (устаревший диапазон, лимит или доступ). Скопируйте черновик перед возвратом к заметке.".into());
+                self.warning = Some(
+                    "Не удалось выполнить действие. Скопируйте ввод перед возвратом к заметке."
+                        .into(),
+                );
                 false
             }
         }
@@ -431,7 +442,7 @@ impl Input {
             });
         } else if self.marked() != Some(range.clone()) {
             self.warning =
-                Some("IME изменил диапазон. Ввод не отправлен; скопируйте черновик.".into());
+                Some("Место вставки изменилось. Скопируйте ввод перед возвратом к заметке.".into());
             return;
         }
         if self.projection.replace(range.clone(), text).is_err() {

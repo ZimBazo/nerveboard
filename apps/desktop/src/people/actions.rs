@@ -176,7 +176,7 @@ impl People {
         };
         let mut contact = format!("{} · {}", user.display_name, user.email);
         if matches!(edit.change, Change::Transfer) {
-            contact = format!("{contact} — новый владелец");
+            contact = format!("{contact} (новый владелец)");
         }
         let description = format!("{contact}\n{area} «{}»\n\n{}", self.name(), edit.effect());
         let view = cx.weak_entity();
@@ -235,14 +235,17 @@ impl People {
                     }
                     Outcome::Changed(member) => {
                         let role = role_label(member.role);
-                        (Some(member), format!("{email} — новая роль «{role}»."))
+                        (
+                            Some(member),
+                            format!("Для {email} назначена роль «{role}»."),
+                        )
                     }
                     Outcome::Removed => {
                         let text = match edit.scope {
                             Scope::Company => {
-                                format!("{email} — доступ к компании и всем её командам закрыт.")
+                                format!("Для {email} закрыт доступ к компании и всем её командам.")
                             }
-                            Scope::Team(_) => format!("{email} — доступ к команде закрыт."),
+                            Scope::Team(_) => format!("Для {email} закрыт доступ к команде."),
                         };
                         (None, text)
                     }

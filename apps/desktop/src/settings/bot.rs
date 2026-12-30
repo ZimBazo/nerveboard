@@ -6,7 +6,7 @@ use crate::{
     tools::Tools,
 };
 use gpui_kit::component::{
-    Selectable, Sizable,
+    Sizable,
     input::{Input, InputEvent, InputState},
 };
 use nerveboard_nervbot::NervBot;
@@ -150,10 +150,7 @@ impl Form {
             .gap_2()
             .child(row().gap_2().flex_wrap().children(presets.into_iter().map(
                 |(id, label, addr)| {
-                    Button::new(id)
-                        .small()
-                        .label(label)
-                        .selected(id == selected)
+                    tab(id, label, id == selected)
                         .disabled(busy)
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if let Some(s) = &app.settings {
@@ -168,20 +165,35 @@ impl Form {
                 },
             )))
             .child(caption("Адрес API модели · OpenAI Chat Completions"))
-            .child(Input::new(&self.url).id("bot-url").disabled(busy))
+            .child(
+                Input::new(&self.url)
+                    .id("bot-url")
+                    .aria_label("Адрес API модели")
+                    .disabled(busy),
+            )
             .child(caption(if matches {
                 "API-ключ · сохранён в Keychain"
             } else {
                 "API-ключ"
             }))
-            .child(Input::new(&self.key).id("bot-key").disabled(busy))
+            .child(
+                Input::new(&self.key)
+                    .id("bot-key")
+                    .aria_label("API-ключ")
+                    .disabled(busy),
+            )
             .child(
                 row()
                     .justify_between()
                     .child(caption("Модель"))
                     .child(button("bot-models", "Получить модели", Action::Models)),
             )
-            .child(Input::new(&self.model).id("bot-model").disabled(busy))
+            .child(
+                Input::new(&self.model)
+                    .id("bot-model")
+                    .aria_label("Модель")
+                    .disabled(busy),
+            )
             .when(!self.choices.is_empty(), |this| {
                 this.child(
                     column()

@@ -5,7 +5,7 @@ use gpui::{App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         clipboard::Clipboard,
         h_flex,
@@ -78,31 +78,18 @@ impl Tools {
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
-        let tabs = [
-            (Tab::NervBot, "NervBot", IconName::Bot),
-            (Tab::Mods, "Моды", IconName::Puzzle),
-        ];
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(tabs.into_iter().map(|(tab, label, icon)| {
-                Button::new(label)
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(icon))
-                    .label(label)
-                    .selected(self.tab == tab)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        let tabs = [(Tab::NervBot, "NervBot"), (Tab::Mods, "Моды")];
+        crate::ui::toolbar()
+            .children(tabs.into_iter().map(|(tab, label)| {
+                crate::ui::tab(label, label, self.tab == tab).on_click(cx.listener(
+                    move |this, _, window, cx| {
                         this.tab = tab;
                         if tab == Tab::Mods && matches!(this.catalog, Catalog::Unloaded) {
                             this.reload_mods(window, cx);
                         }
                         cx.notify();
-                    }))
+                    },
+                ))
             }))
             .child(div().flex_1())
             .when(self.tab == Tab::Mods, |bar| {
@@ -131,7 +118,7 @@ impl Render for Tools {
                     .flex_1()
                     .min_h_0()
                     .items_center()
-                    .child(content.w_full().max_w(px(808.)).flex_none().p_6())
+                    .child(content.w_full().max_w(px(760.)).flex_none().px_6().py_8())
                     .overflow_y_scrollbar()
                     .id(id),
             )

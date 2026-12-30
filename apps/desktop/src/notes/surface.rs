@@ -15,6 +15,7 @@ pub(super) use groups::GroupAction;
 use model::Input;
 use nerveboard_live::LiveNote;
 use nerveboard_live::{BlockAnchor, BlockCommand, BlockKind, DisplayedRevision};
+pub(super) use paint::HANDLE;
 use std::{ops::Range, time::Duration};
 use uuid::Uuid;
 
@@ -213,6 +214,10 @@ impl BlockSurface {
 
     pub(crate) fn has_unsubmitted_input(&self) -> bool {
         self.input.marked().is_some() || self.input.warning.is_some()
+    }
+
+    pub(super) fn composing(&self) -> bool {
+        self.input.marked().is_some() && self.input.warning.is_none()
     }
 
     pub(crate) fn copy_text(&self) -> String {
@@ -923,6 +928,7 @@ impl Render for BlockSurface {
                 "BlockSurface"
             })
             .track_focus(&self.focus)
+            .tab_stop(true)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
                 this.copy_selection(cx);
@@ -1034,10 +1040,6 @@ impl Render for BlockSurface {
                     }
                 }),
             )
-            .when(
-                !self.input.can_write() && self.input.warning.is_none(),
-                |this| this.child(caption("Только чтение / ввод недоступен")),
-            )
             .when_some(self.input.warning.as_ref(), |this, message| {
                 this.child(warning(message)).child(
                     row()
@@ -1045,7 +1047,7 @@ impl Render for BlockSurface {
                         .child(
                             Button::new("copy-block-draft")
                                 .small()
-                                .label("Скопировать UI-черновик")
+                                .label("Скопировать ввод")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         this.copy_text(),

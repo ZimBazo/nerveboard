@@ -98,11 +98,10 @@ impl Board {
         let theme = cx.theme();
         let unit = |n: f32| px(n * self.camera.zoom);
         let card = column()
-            .rounded(unit(8.))
+            .rounded(unit(6.))
             .border_1()
             .border_color(color)
             .bg(theme.background)
-            .shadow_sm()
             .overflow_hidden()
             .px(unit(11.))
             .py(unit(8.))
@@ -142,7 +141,7 @@ impl Board {
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
+                        .text_color(theme.muted_foreground)
                         .child(issue.key.clone()),
                 )
                 .child(div().size(unit(6.)).rounded_full().bg(dot))
@@ -151,6 +150,7 @@ impl Board {
         .child(
             div()
                 .text_size(unit(13.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .line_height(unit(17.))
                 .line_clamp(2)
                 .text_color(theme.foreground)
@@ -161,7 +161,7 @@ impl Board {
 
 impl Camera {
     fn paint_grid(self, window: &mut Window, cx: &App) {
-        let spacing = 24. * self.zoom;
+        let spacing = 32. * self.zoom;
         let step = if spacing < 12. {
             spacing * 4.
         } else if spacing < 20. {
@@ -170,7 +170,7 @@ impl Camera {
             spacing
         };
         let start = self.bounds.origin + self.pan.map(|x| px(x.as_f32().rem_euclid(step)));
-        let color = cx.theme().muted_foreground.opacity(0.26);
+        let color = cx.theme().muted_foreground.opacity(0.22);
         let mut y = start.y;
         while y < self.bounds.bottom() {
             let mut x = start.x;

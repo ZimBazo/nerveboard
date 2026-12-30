@@ -24,6 +24,7 @@ use nerveboard_core::{
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
+use crate::ui;
 use editor::Editor;
 
 const STATUSES: [IssueStatus; 4] = [
@@ -312,30 +313,19 @@ impl Tasks {
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let disabled = self.busy() || self.editor.is_some();
-        h_flex()
-            .flex_none()
-            .flex_wrap()
+        ui::toolbar()
             .justify_between()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 h_flex().gap_1().children(
                     [
-                        (View::Board, "Канбан", IconName::Kanban),
-                        (View::Roadmap, "Дорожная карта", IconName::ChartNoAxesGantt),
-                        (View::Archive, "Архив задач", IconName::Archive),
+                        (View::Board, "Канбан"),
+                        (View::Roadmap, "Дорожная карта"),
+                        (View::Archive, "Архив задач"),
                     ]
                     .into_iter()
-                    .map(|(view, name, icon)| {
-                        Button::new(name)
-                            .ghost()
-                            .small()
-                            .icon(icon)
-                            .label(name)
-                            .selected(view == self.view)
+                    .map(|(view, name)| {
+                        ui::tab(name, name, view == self.view)
+                            .disabled(self.editor.is_some())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.view = view;
                                 cx.notify();
@@ -347,11 +337,7 @@ impl Tasks {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("tasks-refresh")
-                            .small()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .tooltip("Обновить задачи")
+                        ui::icon_button("tasks-refresh", IconName::RefreshCw, "Обновить задачи")
                             .loading(self.busy() && self.editor.is_none())
                             .disabled(disabled)
                             .on_click(
@@ -362,7 +348,6 @@ impl Tasks {
                         row.child(
                             Button::new("tasks-create")
                                 .primary()
-                                .small()
                                 .icon(IconName::Plus)
                                 .label("Новая задача")
                                 .disabled(disabled)

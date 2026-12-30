@@ -2,7 +2,7 @@ use super::*;
 use chrono::Duration;
 use gpui::relative;
 
-const DETAILS: f32 = 272.;
+const DETAILS: f32 = 300.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Schedule {
@@ -80,15 +80,13 @@ impl Scale {
                 div()
                     .absolute()
                     .top(relative(0.5))
-                    .mt(px(-10.))
-                    .h(px(20.))
+                    .mt(px(-6.))
+                    .h(px(12.))
                     .left(relative(left))
                     .w(relative(width))
                     .min_w(px(6.))
-                    .rounded(px(4.))
-                    .bg(color.opacity(0.3))
-                    .border_l_2()
-                    .border_color(color)
+                    .rounded(px(3.))
+                    .bg(color)
             }
         }
     }
@@ -114,9 +112,12 @@ impl Scale {
                     .when(header, |cell| {
                         cell.text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .when(current, |cell| cell.text_color(cx.theme().primary))
+                            .when(current, |cell| {
+                                cell.text_color(cx.theme().primary)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
                             .child(short_date(day, day.year()))
-                            .child(div().text_size(px(10.)).child(day.year().to_string()))
+                            .child(div().text_size(px(11.)).child(day.year().to_string()))
                     })
             }))
             .when((0.0..1.0).contains(&now) && !header, |grid| {
@@ -157,7 +158,7 @@ impl Tasks {
                 .flex_none()
                 .w(px(DETAILS))
                 .gap_2()
-                .px_4()
+                .px_5()
                 .text_sm()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .child(
@@ -176,7 +177,7 @@ impl Tasks {
                     .h(px(50.))
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().muted.opacity(0.4))
+                    .bg(cx.theme().muted)
                     .child(section("По датам", scheduled.len()))
                     .child(scale.grid(today, true, cx)),
             );
@@ -192,7 +193,7 @@ impl Tasks {
                     section("Без сроков", pending.len())
                         .w_full()
                         .h(px(44.))
-                        .bg(cx.theme().muted.opacity(0.4))
+                        .bg(cx.theme().muted)
                         .border_b_1()
                         .border_color(cx.theme().border),
                 )
@@ -205,14 +206,15 @@ impl Tasks {
         if self.issues.iter().all(|issue| issue.archived) {
             rows = rows.child(
                 v_flex()
-                    .p_5()
+                    .flex_1()
+                    .justify_center()
                     .gap_2()
                     .items_center()
                     .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(IconName::Calendar).large())
-                    .child("Пока нет задач")
-                    .when(self.can_write, |empty| {
-                        empty.child("Создайте задачу и укажите дату начала или срок.")
+                    .child(if self.can_write {
+                        "Создайте задачу и укажите дату начала или срок."
+                    } else {
+                        "Активных задач пока нет"
                     }),
             );
         }
@@ -230,8 +232,9 @@ impl Tasks {
             .min_h_0()
             .when(self.issues.iter().all(|issue| !issue.archived), |empty| {
                 empty.child(
-                    div()
-                        .p_5()
+                    h_flex()
+                        .flex_1()
+                        .justify_center()
                         .text_color(cx.theme().muted_foreground)
                         .child("Архив задач пуст"),
                 )
@@ -252,28 +255,27 @@ impl Tasks {
         cx: &Context<Self>,
     ) -> impl IntoElement + ParentElement {
         let id = issue.id;
-        let hover = cx.theme().muted.opacity(0.6);
-        h_flex()
-            .id(id)
-            .role(gpui::Role::Button)
-            .aria_label(assignee::issue_label(issue))
+        ui::control(id, assignee::issue_label(issue))
+            .flex()
+            .items_center()
             .test_support()
-            .focusable()
             .tab_stop(!self.busy() && self.editor.is_none())
-            .h(px(if issue.assignee.is_some() { 70. } else { 58. }))
+            .h(px(if issue.assignee.is_some() { 84. } else { 64. }))
             .flex_none()
+            .border_0()
             .border_b_1()
             .border_color(cx.theme().border)
-            .cursor_pointer()
-            .hover(move |row| row.bg(hover))
+            .focus_visible(|row| row.border_color(cx.theme().ring).bg(cx.theme().selection))
+            .hover(|row| row.bg(cx.theme().muted))
+            .active(|row| row.bg(cx.theme().selection))
             .on_click(cx.listener(move |this, _, window, cx| this.open_issue(id, window, cx)))
             .child(
                 v_flex()
-                    .px_4()
+                    .px_5()
                     .gap_1()
                     .min_w_0()
                     .when(
-                        issue.due_date.is_some() || issue.start_date.is_some(),
+                        !issue.archived && (issue.due_date.is_some() || issue.start_date.is_some()),
                         |details| details.flex_none().w(px(DETAILS)),
                     )
                     .child(
@@ -285,7 +287,12 @@ impl Tasks {
                             .child(issue.key.clone())
                             .children(date_label(issue, today, cx)),
                     )
-                    .child(div().truncate().child(issue.title.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(issue.title.clone()),
+                    )
                     .when_some(issue.assignee.as_ref(), |row, assignee| {
                         row.child(assignee::assignee_line("roadmap-assignee", assignee, cx))
                     }),

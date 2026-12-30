@@ -120,6 +120,7 @@ impl Editor {
         Button::new("create-note-issue")
             .small()
             .ghost()
+            .icon(crate::ui::icon(crate::ui::Glyph::Plus, 15.))
             .label(label)
             .tooltip("Создать задачу из выделенного текста")
             .disabled(

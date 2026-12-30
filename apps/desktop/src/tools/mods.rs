@@ -130,7 +130,7 @@ impl Tools {
         let panel = v_flex().gap_4().child(
             v_flex()
                 .gap_1()
-                .child(heading("Отчёты по задачам").text_size(px(18.)))
+                .child(heading("Отчёты по задачам").text_size(px(22.)))
                 .child(note(
                     format!(
                         "Моды выполняются локально и могут только читать задачи пространства «{}».",

@@ -44,15 +44,12 @@ impl Tasks {
         });
         let mut field = v_flex()
             .gap_1p5()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Ответственный"),
-            )
+            .child(ui::caption("Ответственный").font_weight(FontWeight::MEDIUM))
             .child(
                 Button::new("task-assignee")
                     .label(display.to_owned())
+                    .dropdown_caret(true)
+                    .aria_expanded(matches!(editor.assignee_picker, AssigneePicker::Open(_)))
                     .disabled(self.busy())
                     .loading(matches!(
                         editor.assignee_picker,

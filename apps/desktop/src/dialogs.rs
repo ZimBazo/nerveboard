@@ -1,7 +1,7 @@
 use gpui::{prelude::*, *};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
-    Disableable, FocusTrapElement, Selectable, Sizable,
+    Disableable, FocusTrapElement,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
@@ -69,12 +69,6 @@ impl Desktop {
         if self.busy || (!form.members() && !self.can_leave(cx)) {
             return;
         }
-        let placeholder = match form {
-            Form::Page | Form::RenamePage(_) => "Заголовок заметки",
-            Form::Workspace => "Название компании или команды",
-            Form::Space => "Название проекта или команды",
-            _ => "Электронная почта",
-        };
         let actor = if form == Form::SpaceMembers {
             self.space.as_ref().map(|s| s.role)
         } else {
@@ -93,17 +87,16 @@ impl Desktop {
             }
             _ => String::new(),
         };
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .default_value(title)
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
         cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 app.submit(window, cx);
             }
         })
         .detach();
+        if self.dialog.is_none() {
+            self.return_focus = window.focused(cx);
+        }
         if form == Form::SwitchWorkspace
             || matches!(form, Form::ArchivePage(_))
             || (form.members() && !actor.can_manage())
@@ -158,7 +151,9 @@ impl Desktop {
         self.dialog = None;
         self.settings = None;
         self.error = None;
-        if self.section == crate::shell::Section::Notes
+        if let Some(trigger) = self.return_focus.take().filter(|f| f.is_rendered(window)) {
+            window.focus(&trigger, cx);
+        } else if self.section == crate::shell::Section::Notes
             && let Some(editor) = &self.editor
         {
             window.focus(&editor.focus_handle(cx), cx);
@@ -193,10 +188,7 @@ impl Desktop {
             100
         };
         if value.chars().count() > limit {
-            return self.fail(
-                format!("Максимальная длина названия — {limit} символов."),
-                cx,
-            );
+            return self.fail(format!("Сократите название до {limit} символов."), cx);
         }
         if !self.can_leave(cx) {
             return;
@@ -208,7 +200,7 @@ impl Desktop {
                 cx,
                 async move { client.create_workspace(&value).await },
                 |app, workspace, window, cx| {
-                    app.dialog = None;
+                    app.dismiss(window, cx);
                     app.workspaces.push(workspace.clone());
                     app.workspace = Some(workspace);
                     app.spaces.clear();
@@ -224,7 +216,7 @@ impl Desktop {
                     cx,
                     async move { client.create_space(id, &value).await },
                     |app, space, window, cx| {
-                        app.dialog = None;
+                        app.dismiss(window, cx);
                         app.spaces.push(space.clone());
                         app.set_space(Some(space), vec![], window, cx);
                     },
@@ -239,7 +231,7 @@ impl Desktop {
                     cx,
                     async move { client.create_page(id, &value).await },
                     |app, page, window, cx| {
-                        app.dialog = None;
+                        app.dismiss(window, cx);
                         app.pages.push(page.clone());
                         app.open_page(page, window, cx);
                     },
@@ -366,12 +358,12 @@ impl Desktop {
     pub fn modal(&self, dialog: &Dialog, cx: &Context<Self>) -> impl IntoElement + use<> {
         let form = dialog.form;
         let panel = column()
-            .w(px(466.))
-            .gap_4()
-            .p_5()
+            .w(px(if form.members() { 500. } else { 432. }))
+            .gap(px(20.))
+            .p(px(24.))
             .bg(rgb(PAPER))
-            .rounded(px(13.))
-            .shadow_lg()
+            .rounded(px(12.))
+            .shadow_md()
             .child(
                 row()
                     .justify_between()
@@ -395,14 +387,33 @@ impl Desktop {
                 _ if form.members() => this.child(self.member_form(dialog, cx)),
                 _ => this
                     .when(matches!(form, Form::ArchivePage(_)), |this| {
-                        this.child(caption("Заметка будет доступна в архиве для чтения."))
+                        this.child(
+                            column()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(dialog.input.read(cx).value()),
+                                )
+                                .child(caption(
+                                    "В архиве заметку можно прочитать. Текст и ссылки сохранятся.",
+                                )),
+                        )
                     })
                     .when(!matches!(form, Form::ArchivePage(_)), |this| {
+                        let label = match form {
+                            Form::Workspace => "Название компании или команды",
+                            Form::Space => "Название проекта или команды",
+                            _ => "Заголовок заметки",
+                        };
                         this.child(
-                            Input::new(&dialog.input)
-                                .id("create-name")
-                                .readonly(self.busy)
-                                .aria_label("Название"),
+                            column().gap(px(6.)).child(caption(label)).child(
+                                Input::new(&dialog.input)
+                                    .id("create-name")
+                                    .readonly(self.busy)
+                                    .aria_label(label),
+                            ),
                         )
                     })
                     .child(
@@ -445,7 +456,7 @@ impl Desktop {
             .inset_0()
             .occlude()
             .justify_center()
-            .bg(rgba(0x17193750))
+            .bg(rgba(SCRIM))
             .child(panel)
     }
 
@@ -518,6 +529,7 @@ impl Desktop {
             })
             .when(dialog.actor.can_manage(), |this| {
                 this.child(caption(hint))
+                    .child(caption("Электронная почта"))
                     .child(
                         row()
                             .gap_2()
@@ -525,6 +537,7 @@ impl Desktop {
                                 div().flex_1().child(
                                     Input::new(&dialog.input)
                                         .id("member-email")
+                                        .aria_label("Электронная почта")
                                         .readonly(self.busy),
                                 ),
                             )
@@ -544,10 +557,7 @@ impl Desktop {
                                 .into_iter()
                                 .filter(|r| dialog.actor.can_manage_role(*r))
                                 .map(|role| {
-                                    Button::new(role.as_str())
-                                        .small()
-                                        .label(role_label(role))
-                                        .selected(dialog.role == role)
+                                    tab(role.as_str(), role_label(role), dialog.role == role)
                                         .disabled(self.busy)
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             if let Some(dialog) = &mut app.dialog {
@@ -562,7 +572,7 @@ impl Desktop {
             .child(
                 column()
                     .id("members")
-                    .max_h(px(214.))
+                    .max_h(px(176.))
                     .overflow_y_scroll()
                     .children(dialog.members.iter().map(|member| {
                         row()

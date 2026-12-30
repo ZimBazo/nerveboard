@@ -26,7 +26,7 @@ FINAL = "А" + BASE + "Б"
 GAPS = ("Process restart here is acknowledged-only; ACK loss, refusal and resolution have separate scripts.",)
 FIXTURE_FORMAT = "native-oversized-undo-v1"
 FIXTURE_SHA256 = "790649c61caf4243cd4ac836ea0b0511e8f2bdd7bef741f1157309a72d0653e9"
-OVERSIZED_WARNING = "UI-ввод не сохранён · черновик только в памяти"
+OVERSIZED_WARNING = "Ввод не сохранён · текст только в памяти"
 MAX_UPDATE_BYTES = 256 * 1024
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_WS_BYTES = 4 * MAX_UPDATE_BYTES + 1024
@@ -126,7 +126,7 @@ def read_observation(ui):
 
 def held_label(pending, held, durable):
     status = "на диске" if durable else "в памяти"
-    return f"Не готов · Нет связи · очередь {pending} · удержано {held} · draft: {status}"
+    return f"Не готов · Нет связи · очередь {pending} · удержано {held} · черновик: {status}"
 
 
 def held_observation(ui, texts, *, ids, tasks, pending, held, durable):
@@ -348,7 +348,7 @@ def oversized_undo(a, b, snapshot, large_texts, *, ids, seeded):
     copy = a.element("id:copy-block-draft")
     reset = a.element("id:reset-block-draft")
     warning = a.element("id:note-sync-status")["label"]
-    if (warning != OVERSIZED_WARNING or copy.get("label") != "Скопировать UI-черновик"
+    if (warning != OVERSIZED_WARNING or copy.get("label") != "Скопировать ввод"
             or reset.get("label") != "Вернуться к заметке"):
         raise RuntimeError("Expected the Russian copy-draft and return-to-note warning controls")
     refused = read_observation(a)

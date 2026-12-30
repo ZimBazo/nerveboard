@@ -186,7 +186,7 @@ impl Tools {
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(heading("Спросить о задачах").text_size(px(18.)))
+                        .child(heading("Спросить о задачах").text_size(px(22.)))
                         .when(!self.space.role.can_write(), |row| {
                             row.child(note("Только чтение", cx))
                         }),
@@ -272,7 +272,7 @@ impl Tools {
             ("Как подключить", IconName::ChevronDown)
         };
         let toggle = Button::new("nervbot-connect-help")
-            .primary()
+            .ghost()
             .icon(Icon::new(icon))
             .label(label)
             .aria_expanded(expanded)
@@ -283,19 +283,16 @@ impl Tools {
                 }
             }));
         v_flex()
-            .items_center()
             .gap_3()
-            .child(Icon::new(IconName::Bot).mt_8().size(px(38.)).text_color(cx.theme().primary))
             .child(heading("NervBot не подключён").text_size(px(22.)))
             .child(
                 div()
-                    .max_w(px(416.))
-                    .text_center()
+                    .max_w(px(540.))
                     .line_height(px(21.))
                     .text_color(cx.theme().muted_foreground)
                     .child(description),
             )
-            .child(toggle)
+            .child(h_flex().child(toggle))
             .when(expanded, |panel| {
                 panel.child(
                     v_flex()

@@ -44,9 +44,11 @@ impl Tasks {
             .flex()
             .flex_none()
             .size_full()
-            .min_w(px(956.))
-            .gap_3()
-            .p_4()
+            .min_w(px(720.))
+            .gap_2()
+            .px_3()
+            .pt_3()
+            .bg(cx.theme().muted)
             .children(STATUSES.into_iter().enumerate().map(|(i, status)| {
                 let issues = self
                     .issues
@@ -61,9 +63,9 @@ impl Tasks {
                 let header = h_flex()
                     .flex_none()
                     .h(px(40.))
-                    .gap_2()
-                    .pl_3()
-                    .pr_1()
+                    .gap_1p5()
+                    .px_1()
+                    .text_size(px(13.))
                     .child(status_mark(&status, cx))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                     .child(
@@ -79,6 +81,7 @@ impl Tasks {
                                 .small()
                                 .ghost()
                                 .icon(IconName::Plus)
+                                .accessibility_label(format!("Добавить в «{label}»"))
                                 .tooltip(format!("Добавить в «{label}»"))
                                 .disabled(!interactive)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -92,10 +95,9 @@ impl Tasks {
                     .min_w_0()
                     .h_full()
                     .min_h_0()
-                    .rounded(cx.theme().radius_lg)
-                    .bg(cx.theme().muted.opacity(0.55))
+                    .rounded(cx.theme().radius)
                     .border_1()
-                    .border_color(cx.theme().border.opacity(0.5))
+                    .border_color(gpui::transparent_black())
                     .when(interactive, |column| {
                         column
                             .drag_over::<DraggedIssue>(move |style, _, _, _| {
@@ -111,18 +113,11 @@ impl Tasks {
                             .flex_1()
                             .min_h_0()
                             .gap_2()
-                            .px_2()
+                            .px_1()
                             .pb_2()
                             .children(issues.map(|issue| self.card(issue, today, cx)))
                             .when(count == 0, |column| {
-                                column.child(
-                                    div()
-                                        .text_center()
-                                        .text_xs()
-                                        .py_4()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("Нет задач"),
-                                )
+                                column.child(div().mx_1().h_px().bg(cx.theme().border))
                             })
                             .overflow_y_scrollbar()
                             .id(("task-cards", i)),
@@ -142,12 +137,27 @@ impl Tasks {
                     .track_scroll(&self.board_scroll)
                     .child(columns),
             )
+            .when(self.issues.iter().all(|issue| issue.archived), |area| {
+                area.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(gpui::relative(0.4))
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if self.can_write {
+                            "Нажмите плюс в нужном столбце, чтобы создать первую задачу."
+                        } else {
+                            "Активных задач пока нет"
+                        }),
+                )
+            })
             .horizontal_scrollbar(&self.board_scroll)
     }
 
     fn card(&self, issue: &Issue, today: NaiveDate, cx: &Context<Self>) -> impl IntoElement {
         let id = issue.id;
-        let hover = cx.theme().muted_foreground.opacity(0.55);
         let title = SharedString::from(issue.title.clone());
         let text = StyledText::new(title.clone());
         let layout = text.layout().clone();
@@ -158,24 +168,20 @@ impl Tasks {
                     .build(window, cx)
             })
         });
-        v_flex()
-            .id(id)
-            .role(gpui::Role::Button)
-            .aria_label(assignee::issue_label(issue))
+        ui::control(id, assignee::issue_label(issue))
+            .flex()
+            .flex_col()
             .test_support()
-            .focusable()
             .tab_stop(!self.busy() && self.editor.is_none())
-            .focus_visible(|card| card.border_color(cx.theme().ring))
             .flex_none()
             .min_w_0()
-            .gap_1p5()
+            .gap_2()
             .p_3()
             .bg(cx.theme().background)
-            .rounded(cx.theme().radius)
-            .border_1()
+            .rounded(px(8.))
             .border_color(cx.theme().border)
-            .cursor_pointer()
-            .hover(move |card| card.border_color(hover))
+            .hover(|card| card.border_color(cx.theme().muted_foreground))
+            .active(|card| card.bg(cx.theme().selection))
             .on_click(cx.listener(move |this, _, window, cx| this.open_issue(id, window, cx)))
             .when(
                 self.can_write && !self.busy() && self.editor.is_none(),
@@ -194,13 +200,15 @@ impl Tasks {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(issue.key.clone()),
             )
             .child(
                 div()
                     .line_clamp(3)
                     .text_ellipsis()
-                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
             )
             .children(date_label(issue, today, cx))

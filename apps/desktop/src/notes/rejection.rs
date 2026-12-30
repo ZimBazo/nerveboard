@@ -252,7 +252,7 @@ impl Editor {
         let shown = state.rejection.clone();
         let copy = Button::new("local-draft")
             .small()
-            .label("Скопировать черновик LiveNote")
+            .label("Скопировать черновик заметки")
             .on_click(cx.listener(move |editor, _, _, cx| {
                 if editor.surface.entity_id() != source
                     || (editor.session.is_some() && !editor.active_session(cx))
@@ -276,7 +276,7 @@ impl Editor {
             panel = panel.child(caption(if self.links.creation_in_flight() {
                 "Дождитесь ответа о создании задачи."
             } else {
-                "Сначала скопируйте UI-черновик и нажмите «Вернуться к заметке»."
+                "Сначала скопируйте ввод и нажмите «Вернуться к заметке»."
             }));
         }
         let message: &'static str = match &self.resolution.step {

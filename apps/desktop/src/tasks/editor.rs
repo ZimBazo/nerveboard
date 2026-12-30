@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Entity, FocusHandle, black};
+use gpui::{Entity, FocusHandle, rgba};
 use gpui_kit::component::{
     FocusTrapElement,
     calendar::Date,
@@ -264,12 +264,7 @@ impl Tasks {
     }
 
     fn edit_fields(&self, editor: &Editor, cx: &Context<Self>) -> Div {
-        let caption = |s: &'static str| {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(s)
-        };
+        let caption = |s: &'static str| ui::caption(s).font_weight(FontWeight::MEDIUM);
         let date_field = |name, picker: &Entity<DatePickerState>| {
             v_flex()
                 .flex_1()
@@ -290,6 +285,7 @@ impl Tasks {
                     Input::new(&editor.title)
                         .id("task-title")
                         .aria_label("Название задачи")
+                        .large()
                         .disabled(self.busy()),
                 ),
             )
@@ -304,6 +300,11 @@ impl Tasks {
                                 .small()
                                 .ghost()
                                 .selected(editor.status == status)
+                                .when(editor.status == status, |button| {
+                                    button
+                                        .bg(cx.theme().selection)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
                                 .disabled(self.busy())
                                 .child(
                                     h_flex()
@@ -325,7 +326,7 @@ impl Tasks {
                 h_flex()
                     .flex_wrap()
                     .gap_3()
-                    .child(date_field("Начало", &editor.start))
+                    .child(date_field("Дата начала", &editor.start))
                     .child(date_field("Срок", &editor.due)),
             )
             .child(self.assignee_field(editor, cx))
@@ -342,25 +343,17 @@ impl Tasks {
         let content =
             v_flex()
                 .h_auto()
-                .gap_4()
-                .p_5()
+                .gap_5()
+                .p_6()
                 .child(
                     h_flex()
                         .gap_2()
                         .child(
                             div()
-                                .text_base()
+                                .text_size(px(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(heading),
                         )
-                        .when_some(displayed, |row, issue| {
-                            row.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("Версия {}", issue.version)),
-                            )
-                        })
                         .when(archived, |row| {
                             row.child(
                                 div()
@@ -382,7 +375,9 @@ impl Tasks {
                                     .id("task-view-title")
                                     .test_support()
                                     .aria_label(issue.title.clone())
-                                    .text_lg()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_height(px(28.))
                                     .child(issue.title.clone()),
                             )
                             .child(
@@ -448,13 +443,16 @@ impl Tasks {
                     h_flex()
                         .justify_end()
                         .gap_2()
-                        .pt_1()
+                        .pt_4()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
                         .when(
                             editable && editor.base.is_some() && latest.is_none(),
                             |row| {
                                 row.child(
                                     Button::new("task-archive")
                                         .ghost()
+                                        .icon(IconName::Archive)
                                         .label("В архив")
                                         .disabled(self.busy() || editor.has_draft(cx))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -505,20 +503,20 @@ impl Tasks {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(black().opacity(0.22))
+            .bg(rgba(ui::SCRIM))
             .p_3()
             .flex()
             .items_center()
             .justify_center()
             .child(
                 v_flex()
-                    .w(px(524.))
+                    .w(px(552.))
                     .max_w_full()
                     .max_h_full()
                     .overflow_hidden()
                     .bg(cx.theme().popover)
                     .text_color(cx.theme().popover_foreground)
-                    .shadow_lg()
+                    .shadow_md()
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded(cx.theme().radius_lg)

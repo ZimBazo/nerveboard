@@ -1,9 +1,10 @@
 use gpui::{prelude::*, *};
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::{
-    Disableable, Sizable,
+    Disableable,
     button::{Button, ButtonVariants},
     spinner::Spinner,
+    tooltip::Tooltip,
 };
 use nerveboard_core::{Page, Role, Space, User};
 use nerveboard_live::LiveNote;
@@ -530,9 +531,6 @@ impl Desktop {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when_some(self.space.as_ref(), |this, space| {
-                this.child(self.header(space, cx))
-            })
             .when(self.dialog.is_none() && self.settings.is_none(), |this| {
                 this.when_some(self.error.as_deref(), |this, error| {
                     this.child(
@@ -570,135 +568,175 @@ impl Desktop {
 
     fn sidebar(&self, user: &User, cx: &Context<Self>) -> Div {
         let workspace = self.workspace.as_ref();
-        let name = workspace
-            .map(|w| w.name.as_str())
-            .unwrap_or("Рабочие области");
-        let brand = row()
-            .px_2()
-            .justify_between()
-            .h(px(48.))
-            .flex_none()
-            .child(
-                row().gap_2().child(logo(24.)).child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Nervboard"),
-                ),
-            )
-            .child(
-                icon_button("refresh", Glyph::RefreshCw, "Обновить списки")
-                    .loading(self.busy && self.dialog.is_none())
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.reload(
-                            app.workspace.as_ref().map(|w| w.id),
-                            app.space.as_ref().map(|s| s.id),
-                            window,
-                            cx,
-                        );
-                    })),
-            );
-        let switcher = row()
-            .id("workspaces")
+        let name = workspace.map(|w| w.name.as_str()).unwrap_or("Nervboard");
+        let workspace_hint = format!("Сменить рабочую область ({name})");
+        let switcher = control("workspaces", workspace_hint.clone())
+            .tooltip(move |window, cx| {
+                Tooltip::new(workspace_hint.clone())
+                    .max_w(px(340.))
+                    .build(window, cx)
+            })
             .test_support()
-            .mt_1()
-            .h(px(38.))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .cursor_pointer()
-            .rounded(px(7.))
-            .bg(rgb(PAPER))
-            .border_1()
-            .border_color(rgb(LINE))
-            .hover(|s| s.border_color(rgb(0xbfc3cc)))
-            .child(icon(Glyph::Building2, 16.).text_color(rgb(MUTED)))
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .h(px(40.))
+            .rounded(px(6.))
+            .px(px(4.))
+            .gap(px(6.))
+            .hover(|s| s.bg(rgb(HOVER)))
+            .active(|s| s.bg(rgb(LINE)))
+            .child(logo(24.))
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(name.to_owned()),
             )
-            .child(icon(Glyph::ChevronsUpDown, 14.).text_color(rgb(MUTED)))
+            .child(icon(Glyph::ChevronDown, 12.).text_color(rgb(MUTED)))
             .on_click(
                 cx.listener(|app, _, window, cx| app.show_form(Form::SwitchWorkspace, window, cx)),
             );
+        let brand = row().h(px(60.)).flex_none().child(switcher).child(
+            icon_button("refresh", Glyph::RefreshCw, "Обновить списки")
+                .text_color(rgb(MUTED))
+                .loading(self.busy && self.dialog.is_none())
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.reload(
+                        app.workspace.as_ref().map(|w| w.id),
+                        app.space.as_ref().map(|s| s.id),
+                        window,
+                        cx,
+                    );
+                })),
+        );
         let current_space = self.space.as_ref().map(|s| s.id);
         let spaces = column()
-            .flex_none()
-            .gap(px(2.))
-            .mt_4()
-            .child(
-                self.list_header(
-                    "Пространства",
-                    workspace
-                        .is_some_and(|w| w.role.can_manage())
-                        .then_some(Form::Space),
-                    cx,
-                ),
-            )
+            .id("space-list")
+            .max_h(px(102.))
+            .overflow_y_scroll()
             .children(self.spaces.iter().enumerate().map(|(idx, space)| {
                 let workspace_id = space.workspace_id;
                 let id = space.id;
-                list_item(
-                    ("space", idx),
-                    Glyph::Box,
-                    &space.name,
-                    current_space == Some(id),
-                )
-                .test_support()
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    if app.space.as_ref().map(|s| s.id) != Some(id) {
-                        app.reload(Some(workspace_id), Some(id), window, cx);
-                    }
-                }))
+                let selected = current_space == Some(id);
+                row()
+                    .flex_none()
+                    .gap(px(4.))
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            list_item(("space", idx), Glyph::Folder, &space.name, false)
+                                .test_support()
+                                .when(selected, |item| {
+                                    item.font_weight(FontWeight::SEMIBOLD)
+                                        .aria_selected(true)
+                                        .child(icon(Glyph::Check, 14.).text_color(rgb(ACCENT)))
+                                })
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if app.space.as_ref().map(|s| s.id) != Some(id) {
+                                        app.reload(Some(workspace_id), Some(id), window, cx);
+                                    }
+                                })),
+                        ),
+                    )
+                    .when(selected && space.role.can_manage(), |row| {
+                        row.child(self.form_button("team", Form::SpaceMembers, cx))
+                    })
             }));
         let current_page = self.editor.as_ref().map(|editor| editor.read(cx).page.id);
+        let sections = [
+            (Section::Tasks, "nav-tasks", "Задачи", Glyph::SquareCheck),
+            (Section::Board, "nav-board", "Доска", Glyph::PanelsTopLeft),
+            (Section::Tools, "nav-tools", "Инструменты", Glyph::Blocks),
+        ];
         let lists = column()
             .id("navigation")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .when(workspace.is_some(), |this| this.child(spaces))
+            .when_some(workspace, |this, w| {
+                this.child(
+                    row()
+                        .flex_none()
+                        .justify_between()
+                        .h(px(32.))
+                        .pl_2()
+                        .child(caption("Пространства").font_weight(FontWeight::MEDIUM))
+                        .when(w.role.can_manage(), |row| {
+                            row.child(self.form_button("new-space", Form::Space, cx))
+                        }),
+                )
+                .child(spaces)
+            })
             .when_some(self.space.as_ref(), |this, space| {
                 this.child(
                     column()
-                        .mt_5()
+                        .mt(px(12.))
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(rgb(LINE))
                         .flex_none()
-                        .gap(px(2.))
-                        .child(self.list_header(
-                            "Заметки",
-                            space.role.can_write().then_some(Form::Page),
-                            cx,
-                        ))
-                        .children(self.page_items(false, current_page, cx))
-                        .when(self.pages.iter().any(|page| page.archived), |notes| {
-                            notes
-                                .child(self.list_header("Архив заметок", None, cx))
-                                .children(self.page_items(true, current_page, cx))
-                        }),
+                        .children(sections.into_iter().map(|(section, id, label, glyph)| {
+                            self.section_item(section, id, label, glyph, cx)
+                        }))
+                        .child(
+                            row()
+                                .gap(px(4.))
+                                .mt(px(12.))
+                                .child(div().flex_1().min_w_0().child(self.section_item(
+                                    Section::Notes,
+                                    "nav-notes",
+                                    "Заметки",
+                                    Glyph::NotebookText,
+                                    cx,
+                                )))
+                                .when(space.role.can_write(), |row| {
+                                    row.child(self.form_button("new-page", Form::Page, cx))
+                                }),
+                        )
+                        .child(
+                            column()
+                                .pl(px(12.))
+                                .children(self.page_items(false, current_page, cx))
+                                .when(self.pages.iter().any(|page| page.archived), |notes| {
+                                    notes
+                                        .child(caption("Архив заметок").ml_2().mt_4().mb_1())
+                                        .children(self.page_items(true, current_page, cx))
+                                }),
+                        ),
                 )
             });
+        let contact = format!("{}\n{}", user.display_name, user.email);
         let account = row()
             .border_t_1()
             .border_color(rgb(LINE))
             .flex_none()
             .py_3()
-            .gap_2()
-            .px_1()
-            .child(avatar(&user.display_name, 31.))
+            .gap(px(4.))
+            .pl_1()
+            .child(avatar(&user.display_name, 30.))
             .child(
-                column()
+                div()
+                    .id("account")
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(user.display_name.clone()),
-                    )
-                    .child(caption(user.email.clone()).truncate()),
+                    .ml_1()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(contact.clone())
+                            .max_w(px(340.))
+                            .build(window, cx)
+                    })
+                    .child(user.display_name.clone()),
+            )
+            .child(
+                icon_button("settings", Glyph::Settings, "Настройки")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|app, _, window, cx| app.open_settings(window, cx))),
             )
             .child(
                 icon_button("logout", Glyph::LogOut, "Выйти из аккаунта")
@@ -707,56 +745,45 @@ impl Desktop {
             );
         column()
             .flex_none()
-            .w(px(244.))
+            .w(px(232.))
             .h_full()
+            .text_size(px(13.))
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(LINE))
             .px(px(12.))
             .child(brand)
-            .child(switcher)
             .child(lists)
             .when_some(workspace, |this, workspace| {
                 this.child(
-                    column()
+                    row()
                         .gap_1()
+                        .flex_none()
+                        .mt_2()
                         .mb_2()
                         .child(
-                            list_item(
-                                "nav-people",
-                                Glyph::Users,
-                                "Участники и роли",
-                                self.section == Section::People,
-                            )
-                            .test_support()
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.show_people(window, cx)),
+                            div().flex_1().min_w_0().child(
+                                list_item(
+                                    "nav-people",
+                                    Glyph::Users,
+                                    "Участники и роли",
+                                    self.section == Section::People,
+                                )
+                                .test_support()
+                                .on_click(
+                                    cx.listener(|app, _, window, cx| app.show_people(window, cx)),
+                                ),
                             ),
                         )
                         .when(workspace.role.can_manage(), |this| {
-                            this.child(
-                                list_item(
-                                    "workspace-team",
-                                    Glyph::UserPlus,
-                                    Form::WorkspaceMembers.title(),
-                                    false,
-                                )
-                                .test_support()
-                                .on_click(cx.listener(
-                                    |app, _, window, cx| {
-                                        app.show_form(Form::WorkspaceMembers, window, cx)
-                                    },
-                                )),
-                            )
+                            this.child(self.form_button(
+                                "workspace-team",
+                                Form::WorkspaceMembers,
+                                cx,
+                            ))
                         }),
                 )
             })
-            .child(
-                list_item("settings", Glyph::Settings, "Настройки", false)
-                    .test_support()
-                    .mb_2()
-                    .on_click(cx.listener(|app, _, window, cx| app.open_settings(window, cx))),
-            )
             .child(account)
     }
 
@@ -788,93 +815,31 @@ impl Desktop {
             .collect()
     }
 
-    fn list_header(&self, label: &'static str, create: Option<Form>, cx: &Context<Self>) -> Div {
-        row()
-            .justify_between()
-            .pl_2()
-            .h(px(30.))
-            .flex_none()
-            .child(caption(label).font_weight(FontWeight::SEMIBOLD))
-            .when_some(create, |this, form| {
-                this.child(
-                    icon_button(
-                        if form == Form::Space {
-                            "new-space"
-                        } else {
-                            "new-page"
-                        },
-                        Glyph::Plus,
-                        form.title(),
-                    )
-                    .disabled(self.busy)
-                    .on_click(
-                        cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)),
-                    ),
-                )
-            })
+    fn form_button(&self, id: &'static str, form: Form, cx: &Context<Self>) -> Button {
+        let glyph = match form {
+            Form::WorkspaceMembers | Form::SpaceMembers => Glyph::UserPlus,
+            _ => Glyph::Plus,
+        };
+        icon_button(id, glyph, form.title())
+            .text_color(rgb(MUTED))
+            .disabled(self.busy)
+            .on_click(cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)))
     }
 
-    fn header(&self, space: &Space, cx: &Context<Self>) -> Div {
-        let tabs = [
-            (Section::Notes, "nav-notes", "Заметки", Glyph::NotebookText),
-            (Section::Tasks, "nav-tasks", "Задачи", Glyph::SquareCheck),
-            (Section::Board, "nav-board", "Доска", Glyph::PanelsTopLeft),
-            (Section::Tools, "nav-tools", "Инструменты", Glyph::Blocks),
-        ];
-        row()
-            .w_full()
-            .h(px(54.))
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .px_4()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(space.name.clone()),
-            )
-            .child(row().flex_none().gap_1().children(tabs.into_iter().map(
-                |(section, id, label, glyph)| {
-                    let active = section == self.section;
-                    row()
-                        .id(id)
-                        .test_support()
-                        .cursor_pointer()
-                        .rounded(px(7.))
-                        .h(px(32.))
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(MUTED))
-                        .when(!active, |this| {
-                            this.hover(|s| s.bg(rgb(PANEL)).text_color(rgb(INK)))
-                        })
-                        .when(active, |s| s.bg(rgb(TINT)).text_color(rgb(ACCENT)))
-                        .child(icon(glyph, 16.))
-                        .child(label)
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            app.switch(section, None, window, cx)
-                        }))
-                },
-            )))
-            .when(space.role.can_manage(), |this| {
-                this.child(
-                    Button::new("team")
-                        .small()
-                        .outline()
-                        .icon(icon(Glyph::UserPlus, 15.))
-                        .label(Form::SpaceMembers.title())
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.show_form(Form::SpaceMembers, window, cx)
-                        })),
-                )
-            })
+    fn section_item(
+        &self,
+        section: Section,
+        id: &'static str,
+        label: &'static str,
+        glyph: Glyph,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active =
+            section == self.section && (section != Section::Notes || self.editor.is_none());
+        list_item(id, glyph, label, active)
+            .test_support()
+            .font_weight(FontWeight::MEDIUM)
+            .on_click(cx.listener(move |app, _, window, cx| app.switch(section, None, window, cx)))
     }
 
     fn content(&self, cx: &Context<Self>) -> AnyElement {
@@ -897,12 +862,11 @@ impl Desktop {
                 .child("Загрузка…")
                 .into_any_element();
         }
-        let (glyph, title, text, action) = if let Some(space) = &self.space {
+        let (title, text, action) = if let Some(space) = &self.space {
             (
-                Glyph::NotebookText,
                 "Заметок пока нет",
                 if space.role.can_write() {
-                    "Запишите первое решение команды или план встречи."
+                    "Запишите план встречи или решения команды."
                 } else {
                     "Здесь появятся заметки участников пространства."
                 },
@@ -910,8 +874,7 @@ impl Desktop {
             )
         } else if let Some(workspace) = &self.workspace {
             (
-                Glyph::Box,
-                "Нет доступных пространств",
+                "Пространств пока нет",
                 if workspace.role.can_manage() {
                     "Создайте пространство для команды или проекта."
                 } else {
@@ -921,9 +884,8 @@ impl Desktop {
             )
         } else {
             (
-                Glyph::Building2,
-                "Ваша рабочая область",
-                "Объедините команду и создайте отдельные пространства для её проектов.",
+                "Первая рабочая область",
+                "Здесь вы сможете пригласить коллег и создать пространства для проектов.",
                 Some(Form::Workspace),
             )
         };
@@ -932,17 +894,18 @@ impl Desktop {
             .justify_center()
             .items_center()
             .gap_3()
-            .child(icon(glyph, 34.).text_color(rgb(ACCENT)))
             .child(
                 div()
-                    .text_size(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family("Georgia")
+                    .text_size(px(30.))
+                    .line_height(px(38.))
                     .child(title),
             )
             .child(
                 div()
                     .max_w(px(390.))
                     .text_center()
+                    .line_height(px(21.))
                     .text_color(rgb(MUTED))
                     .child(text),
             )
@@ -952,7 +915,7 @@ impl Desktop {
                         .primary()
                         .mt_2()
                         .label(form.title())
-                        .icon(icon(Glyph::Plus, 15.))
+                        .disabled(self.busy)
                         .on_click(
                             cx.listener(move |app, _, window, cx| app.show_form(form, window, cx)),
                         ),
@@ -968,21 +931,31 @@ pub fn list_item(
     text: &str,
     active: bool,
 ) -> Stateful<Div> {
-    row()
-        .id(id)
+    let title = SharedString::from(text.to_owned());
+    control(id, text.to_owned())
+        .flex()
+        .items_center()
         .w_full()
-        .h(px(32.))
+        .h(px(34.))
         .flex_none()
         .rounded(px(6.))
         .px_2()
-        .gap_2()
-        .cursor_pointer()
+        .gap(px(9.))
+        .aria_selected(active)
+        .when(title.chars().count() > 14, |item| {
+            item.tooltip(move |window, cx| {
+                Tooltip::new(title.clone())
+                    .max_w(px(340.))
+                    .build(window, cx)
+            })
+        })
+        .active(|s| s.bg(rgb(LINE)))
         .when(!active, |this| this.hover(|s| s.bg(rgb(HOVER))))
         .when(active, |s| {
             s.bg(rgb(TINT))
                 .text_color(rgb(ACCENT))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
         })
         .child(icon(glyph, 16.).text_color(rgb(if active { ACCENT } else { MUTED })))
-        .child(div().flex_1().truncate().child(text.to_owned()))
+        .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
 }

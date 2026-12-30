@@ -29,13 +29,20 @@ pub(crate) struct Settings {
 }
 
 fn field(id: &'static str, label: &str, value: &str) -> impl IntoElement + use<> {
-    column().gap_1().child(caption(label.to_owned())).child(
-        div()
-            .id(id)
-            .test_support()
-            .aria_label(value.to_owned())
-            .child(value.to_owned()),
-    )
+    row()
+        .flex_none()
+        .items_start()
+        .gap(px(16.))
+        .child(caption(label.to_owned()).w(px(144.)).flex_none().pt(px(2.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .id(id)
+                .test_support()
+                .aria_label(value.to_owned())
+                .child(value.to_owned()),
+        )
 }
 
 impl Desktop {
@@ -54,6 +61,7 @@ impl Desktop {
             verified: false,
         });
         self.error = None;
+        self.return_focus = window.focused(cx);
         window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
@@ -109,37 +117,22 @@ impl Desktop {
         let manage = company.is_some_and(|w| w.role.can_manage());
         let sidebar = column()
             .h_full()
-            .w(px(244.))
+            .w(px(216.))
             .flex_none()
             .bg(rgb(PANEL))
-            .rounded_l(px(13.))
+            .rounded_l(px(12.))
             .p_4()
-            .gap_2()
+            .gap(px(2.))
+            .text_size(px(13.))
             .child(
                 div()
-                    .text_size(px(21.))
+                    .text_size(px(17.))
+                    .pl_2()
+                    .pt_2()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Настройки"),
             )
-            .child(
-                row()
-                    .my_3()
-                    .gap_2()
-                    .child(avatar(&user.display_name, 36.))
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(user.display_name.clone()))
-                            .when_some(company, |this, w| {
-                                this.child(
-                                    caption(format!("{} · {}", w.name, role_label(w.role)))
-                                        .truncate(),
-                                )
-                            }),
-                    ),
-            )
-            .child(caption("ЛИЧНЫЕ"))
+            .child(caption("Личные").px_2().mt_5().mb_1())
             .child(nav(
                 "settings-profile",
                 Glyph::User,
@@ -156,7 +149,7 @@ impl Desktop {
             .child(nav("settings-mods", Glyph::Puzzle, "Мои моды", Tab::Mods))
             .child(nav("settings-data", Glyph::Folder, "Данные", Tab::Data))
             .when(manage, |this| {
-                this.child(caption("КОМПАНИЯ").mt_3())
+                this.child(caption("Компания").px_2().mt_5().mb_1())
                     .child(
                         list_item("settings-people", Glyph::Users, "Участники и роли", false)
                             .test_support()
@@ -169,7 +162,7 @@ impl Desktop {
                                 app.show_people(window, cx);
                             })),
                     )
-                    .child(nav("settings-teams", Glyph::Box, "Команды", Tab::Teams))
+                    .child(nav("settings-teams", Glyph::Folder, "Команды", Tab::Teams))
             });
         let title = match tab {
             Tab::Profile => "Профиль",
@@ -184,11 +177,30 @@ impl Desktop {
             .min_h_0()
             .flex_1()
             .overflow_y_scroll()
-            .gap_4();
+            .gap(px(20.));
         let switch_hint = "Чтобы сменить сервер, выйдите из аккаунта и откройте «Настройки подключения» на экране входа.";
         let body = match tab {
             Tab::Profile => content
-                .child(field("profile-name", "Имя", &user.display_name))
+                .child(
+                    row()
+                        .flex_none()
+                        .gap(px(12.))
+                        .pb(px(20.))
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .child(avatar(&user.display_name, 40.))
+                        .child(
+                            div()
+                                .id("profile-name")
+                                .test_support()
+                                .aria_label(user.display_name.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(user.display_name.clone()),
+                        ),
+                )
                 .child(field("profile-email", "Почта", &user.email))
                 .when_some(company, |this, w| {
                     this.child(field("profile-company", "Компания", &w.name))
@@ -242,6 +254,7 @@ impl Desktop {
                     row().child(
                         Button::new("settings-new-team")
                             .primary()
+                            .disabled(self.busy)
                             .label("Создать команду")
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.dismiss(window, cx);
@@ -255,8 +268,8 @@ impl Desktop {
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_5()
-            .gap_4()
+            .p(px(24.))
+            .gap(px(24.))
             .child(
                 row()
                     .justify_between()
@@ -289,10 +302,10 @@ impl Desktop {
                 )
             });
         let panel = row()
-            .w(px(800.))
-            .h(px(540.))
+            .w(px(824.))
+            .h(px(560.))
             .bg(rgb(PAPER))
-            .rounded(px(13.))
+            .rounded(px(12.))
             .shadow_lg()
             .overflow_hidden()
             .child(sidebar)
@@ -309,7 +322,7 @@ impl Desktop {
             .inset_0()
             .occlude()
             .justify_center()
-            .bg(rgba(0x17193750))
+            .bg(rgba(SCRIM))
             .child(panel)
     }
 }

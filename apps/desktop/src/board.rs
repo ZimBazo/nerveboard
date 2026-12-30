@@ -17,16 +17,16 @@ use nerveboard_whiteboard::Shape;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use crate::ui::{Glyph, column, icon, icon_button, row};
+use crate::ui::{self, Glyph, column, icon, icon_button, row};
 use surface::{Camera, Gesture};
 
 const COLORS: [(u32, &str); 6] = [
-    (0x303548, "Графит"),
-    (0x5145cd, "Фиолетовый"),
-    (0x277ad6, "Синий"),
-    (0x0b906d, "Зелёный"),
-    (0xe38b23, "Оранжевый"),
-    (0xdc455e, "Красный"),
+    (ui::INK, "Графит"),
+    (0x70538f, "Фиолетовый"),
+    (0x3c6392, "Синий"),
+    (ui::ACCENT, "Зелёный"),
+    (0xa95013, "Оранжевый"),
+    (0xab3946, "Красный"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl Board {
             issues: vec![],
             pending: VecDeque::new(),
             tool,
-            color: COLORS[1].0,
+            color: ui::INK,
             camera: Camera::default(),
             gesture: None,
             focus: cx.focus_handle(),
@@ -246,7 +246,7 @@ impl Board {
             .small()
             .ghost()
             .when(selected, |button| button.primary())
-            .icon(Glyph::ListTodo)
+            .icon(Glyph::Plus)
             .label("Добавить карточку")
             .tooltip("Выберите существующую задачу и нажмите на доску")
             .dropdown_caret(true)
@@ -278,14 +278,7 @@ impl Board {
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        let mut bar = row()
-            .flex_none()
-            .flex_wrap()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border);
+        let mut bar = ui::toolbar();
         if self.space.role.can_write() {
             let mut tools = row().gap_1();
             for (tool, id, glyph, label) in [
@@ -302,7 +295,7 @@ impl Board {
             ] {
                 tools = tools.child(
                     icon_button(id, glyph, label)
-                        .accessibility_label(label)
+                        .toggled(self.tool == tool)
                         .when(self.tool == tool, |button| button.primary())
                         .disabled(tool != Tool::Pan && !self.can_edit())
                         .on_click(cx.listener(move |board, _, _, cx| board.select(tool, cx))),
@@ -314,12 +307,13 @@ impl Board {
                         .ghost()
                         .small()
                         .compact()
+                        .toggled(self.color == color)
                         .accessibility_label(name)
                         .tooltip(name)
                         .child(
                             row()
                                 .justify_center()
-                                .size(px(17.))
+                                .size(px(16.))
                                 .rounded_full()
                                 .bg(rgb(color))
                                 .when(self.color == color, |dot| {
@@ -340,18 +334,16 @@ impl Board {
                 .child(tools)
                 .child(divider())
                 .child(palette)
-                .child(divider())
+                .child(div().flex_1())
                 .child(self.issue_picker(cx));
         } else {
-            bar = bar.child(icon(Glyph::Eye, 16.)).child("Только просмотр");
+            bar = bar
+                .child(icon(Glyph::Eye, 16.))
+                .child("Только просмотр")
+                .child(div().flex_1());
         }
-        bar.child(div().flex_1()).child(
-            Button::new("board-refresh")
-                .small()
-                .ghost()
-                .icon(Glyph::RefreshCw)
-                .label("Обновить")
-                .tooltip("Загрузить доску и задачи с сервера")
+        bar.child(
+            icon_button("board-refresh", Glyph::RefreshCw, "Обновить доску и задачи")
                 .loading(matches!(self.state, SyncState::Loading))
                 .disabled(!self.pending.is_empty())
                 .on_click(cx.listener(|board, _, _, cx| board.refresh(cx))),
@@ -363,8 +355,9 @@ impl Board {
         let bar = row()
             .gap_2()
             .flex_none()
-            .px_3()
+            .px_5()
             .py_1()
+            .min_h(px(40.))
             .border_t_1()
             .border_color(theme.border)
             .text_size(px(12.))
@@ -407,11 +400,10 @@ impl Board {
             _ if !self.pending.is_empty() => {
                 format!("Сохраняем изменения ({})…", self.pending.len())
             }
-            Tool::Pan => "Перетащите холст или нажмите на карточку задачи".into(),
-            Tool::Pen => "Карандаш · Потяните мышью для рисования или нажмите на карточку".into(),
-            Tool::Rectangle => "Прямоугольник · Потяните от угла к углу".into(),
-            Tool::Ellipse => "Эллипс · Потяните от угла к углу".into(),
-            Tool::Eraser => "Нажмите на линию или карточку, чтобы удалить её с доски".into(),
+            Tool::Pan => "Перетащите холст или откройте карточку".into(),
+            Tool::Pen => "Потяните мышью, чтобы нарисовать линию".into(),
+            Tool::Rectangle | Tool::Ellipse => "Потяните от угла к углу".into(),
+            Tool::Eraser => "Нажмите на объект, чтобы убрать его с доски".into(),
             Tool::Issue(id) => {
                 let key = self
                     .issues

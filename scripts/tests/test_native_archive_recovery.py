@@ -68,7 +68,7 @@ class RecoveryObservationTests(unittest.TestCase):
     def test_held_view_requires_exact_uuid_tail_and_separate_durable_host_claim(self):
         state = self.held()
         ui = ui_state(state)
-        details = "Не готов · Нет связи · очередь 3 · удержано 3 · draft: на диске"
+        details = "Не готов · Нет связи · очередь 3 · удержано 3 · черновик: на диске"
         ui.element.side_effect = lambda selector: {"label": json.dumps(state) if selector == smoke.NOTE_STATE else details}
         args = dict(ids=["p"], tasks=[("p", 7, TASK)], pending=3, held=3, durable=True)
         self.assertEqual(recovery.held_observation(ui, ["prefix \ufffc"], **args), state)
@@ -87,7 +87,7 @@ class RecoveryObservationTests(unittest.TestCase):
         state = self.held()
         ui = ui_state(state)
         ui.element.side_effect = lambda selector: {"label": json.dumps(state) if selector == smoke.NOTE_STATE else
-                                                  "Не готов · Нет связи · очередь 3 · удержано 3 · draft: в памяти"}
+                                                  "Не готов · Нет связи · очередь 3 · удержано 3 · черновик: в памяти"}
         recovery.held_observation(ui, ["prefix \ufffc"], ids=["p"], tasks=[("p", 7, TASK)],
                                   pending=3, held=3, durable=False)
         with self.assertRaises(RuntimeError):
@@ -607,8 +607,8 @@ class OversizedUndoTests(unittest.TestCase):
         self.a.profile, self.b.profile = self.run / "client-owner", self.run / "client-peer"
         # The selector's center is outside the 1280 × 801 driver window.
         self.surface = dict(bounds=dict(x=302, y=227, width=920, height=66594), focused=True)
-        self.warning = dict(label="UI-ввод не сохранён · черновик только в памяти")
-        self.a.element.side_effect = [self.surface, self.surface, dict(label="Скопировать UI-черновик"),
+        self.warning = dict(label="Ввод не сохранён · текст только в памяти")
+        self.a.element.side_effect = [self.surface, self.surface, dict(label="Скопировать ввод"),
                                       dict(label="Вернуться к заметке"), self.warning, dict(label="Синхронизировано")]
         before = observation("!") | dict(can_undo=True)
         self.refused = before | dict(unsubmitted=True, writable=False, can_undo=False)

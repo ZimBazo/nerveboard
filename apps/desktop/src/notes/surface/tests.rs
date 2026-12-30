@@ -1149,7 +1149,7 @@ fn host_guard_distinguishes_preedit_refusal_pending_and_live_durable_draft(
                 .find("note-live-state")
                 .label()
                 .unwrap()
-                .contains("draft: нет")
+                .contains("черновик: нет")
         );
         window.click("reset-ui-draft", cx);
         assert!(host.update(cx, |host, cx| host.can_leave(cx)));
@@ -1252,7 +1252,7 @@ fn host_guard_distinguishes_preedit_refusal_pending_and_live_durable_draft(
                 .find("note-live-state")
                 .label()
                 .unwrap()
-                .contains("draft: на диске")
+                .contains("черновик: на диске")
         );
         window.click("local-draft", cx);
         assert!(

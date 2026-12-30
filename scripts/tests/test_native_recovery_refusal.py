@@ -124,7 +124,7 @@ class RefusalEvidenceTests(unittest.TestCase):
         ui = Mock()
         state = observation("Да!", ready=False) | dict(connected=False, pending=3, held=3,
                                                        error="forbidden: This page is read-only")
-        label = "Не готов · Нет связи · очередь 3 · удержано 3 · draft: на диске"
+        label = "Не готов · Нет связи · очередь 3 · удержано 3 · черновик: на диске"
         ui.element.side_effect = lambda key: dict(label=label if key == "id:note-live-state" else json.dumps(state))
         refusal.held_view(ui, reopened=False)
         state["error"] = "Block queue held: recorded server refusal"

@@ -1,38 +1,65 @@
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Icon, Sizable, Theme, ThemeMode,
+    Icon, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
 };
 use nerveboard_core::Role;
 
 pub use gpui_kit::assets::IconName as Glyph;
 
-pub const PAPER: u32 = 0xffffff;
-pub const PANEL: u32 = 0xf7f8fa;
-pub const HOVER: u32 = 0xeceef3;
-pub const LINE: u32 = 0xe3e5eb;
-pub const INK: u32 = 0x1c202b;
-pub const MUTED: u32 = 0x626978;
-pub const ACCENT: u32 = 0x5145cd;
-pub const TINT: u32 = 0xeae9ff;
-pub const ERROR: u32 = 0xa72c30;
-pub const OK: u32 = 0x117452;
+pub const PAPER: u32 = 0xfffefa;
+pub const PANEL: u32 = 0xf5f5f0;
+pub const HOVER: u32 = 0xe8eae4;
+pub const LINE: u32 = 0xdfe3dc;
+pub const INK: u32 = 0x202622;
+pub const MUTED: u32 = 0x545e58;
+pub const ACCENT: u32 = 0x146451;
+pub const TINT: u32 = 0xdcece4;
+pub const ERROR: u32 = 0x9d322a;
+pub const OK: u32 = ACCENT;
+pub const SCRIM: u32 = 0x14231d48;
 
 pub fn init(cx: &mut App) {
     gpui_kit::component::set_locale("ru");
     Theme::change(ThemeMode::Light, None, cx);
     Theme::update(cx, |theme| {
-        theme.radius = px(7.);
+        theme.radius = px(6.);
+        theme.radius_lg = px(12.);
+        theme.shadow = false;
         let colors = &mut theme.colors;
         colors.background = rgb(PAPER).into();
         colors.foreground = rgb(INK).into();
+        colors.border = rgb(LINE).into();
+        colors.muted = rgb(PANEL).into();
         colors.muted_foreground = rgb(MUTED).into();
-        colors.input = rgb(0xcdd1dc).into();
-        colors.ring = rgb(0x7064dc).into();
+        colors.input = rgb(0xc4cbc5).into();
+        colors.ring = rgb(ACCENT).into();
+        colors.accent = rgb(HOVER).into();
+        colors.accent_foreground = colors.foreground;
+        colors.secondary = colors.muted;
+        colors.secondary_foreground = colors.foreground;
+        colors.selection = rgb(TINT).into();
+        colors.secondary_active = colors.selection;
+        colors.list = colors.background;
+        colors.list_hover = colors.accent;
+        colors.list_active = colors.selection;
+        colors.list_active_border = colors.ring;
+        colors.popover = colors.background;
+        colors.popover_foreground = colors.foreground;
+        colors.danger = rgb(ERROR).into();
+        colors.success = rgb(OK).into();
+        colors.warning = rgb(0x8d5a19).into();
+        colors.info = rgb(0x45665d).into();
         colors.primary = rgb(ACCENT).into();
         colors.primary_foreground = rgb(PAPER).into();
-        colors.primary_hover = rgb(0x4236b2).into();
-        colors.primary_active = rgb(0x362895).into();
+        colors.primary_hover = rgb(0x105341).into();
+        colors.primary_active = rgb(0x0b4334).into();
+        colors.link = colors.primary;
+        colors.link_hover = colors.primary_hover;
+        colors.button = colors.background;
+        colors.button_foreground = colors.foreground;
+        colors.button_hover = colors.muted;
+        colors.button_active = colors.accent;
         colors.button_primary = colors.primary;
         colors.button_primary_foreground = colors.primary_foreground;
         colors.button_primary_hover = colors.primary_hover;
@@ -48,8 +75,48 @@ pub fn column() -> Div {
     div().flex().flex_col()
 }
 
+pub fn toolbar() -> Div {
+    row()
+        .w_full()
+        .flex_none()
+        .flex_wrap()
+        .min_h(px(52.))
+        .px(px(20.))
+        .py(px(8.))
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(rgb(LINE))
+}
+
+pub fn control(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .cursor_pointer()
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|style| style.border_color(rgb(ACCENT)))
+}
+
 pub fn icon(name: Glyph, size: f32) -> Icon {
     Icon::new(name).size(px(size)).flex_none()
+}
+
+pub fn tab(id: impl Into<ElementId>, label: &'static str, selected: bool) -> Button {
+    Button::new(id)
+        .small()
+        .ghost()
+        .h(px(28.))
+        .label(label)
+        .selected(selected)
+        .aria_selected(selected)
+        .when(selected, |item| {
+            item.bg(rgb(TINT))
+                .text_color(rgb(ACCENT))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
 }
 
 pub fn icon_button(id: &'static str, glyph: Glyph, hint: &'static str) -> Button {
@@ -57,6 +124,7 @@ pub fn icon_button(id: &'static str, glyph: Glyph, hint: &'static str) -> Button
         .ghost()
         .small()
         .icon(icon(glyph, 16.))
+        .accessibility_label(hint)
         .tooltip(hint)
 }
 
@@ -84,8 +152,8 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .size(px(size))
         .flex_none()
         .rounded_full()
-        .bg(rgb(0xd9eeea))
-        .text_color(rgb(0x1a625d))
+        .bg(rgb(TINT))
+        .text_color(rgb(ACCENT))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(size * 0.39))
         .child(letters)
@@ -102,13 +170,13 @@ pub fn warning(message: &str) -> Div {
     row()
         .w_full()
         .gap_2()
-        .rounded(px(7.))
-        .p_2()
+        .rounded(px(6.))
+        .p_3()
         .bg(rgb(0xffefed))
         .text_color(rgb(ERROR))
         .text_size(px(13.))
         .child(icon(Glyph::CircleAlert, 16.))
-        .child(div().flex_1().child(message.to_owned()))
+        .child(div().min_w_0().flex_1().child(message.to_owned()))
 }
 
 pub fn role_label(role: Role) -> &'static str {

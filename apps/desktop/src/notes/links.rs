@@ -142,16 +142,19 @@ impl Editor {
         ids.collect()
     }
 
-    pub(super) fn linked_issues(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn linked_issues(&self, cx: &Context<Self>) -> impl IntoElement {
         let ids = self.task_ids();
         row()
-            .flex_wrap()
-            .gap_2()
+            .id("note-linked-issues")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .gap_1()
             .children(ids.iter().enumerate().map(|(index, id)| {
                 let id = *id;
                 let issue = self.links.visible.iter().find(|issue| issue.id == id);
                 let label = issue.map_or_else(
-                    || format!("Задача {id}"),
+                    || format!("Задача {}", index + 1),
                     |issue| {
                         format!(
                             "{}  {}{}",
@@ -167,7 +170,13 @@ impl Editor {
                 );
                 Button::new(("note-task", index))
                     .small()
-                    .label(label)
+                    .ghost()
+                    .flex_none()
+                    .max_w(px(240.))
+                    .icon(icon(Glyph::SquareCheck, 14.))
+                    .accessibility_label(label.clone())
+                    .tooltip(label.clone())
+                    .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenIssue(id))))
             }))
     }
@@ -212,6 +221,8 @@ impl Editor {
             .disabled(!self.surface.read(cx).mutation_ready())
             .icon(icon(Glyph::Link2, 16.))
             .label("Связать задачу")
+            .aria_expanded(self.links.picking)
+            .tooltip("Вставить ссылку на существующую задачу")
             .on_click(cx.listener(|editor, _, _, cx| {
                 editor.links.picking = !editor.links.picking;
                 if editor.links.picking {
@@ -271,7 +282,7 @@ impl Editor {
                 row()
                     .justify_between()
                     .pl_2()
-                    .child(caption("Вставить ссылку на задачу пространства"))
+                    .child(caption("Выберите задачу для вставки"))
                     .child(
                         icon_button("cancel-link", Glyph::X, "Закрыть").on_click(cx.listener(
                             |editor, _, window, cx| {

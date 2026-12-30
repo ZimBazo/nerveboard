@@ -290,7 +290,7 @@ def exercise_branch(binary, endpoint, api, space, page, page_changes, relay, bra
             state = third.note_blocks([""], ids=["p"])
             if state["pending"] != 0:
                 raise RuntimeError("Discard reopened with a non-empty FIFO")
-            third.ready('role:button id:local-draft label:"Скопировать черновик LiveNote"')
+            third.ready('role:button id:local-draft label:"Скопировать черновик заметки"')
             third.capture("04-discarded-" + branch)
 
     relay.wait("closed")

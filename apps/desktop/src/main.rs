@@ -47,6 +47,7 @@ pub(crate) struct Desktop {
     dialog: Option<Dialog>,
     settings: Option<settings::Settings>,
     dialog_focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     busy: bool,
     error: Option<String>,
 }
@@ -78,6 +79,7 @@ impl Desktop {
             dialog: None,
             settings: None,
             dialog_focus: cx.focus_handle(),
+            return_focus: None,
             busy: false,
             error: None,
         }

@@ -10,6 +10,7 @@ use gpui_kit::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
         menu::PopupMenu,
+        tooltip::Tooltip,
     },
 };
 use links::Links;
@@ -184,66 +185,61 @@ impl Editor {
                 view.blocks[range.start].kind,
                 nerveboard_live::BlockKind::Heading | nerveboard_live::BlockKind::Heading2
             );
-        let button = |id: &'static str, label: &'static str, hint: &'static str, action| {
-            Button::new(id)
-                .small()
-                .ghost()
-                .label(label)
-                .tooltip(hint)
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    editor.surface.update(cx, |s, cx| {
-                        if s.state()
-                            .blocks
-                            .as_ref()
-                            .is_some_and(|v| v.displayed == displayed)
-                        {
-                            s.group_action(action, window, cx);
-                        }
-                    });
-                    editor.focus(window, cx);
-                }))
+        let button = |id, glyph, hint, action| {
+            icon_button(id, glyph, hint).on_click(cx.listener(move |editor, _, window, cx| {
+                editor.surface.update(cx, |s, cx| {
+                    if s.state()
+                        .blocks
+                        .as_ref()
+                        .is_some_and(|v| v.displayed == displayed)
+                    {
+                        s.group_action(action, window, cx);
+                    }
+                });
+                editor.focus(window, cx);
+            }))
         };
         Some(
             row()
                 .flex_wrap()
                 .gap_1()
-                .child(caption(format!("Выбрано блоков: {}", range.len())))
+                .child(caption(format!("Выбрано блоков: {}", range.len())).mr_2())
                 .when(heading, |this| {
                     this.child(button(
                         "group-section",
-                        "Весь раздел",
+                        Glyph::ListCollapse,
                         "Выделить раздел (⌘⇧J)",
                         GroupAction::Section,
                     ))
                 })
                 .child(button(
                     "group-copy",
-                    "Копировать",
+                    Glyph::Copy,
                     "Копировать блоки (⌘C)",
                     GroupAction::Copy,
                 ))
                 .when(self.can_edit() && surface.group_writable(), |this| {
                     this.child(button(
                         "group-cut",
-                        "Вырезать",
+                        Glyph::Scissors,
                         "Вырезать блоки (⌘X)",
                         GroupAction::Cut,
                     ))
                     .child(button(
                         "group-paste",
-                        "Вставить ниже",
+                        Glyph::ClipboardPaste,
                         "Вставить после группы (⌘V)",
                         GroupAction::Paste,
                     ))
                     .child(button(
                         "group-duplicate",
-                        "Дублировать",
+                        Glyph::CopyPlus,
                         "Дублировать блоки (⌘D)",
                         GroupAction::Duplicate,
                     ))
                     .child(button(
                         "group-delete",
-                        "Удалить",
+                        Glyph::Trash,
                         "Удалить блоки (Delete)",
                         GroupAction::Delete,
                     ))
@@ -255,29 +251,26 @@ impl Editor {
         let surface = self.surface.read(cx);
         let state = surface.state();
         let (color, label) = if surface.has_unsubmitted_input() {
-            (
-                0x99600e,
-                "UI-ввод не сохранён · черновик только в памяти".into(),
-            )
+            (ERROR, "Ввод не сохранён · текст только в памяти".into())
         } else if state.held > 0 {
             (
                 ERROR,
                 format!("Правки удержаны: {} из {}", state.held, state.pending),
             )
         } else if !state.ready {
-            (MUTED, "Ввод недоступен · подключение/остановка".into())
+            (MUTED, "Ожидаем подключения…".into())
         } else if !state.connected {
             (
-                0x99600e,
+                ERROR,
                 format!("Нет связи · не отправлено {}", state.pending),
             )
         } else if state.pending > 0 {
             (MUTED, format!("Сохранение… ({})", state.pending))
         } else {
-            (OK, "Синхронизировано".into())
+            (MUTED, "Синхронизировано".into())
         };
         let details = format!(
-            "{} · {} · очередь {} · удержано {} · draft: {}",
+            "{} · {} · очередь {} · удержано {} · черновик: {}",
             if state.ready {
                 "Готов"
             } else {
@@ -298,21 +291,156 @@ impl Editor {
                 "нет"
             }
         );
-        column()
-            .gap_1()
-            .child(
-                caption(label.clone())
-                    .id("note-sync-status")
-                    .test_support()
-                    .aria_label(label)
+        let hint = format!(
+            "Версия {} · В очереди {} · Удержано {}",
+            state.revision, state.pending, state.held
+        );
+        row().flex_none().child(
+            row()
+                .id("note-live-state")
+                .test_support()
+                .aria_label(details)
+                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .gap_1p5()
+                .child(
+                    icon(
+                        if !state.connected {
+                            Glyph::CloudOff
+                        } else if state.pending > 0 || surface.has_unsubmitted_input() {
+                            Glyph::CloudUpload
+                        } else {
+                            Glyph::CloudCheck
+                        },
+                        15.,
+                    )
                     .text_color(rgb(color)),
-            )
+                )
+                .child(
+                    caption(label.clone())
+                        .id("note-sync-status")
+                        .test_support()
+                        .aria_label(label)
+                        .text_color(rgb(color)),
+                ),
+        )
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let surface = self.surface.read(cx);
+        let group = self.group_commands(cx);
+        let grouped = group.is_some();
+        let divider = || div().w_px().h(px(16.)).bg(rgb(LINE));
+        toolbar()
+            .when_some(group, |bar, commands| bar.child(commands))
+            .when(!grouped, |bar| bar.child(self.kind_picker(cx)))
+            .when(self.can_edit(), |bar| {
+                bar.child(divider())
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(
+                                icon_button("block-up", Glyph::ArrowUp, "Переместить выше (⌥↑)")
+                                    .disabled(!surface.can_move(false))
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.move_block(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                icon_button(
+                                    "block-down",
+                                    Glyph::ArrowDown,
+                                    "Переместить ниже (⌥↓)",
+                                )
+                                .disabled(!surface.can_move(true))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| editor.move_block(true, window, cx),
+                                )),
+                            ),
+                    )
+                    .child(divider())
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(
+                                icon_button("undo", Glyph::Undo2, "Отменить свою правку (⌘Z)")
+                                    .disabled(!surface.can_undo())
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.history(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                icon_button("redo", Glyph::Redo2, "Повторить свою правку (⌘⇧Z)")
+                                    .disabled(!surface.can_redo())
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.history(true, window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .when(!grouped, |bar| {
+                        bar.child(self.link_button(cx))
+                            .child(self.create_issue_button(cx))
+                    })
+            })
+            .when(!self.can_edit(), |bar| {
+                bar.child(div().flex_1())
+                    .child(icon(Glyph::Eye, 15.).text_color(rgb(MUTED)))
+                    .child(caption("Только чтение"))
+            })
+    }
+
+    fn title(&self, cx: &Context<Self>) -> Div {
+        let title = self.page.title.clone();
+        row()
+            .pl(surface::HANDLE)
+            .gap_1()
+            .flex_none()
+            .mb_2()
             .child(
-                caption(details.clone())
-                    .id("note-live-state")
+                div()
+                    .id("note-title")
                     .test_support()
-                    .aria_label(details),
+                    .aria_label(title.clone())
+                    .min_w_0()
+                    .flex_1()
+                    .font_family("Georgia")
+                    .text_size(px(34.))
+                    .line_height(px(44.))
+                    .font_weight(FontWeight::BOLD)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(title.clone())
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(title.clone())
+                            .max_w(px(360.))
+                            .build(window, cx)
+                    }),
             )
+            .when(self.page.archived, |row| {
+                row.child(caption("В архиве").id("note-archived").test_support())
+            })
+            .when(self.can_edit(), |row| {
+                row.child(
+                    icon_button("note-rename", Glyph::PencilLine, "Переименовать заметку")
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            if editor.can_edit() {
+                                cx.emit(PageAction::Rename);
+                            }
+                        })),
+                )
+                .child(
+                    icon_button(
+                        "note-archive",
+                        Glyph::Archive,
+                        "Переместить заметку в архив",
+                    )
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        if editor.can_edit() {
+                            cx.emit(PageAction::Archive);
+                        }
+                    })),
+                )
+            })
     }
 }
 
@@ -332,122 +460,61 @@ impl Render for Editor {
             self.focus(window, cx);
         }
         let surface = self.surface.read(cx);
-        let (undo, redo, up, down) = (
-            surface.can_undo(),
-            surface.can_redo(),
-            surface.can_move(false),
-            surface.can_move(true),
-        );
-        let scroll = surface.scroll.clone();
-        let ui_draft = surface.has_unsubmitted_input();
         let state = surface.state();
         let held = state.held > 0 || self.resolution.awaiting_queue();
         let show_error = !(self.resolution.awaiting_queue() || state.rejection.is_some());
-        let group = self.group_commands(cx);
-        let grouped = group.is_some();
-        let toolbar =
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap_2()
-                .child(self.status(cx))
-                .child(div().flex_1())
-                .when_some(group, |this, commands| this.child(commands))
-                .when(!grouped, |this| this.child(self.kind_picker(cx)))
-                .when(editable && !grouped, |this| {
-                    this.child(self.create_issue_button(cx))
-                        .child(self.link_button(cx))
-                })
-                .when(editable, |this| {
-                    this.child(
-                        Button::new("undo")
-                            .small()
-                            .ghost()
-                            .label("Отменить")
-                            .tooltip("Отменить свою правку (⌘Z)")
-                            .disabled(!undo)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.history(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("redo")
-                            .small()
-                            .ghost()
-                            .label("Повторить")
-                            .tooltip("Повторить свою правку (⌘⇧Z)")
-                            .disabled(!redo)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.history(true, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("block-up")
-                            .small()
-                            .ghost()
-                            .label(if grouped {
-                                "Выше"
-                            } else {
-                                "Блок выше"
-                            })
-                            .tooltip("Переместить выше (⌥↑)")
-                            .disabled(!up)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.move_block(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("block-down")
-                            .small()
-                            .ghost()
-                            .label(if grouped {
-                                "Ниже"
-                            } else {
-                                "Блок ниже"
-                            })
-                            .tooltip("Переместить ниже (⌥↓)")
-                            .disabled(!down)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.move_block(true, window, cx)
-                            })),
-                    )
-                })
-                .when(!editable, |this| this.child(caption("Только чтение")));
-        let body = column().size_full().min_h_0().min_w_0().max_w(px(920.)).gap_3().pt(px(24.)).pb(px(14.))
-            .child(toolbar)
+        let body = column()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .max_w(px(780.))
+            .gap_3()
+            .pt(px(if held || self.links.picking { 16. } else { 44. }))
             .when_some(surface.group_error, |this, msg| this.child(warning(msg).id("group-refused").test_support()))
-            .when(self.surface.read(cx).kind_refused, |this| this.child(warning("Тип не изменён. Проверьте блок и выберите тип заново.").id("block-kind-refused").test_support()))
-            .when(self.surface.read(cx).bold_refused, |this| this.child(warning("Начертание не изменено. Проверьте выделение и доступ к заметке.").id("block-bold-refused").test_support()))
+            .when(surface.kind_refused, |this| this.child(warning("Тип не изменён. Проверьте блок и выберите тип заново.").id("block-kind-refused").test_support()))
+            .when(surface.bold_refused, |this| this.child(warning("Начертание не изменено. Проверьте выделение и доступ к заметке.").id("block-bold-refused").test_support()))
             .when(editable && self.links.picking, |this| this.child(self.picker(cx)))
             .when_some(self.issue_creation_message(), |this, msg| this.child(warning(msg)))
             .when_some(self.creation_actions(cx), |this, actions| this.child(actions))
             .when(self.waiting_to_leave, |this| this.child(warning("Перед уходом завершите ввод и дождитесь подтверждения правок. Для удержанной очереди выберите действие.")))
             .when_some(state.error.as_ref().filter(|_| show_error), |this, error| this.child(warning(error)))
-            .when(ui_draft, |this| this.child(row().flex_wrap().gap_2().child(caption("UI-черновик (IME/непринятый ввод) только в памяти; это не черновик LiveNote."))
-                .child(Button::new("copy-ui-draft").small().label("Скопировать UI-черновик").on_click(cx.listener(|editor, _, _, cx| {
+            .when(surface.composing(), |this| this.child(row().flex_wrap().gap_2().child(caption("Пока вы вводите текст, он хранится только в памяти."))
+                .child(Button::new("copy-ui-draft").small().label("Скопировать ввод").on_click(cx.listener(|editor, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(editor.surface.read(cx).copy_text()));
                 })))
                 .child(Button::new("reset-ui-draft").small().label("Вернуться к заметке").on_click(cx.listener(|editor, _, window, cx| {
                     editor.surface.update(cx, |surface, cx| surface.reset_input(window, cx));
                 })))))
             .when_some(self.draft_panel(cx), |this, panel| this.child(panel))
-            .child(row().gap_2()
-                .child(div().id("note-title").test_support().aria_label(self.page.title.clone()).min_w_0().flex_1().text_size(px(31.)).font_weight(FontWeight::BOLD).child(self.page.title.clone()))
-                .when(self.page.archived, |this| this.child(caption("В архиве").id("note-archived").test_support()))
-                .when(editable, |this| this
-                    .child(Button::new("note-rename").small().ghost().label("Переименовать").on_click(cx.listener(|editor, _, _, cx| { if editor.can_edit() { cx.emit(PageAction::Rename); } })))
-                    .child(Button::new("note-archive").small().ghost().label("В архив").on_click(cx.listener(|editor, _, _, cx| { if editor.can_edit() { cx.emit(PageAction::Archive); } })))))
-            .child(div().id("editor").test_support().aria_label("Текст заметки").flex_1().min_h_0().when(held, |this| this.min_h(px(72.))).w_full().overflow_y_scroll().track_scroll(&scroll)
+            .child(self.title(cx))
+            .child(div().id("editor").test_support().aria_label("Текст заметки").flex_1().min_h_0().when(held, |this| this.min_h(px(72.))).w_full().overflow_y_scroll().track_scroll(&surface.scroll)
                 .on_action(cx.listener(|editor, _: &kind::ChooseKind, window, cx| editor.open_kind_menu(window, cx)))
                 .child(self.surface.clone()))
-            .child(self.linked_issues(cx))
-            .when(state.ready, |this| this.child(caption(format!("Версия {}", state.revision))))
             .id("note-body").when(held, |this| this.overflow_y_scroll());
-        row()
+        column()
             .size_full()
             .min_h_0()
-            .px(px(24.))
-            .justify_center()
-            .child(body)
+            .min_w_0()
+            .child(self.toolbar(cx))
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(24.))
+                    .justify_center()
+                    .child(body),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .px(px(20.))
+                    .py_2()
+                    .min_h(px(40.))
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(self.linked_issues(cx))
+                    .child(self.status(cx)),
+            )
     }
 }

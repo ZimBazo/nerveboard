@@ -3,7 +3,7 @@ use gpui_kit::{
     TestSupportExt,
     component::{
         Disableable, Selectable, Sizable,
-        button::Button,
+        button::{Button, ButtonVariants},
         menu::{PopupMenu, PopupMenuItem},
     },
 };
@@ -48,6 +48,7 @@ impl Editor {
             .flex_none()
             .child(
                 Button::new("block-kind")
+                    .ghost()
                     .small()
                     .w(px(126.))
                     .label(short)
