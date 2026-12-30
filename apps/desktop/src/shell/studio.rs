@@ -1,6 +1,7 @@
 mod agenda;
 mod cover;
 mod preferences;
+mod project;
 #[cfg(test)]
 mod tests;
 mod widgets;
@@ -11,7 +12,7 @@ use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
 use gpui_kit::{
     TestSupportExt,
-    component::{Disableable, spinner::Spinner},
+    component::{Disableable, spinner::Spinner, tooltip::Tooltip},
 };
 use nerveboard_core::{ApiError, Issue, IssueStatus, Page, Space};
 use uuid::Uuid;
@@ -26,17 +27,21 @@ use crate::{
 use agenda::Agenda;
 use cover::CoverPicker;
 use preferences::Preferences;
+use project::Project;
 use widgets::{Widget, WidgetPicker};
 
 #[derive(Default)]
 pub(crate) struct Studio {
     state: State,
     agenda: Agenda,
+    project: Option<Project>,
+    project_trigger: OnceCell<FocusHandle>,
     preferences: Preferences,
     cover: CoverPicker,
     widgets: WidgetPicker,
     recent: Vec<Uuid>,
     pub(super) task_panel: Option<Entity<Tasks>>,
+    last_issue: Option<(Uuid, FocusHandle)>,
     create_focus: OnceCell<FocusHandle>,
 }
 
@@ -68,6 +73,8 @@ impl Studio {
     pub(super) fn close(&mut self) {
         // Dropping the GPUI task cancels delivery, including on re-entry to the same space.
         self.state = State::Closed;
+        self.project = None;
+        self.last_issue = None;
         self.task_panel = None;
         self.preferences.loading = None;
         self.cover.menu = None;
@@ -95,6 +102,20 @@ impl Studio {
             .chain(pages.iter().filter(|page| !self.recent.contains(&page.id)))
             .filter(|page| !page.archived)
             .take(3)
+    }
+
+    fn return_focus(&self, issues: &[Issue], user: Uuid) -> Option<&FocusHandle> {
+        let Some((id, trigger)) = &self.last_issue else {
+            return self.create_focus.get();
+        };
+        if let Some(project) = &self.project {
+            return Some(if project::upcoming(issues).any(|issue| issue.id == *id) {
+                trigger
+            } else {
+                &project.tasks
+            });
+        }
+        self.agenda.return_focus(issues, user, *id, trigger)
     }
 }
 
@@ -205,7 +226,7 @@ impl Desktop {
         {
             return;
         }
-        self.studio.agenda.last_issue = id.map(|id| (id, cx.focus_handle()));
+        self.studio.last_issue = id.map(|id| (id, cx.focus_handle()));
         // Keep any unsaved edits in the Tasks section independent of this modal.
         let panel = cx.new(|cx| {
             let mut tasks = Tasks::new(client.clone(), space, self.runtime.clone());
@@ -263,11 +284,7 @@ impl Desktop {
                 self.studio.task_panel = None;
                 self.refresh_studio_access(window, cx);
                 if let (State::Ready(issues), Some(user)) = (&self.studio.state, &self.user)
-                    && let Some(trigger) = self
-                        .studio
-                        .agenda
-                        .return_focus(issues, user.id)
-                        .or_else(|| self.studio.create_focus.get())
+                    && let Some(trigger) = self.studio.return_focus(issues, user.id)
                 {
                     window.focus(trigger, cx);
                 }
@@ -278,17 +295,16 @@ impl Desktop {
 
     pub(super) fn studio_view(&self, cx: &Context<Self>) -> AnyElement {
         let today = Local::now().date_naive();
-        let create_focus = self
-            .space
-            .as_ref()
-            .filter(|space| space.role.can_write())
-            .map(|_| self.studio.create_focus.get_or_init(|| cx.focus_handle()));
+        let project = self.studio.project.as_ref();
         let loading = matches!(self.studio.state, State::Loading { .. });
         let prefs = &self.studio.preferences;
-        let widgets = prefs.widgets();
         let toolbar = toolbar()
-            .child(icon(Glyph::Layers, 16.))
-            .child(div().font_weight(FontWeight::MEDIUM).child("Студия"))
+            .map(|bar| match project {
+                Some(project) => bar.child(project.back_button(cx)),
+                None => bar
+                    .child(icon(Glyph::Layers, 16.))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Студия")),
+            })
             .child(div().flex_1())
             .child(
                 icon_button("studio-refresh", Glyph::RefreshCw, "Обновить Студию")
@@ -296,12 +312,18 @@ impl Desktop {
                     .on_click(cx.listener(|app, _, window, cx| app.load_studio(window, cx))),
             );
         let mut content = column()
-            .id("studio-scroll")
+            .id(if project.is_some() {
+                "project-scroll"
+            } else {
+                "studio-scroll"
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .items_center()
-            .child(self.studio_heading(today, cx))
+            .when(project.is_none(), |body| {
+                body.child(self.studio_heading(today, cx))
+            })
             .children(
                 [
                     ("studio-cover-error", prefs.cover_error),
@@ -318,65 +340,104 @@ impl Desktop {
                     )
                 }),
             );
-        content = match (&self.studio.state, &self.user) {
-            (State::Ready(issues), Some(user)) if prefs.loading.is_none() => content.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .w_full()
-                    .max_w(px(1380.))
-                    .px(relative(0.04))
-                    .gap_x(relative(0.045))
-                    .pb_8()
-                    .when(widgets.schedule(), |body| {
-                        body.child(self.studio.agenda.render(
-                            issues,
-                            user.id,
-                            today,
-                            create_focus,
-                            widgets,
-                            cx,
-                        ))
-                    })
-                    .when(widgets.summary(), |body| {
-                        body.child(
-                            column()
-                                .flex_none()
-                                .w(if widgets.schedule() {
-                                    relative(0.34)
-                                } else {
-                                    relative(1.)
-                                })
-                                .min_w_0()
-                                .gap_6()
-                                .when(widgets.has(Widget::Pages), |column| {
-                                    column.child(self.studio_pages(cx))
-                                })
-                                .when(widgets.has(Widget::Progress), |column| {
-                                    column.child(progress(issues, cx))
-                                })
-                                .when(widgets.has(Widget::Load), |column| {
-                                    column.child(workload(issues))
-                                }),
-                        )
-                    }),
-            ),
-            (State::AccessChanged { .. }, _) => content.child(
+        content = match (&self.studio.state, &self.user, &self.space) {
+            (State::Ready(issues), Some(user), Some(space)) if prefs.loading.is_none() => {
+                if let Some(project) = project {
+                    content
+                        .child(self.project_heading(project, space, issues, cx))
+                        .child(self.project_columns(issues, today, cx))
+                } else {
+                    content.child(self.calendar_columns(
+                        issues,
+                        user.id,
+                        space.role.can_write(),
+                        today,
+                        cx,
+                    ))
+                }
+            }
+            (State::AccessChanged { .. }, ..) => content.child(
                 div()
                     .w_full()
                     .px_6()
                     .child(warning("Доступ изменился. Обновите список пространств.")),
             ),
-            (State::Failed(message), _) => {
+            (State::Failed(message), ..) => {
                 content.child(div().w_full().px_6().child(warning(message)))
             }
             _ => content.child(row().gap_2().child(Spinner::new()).child("Загрузка…")),
         };
         column()
             .size_full()
+            .when(
+                project.is_some() && self.studio.cover.menu.is_none(),
+                |root| {
+                    root.on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
+                        {
+                            cx.stop_propagation();
+                            app.return_to_studio(window, cx);
+                        }
+                    }))
+                },
+            )
             .child(toolbar)
             .child(content)
             .into_any_element()
+    }
+
+    fn calendar_columns(
+        &self,
+        issues: &[Issue],
+        user: Uuid,
+        writable: bool,
+        today: NaiveDate,
+        cx: &Context<Self>,
+    ) -> Div {
+        let widgets = self.studio.preferences.widgets();
+        studio_columns()
+            .when(widgets.schedule(), |body| {
+                body.child(self.studio.agenda_view(issues, user, today, writable, cx))
+            })
+            .when(widgets.summary(), |body| {
+                body.child(
+                    column()
+                        .flex_none()
+                        .w(if widgets.schedule() {
+                            relative(0.34)
+                        } else {
+                            relative(1.)
+                        })
+                        .min_w_0()
+                        .gap_6()
+                        .when(widgets.has(Widget::Pages), |column| {
+                            column.child(self.studio_pages(self.studio.pages(&self.pages), cx))
+                        })
+                        .when(widgets.has(Widget::Progress), |column| {
+                            column.child(progress(issues, cx))
+                        })
+                        .when(widgets.has(Widget::Load), |column| {
+                            column.child(workload(issues))
+                        }),
+                )
+            })
+    }
+
+    fn covered_heading(&self) -> Div {
+        row()
+            .relative()
+            .flex_none()
+            .w_full()
+            .max_w(px(1380.))
+            .when_some(self.studio.preferences.cover.image(), |heading, cover| {
+                heading.child(
+                    img(cover)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
+            })
     }
 
     fn studio_heading(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
@@ -396,78 +457,84 @@ impl Desktop {
         ];
         let date = format!("{} {}", today.day(), MONTHS[today.month0() as usize]);
         let weekday = agenda::weekday(today);
-        row()
-            .relative()
-            .flex_none()
-            .w_full()
-            .max_w(px(1380.))
-            .h(px(128.))
-            .when_some(self.studio.preferences.cover.image(), |heading, cover| {
-                heading.child(
-                    img(cover)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
+        self.covered_heading().h(px(128.)).child(
+            row()
+                .relative()
+                .w_full()
+                .px(relative(0.04))
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(42.))
+                        .line_height(px(52.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(date),
                 )
-            })
-            .child(
-                row()
-                    .relative()
-                    .w_full()
-                    .px(relative(0.04))
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(42.))
-                            .line_height(px(52.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(date),
+                .child(div().flex_none().text_color(rgb(MUTED)).child(weekday))
+                .child(div().flex_1())
+                .when_some(self.space.as_ref(), |row, space| {
+                    let label = format!("Открыть проект · {}", space.name);
+                    let space_id = space.id;
+                    row.child(
+                        control("studio-project", label.clone())
+                            .test_support()
+                            .track_focus(
+                                self.studio
+                                    .project_trigger
+                                    .get_or_init(|| cx.focus_handle()),
+                            )
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(label.clone())
+                                    .max_w(px(360.))
+                                    .build(window, cx)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .max_w(relative(0.25))
+                            .rounded_md()
+                            .p_2()
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.open_project(space_id, window, cx)
+                            }))
+                            .child(icon(Glyph::Folder, 16.))
+                            .child(div().min_w_0().truncate().child(space.name.clone()))
+                            .child(icon(Glyph::ArrowUpRight, 14.)),
                     )
-                    .child(div().flex_none().text_color(rgb(MUTED)).child(weekday))
-                    .child(div().flex_1())
-                    .when_some(self.space.as_ref(), |row, space| {
-                        row.child(
-                            control("studio-board", format!("Открыть доску · {}", space.name))
-                                .test_support()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .max_w(relative(0.25))
-                                .rounded_md()
-                                .p_2()
-                                .hover(|s| s.bg(rgb(HOVER)))
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.switch(Section::Board, None, window, cx)
-                                }))
-                                .child(icon(Glyph::PanelsTopLeft, 16.))
-                                .child(div().min_w_0().truncate().child(space.name.clone()))
-                                .child(icon(Glyph::ArrowUpRight, 14.)),
-                        )
-                    })
-                    .child(
-                        row()
-                            .flex_none()
-                            .gap_1()
-                            .child(self.studio_cover_button(cx))
-                            .child(self.studio_widgets_button(cx)),
-                    ),
-            )
+                })
+                .child(
+                    row()
+                        .flex_none()
+                        .gap_1()
+                        .child(self.studio_cover_button(cx))
+                        .child(self.studio_widgets_button(cx)),
+                ),
+        )
     }
 
-    fn studio_pages(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let mut pages = self.studio.pages(&self.pages).peekable();
+    fn studio_pages<'a>(
+        &self,
+        pages: impl Iterator<Item = &'a Page>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut pages = pages.peekable();
+        let (id, title, item_id) = if self.studio.project.is_some() {
+            ("project-pages", "Страницы", "project-page")
+        } else {
+            ("studio-pages", "Продолжить", "studio-page")
+        };
         let writable = self
             .space
             .as_ref()
             .is_some_and(|space| space.role.can_write());
         column()
-            .id("studio-pages")
+            .id(id)
             .test_support()
-            .aria_label("Продолжить")
-            .child(section_header("Продолжить").when(writable, |this| {
+            .aria_label(title)
+            .child(section_header(title).when(writable, |this| {
                 this.child(self.form_button("studio-new-page", Form::Page, cx))
             }))
             .when(pages.peek().is_none(), |this| {
@@ -476,7 +543,7 @@ impl Desktop {
             .children(pages.enumerate().map(|(index, page)| {
                 let page = page.clone();
                 let recent = self.studio.recent.contains(&page.id);
-                control(("studio-page", index), page.title.clone())
+                control((item_id, index), page.title.clone())
                     .test_support()
                     .flex()
                     .items_center()
@@ -522,7 +589,19 @@ impl Desktop {
                         app.open_page(page.clone(), window, cx)
                     }))
             }))
+            .into_any_element()
     }
+}
+
+fn studio_columns() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .w_full()
+        .max_w(px(1380.))
+        .px(relative(0.04))
+        .gap_x(relative(0.045))
+        .pb_8()
 }
 
 fn studio_popover(menu: impl IntoElement) -> Div {
@@ -592,12 +671,15 @@ fn progress(issues: &[Issue], cx: &Context<Desktop>) -> impl IntoElement {
     .on_click(cx.listener(|app, _, window, cx| app.switch(Section::Tasks, None, window, cx)))
 }
 
-fn workload(issues: &[Issue]) -> impl IntoElement + use<> {
-    let mut counts = std::collections::HashMap::new();
-    for issue in issues
+fn open_issues(issues: &[Issue]) -> impl Iterator<Item = &Issue> {
+    issues
         .iter()
         .filter(|issue| issue.status != IssueStatus::Done)
-    {
+}
+
+fn workload(issues: &[Issue]) -> impl IntoElement + use<> {
+    let mut counts = std::collections::HashMap::new();
+    for issue in open_issues(issues) {
         let name = issue
             .assignee
             .as_ref()

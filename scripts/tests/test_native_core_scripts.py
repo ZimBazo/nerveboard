@@ -46,6 +46,18 @@ class NativeCoreScriptTests(unittest.TestCase):
         self.run = Path(self.tmp.name)
         self.binary = self.run / "artifact/nerveboard-desktop"
 
+    def test_client_deadline_is_per_scenario_and_cleared_after_timeout(self):
+        for options, seconds in (({}, 90), ({"timeout": 240}, 240)):
+            with self.subTest(seconds=seconds), patch.object(identity, "create_run", return_value=self.run), \
+                 patch.object(identity, "pin_client", return_value=self.binary), \
+                 patch.object(duo.signal, "signal") as handler, patch.object(duo.signal, "alarm") as alarm:
+                with self.assertRaisesRegex(RuntimeError, f"^{seconds} second timeout$"):
+                    with duo.pinned_client(**options):
+                        alarm.assert_called_once_with(seconds)
+                        handlers = dict(call.args for call in handler.call_args_list)
+                        handlers[duo.signal.SIGALRM](duo.signal.SIGALRM, None)
+                self.assertEqual(alarm.call_args.args, (0,))
+
     def pin(self):
         source = self.run / "fixture-bundle/Contents/MacOS/nerveboard-desktop"
         source.parent.mkdir(parents=True)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio widgets, covers, calendar and task cards in two hidden GPUI windows.
+"""Studio calendar, project overview and task cards in two hidden GPUI windows.
 
 Requires explicit GUI/DB authorization, TEST_DATABASE_URL for a fresh local
 PG18 instance, psql, the server binary and the signed debug test bundle.
@@ -216,31 +216,79 @@ def widgets(ui, mine, day):
 
 
 def check_long_heading(ui):
-    if button(ui, "studio-board") != "Открыть доску · " + SECOND_SPACE:
-        raise RuntimeError("The board link lost the full space name")
     right = 0
-    for name in ("studio-board", "studio-cover", "studio-widgets"):
+    for name in ("studio-project", "studio-cover", "studio-widgets"):
         bounds = ui.element("role:button id:" + name)["bounds"]
         if bounds["x"] < right or bounds["x"] + bounds["width"] > ui.window["width"] + 1:
             raise RuntimeError(f"{ui.name}: {name} overlaps another heading action or leaves the window")
         right = bounds["x"] + bounds["width"]
 
 
-def check_issues(ui, expected):
+def check_issues(ui, expected, section="studio"):
     # Match the full accessible titles, including off-screen and visually truncated rows.
+    prefix = section + "-issue-"
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         buttons = ui.command("find role:button")["elements"]
-        rows = [item for item in buttons if item["path"] and item["path"][-1].startswith("studio-issue-")]
+        rows = [item for item in buttons if item["path"] and item["path"][-1].startswith(prefix)]
         labels = {item["path"][-1]: item["label"] or "" for item in rows}
         if len(rows) == len(expected) and all(
-            labels.get(f"studio-issue-{idx}", "").startswith(f"{issue['key']} · {issue['title']} · ")
+            labels.get(f"{prefix}{idx}", "").startswith(f"{issue['key']} · {issue['title']} · ")
             for idx, issue in enumerate(expected)
         ):
             return
         ui.command("wait 100")
     ui.capture("unexpected-issues")
     raise RuntimeError(f"{ui.name}: expected {[i['key'] for i in expected]}, found {list(labels)}")
+
+
+def open_project(ui, count, name="Запуск", *, keyboard=False):
+    if button(ui, "studio-project") != "Открыть проект · " + name:
+        raise RuntimeError("Project link lost the full space name")
+    if keyboard:
+        ui.command("key enter")
+    else:
+        ui.click("studio-project")
+    ui.ready(f'id:project-title label:"{name}"')
+    ui.ready(f'id:project-count label:"Открытых задач · {count}"')
+    if not ui.element('role:button id:project-back label:"В Студию"')["focused"]:
+        raise RuntimeError("Expected focus on the way back to Studio")
+    if button(ui, "project-tasks") != "Задачи" or button(ui, "project-board") != "Доска":
+        raise RuntimeError("Missing project navigation")
+    roles.absent(ui, "studio-widgets", "studio-scope", "studio-issue-0", "studio-new-task")
+
+
+def back_in_studio(ui):
+    if not ui.element("id:studio-project")["focused"]:
+        raise RuntimeError("Leaving the project must return focus to the space name")
+    roles.absent(ui, "project-title", "project-count", "project-issue-0", "project-page-0")
+
+
+def project_calendar(ui, issues, day):
+    week = button(ui, day)
+    open_project(ui, 5)
+    check_cover(ui, "prism")
+    check_issues(ui, issues[:4], "project")
+    ui.capture("24-project")
+    # The personal calendar is empty, but the project includes the owner's task.
+    open_task(ui, issues[3], 3, section="project")
+    ui.command("key escape")
+    roles.absent(ui, "task-editor")
+    if not ui.element("id:project-issue-3")["focused"]:
+        raise RuntimeError("Expected focus on the project's task after Esc")
+    ui.command("key escape")
+    back_in_studio(ui)
+    open_project(ui, 5, keyboard=True)
+    open_covers(ui, "prism")
+    ui.command("key escape")
+    check_cover(ui, "prism", focused=True)
+    ui.ready("id:project-title")
+    ui.command("key escape")
+    back_in_studio(ui)
+    if (button(ui, day) != week or not ui.element("id:" + day)["selected"]
+            or button(ui, "studio-scope") != "Вся команда"):
+        raise RuntimeError("Project navigation changed the selected week, day or personal scope")
+    ui.ready('id:studio-empty-issues label:"На этот день открытых задач нет."')
 
 
 def filters(ui, issues, today):
@@ -272,14 +320,15 @@ def filters(ui, issues, today):
     ui.click(day)
     ui.ready('id:studio-empty-issues label:"На этот день открытых задач нет."')
     check_issues(ui, [])
+    project_calendar(ui, issues, day)
     ui.click("studio-today")
     check_issues(ui, mine)
     if button(ui, day) != week[today.weekday()]:
         raise RuntimeError("The calendar did not return to the current week")
 
 
-def open_task(ui, issue, index=0):
-    row = f"studio-issue-{index}"
+def open_task(ui, issue, index=0, *, section="studio"):
+    row = f"{section}-issue-{index}"
     button(ui, row)
     ui.click(row)
     ui.ready("id:task-title within=task-editor", issue["title"])
@@ -425,6 +474,75 @@ def read_only(ui, api, base, member, issue, today):
         raise RuntimeError("A denied edit or read-only card changed the task")
 
 
+def project_archive(ui, api, base, member, today, day):
+    original = api(base + "/issues")
+    issue = api(base + "/issues", title="Проверить старую заявку", status="todo",
+                due_date=(today - timedelta(days=1)).isoformat(), assignee_id=member["id"])
+    open_project(ui, 6)
+    open_task(ui, issue, section="project")
+    ui.click("task-archive")
+    ui.ready('id:project-count label:"Открытых задач · 5"')
+    if not ui.element("id:project-tasks")["focused"]:
+        raise RuntimeError("Archiving the selected project task must focus Tasks")
+    if (api("issues/" + issue["id"]) != dict(issue, archived=True, version=issue["version"] + 1)
+            or api(base + "/issues") != original):
+        raise RuntimeError("Project archive changed the wrong task")
+    ui.click("project-back")
+    back_in_studio(ui)
+    if not ui.element("id:" + day)["selected"] or button(ui, "studio-scope") != "Мои задачи":
+        raise RuntimeError("Archiving in the project changed the team calendar")
+    check_issues(ui, [])
+
+
+def project_reader(ui, api, base, issues, today):
+    # The owner's new task predates all other deadlines and is absent from the cached calendar.
+    overdue = api(base + "/issues", title="Сверить сроки поставки", status="todo",
+                  due_date=(today - timedelta(days=1)).isoformat())
+    open_project(ui, 6)
+    roles.absent(ui, "studio-new-page")
+    check_issues(ui, [overdue, *issues[:4]], "project")
+    ui.capture("25-project-viewer")
+    ui.click("project-issue-0")
+    ui.ready(f'id:task-view-title label:"{overdue["title"]}" within=task-editor')
+    roles.absent(ui, "task-title", "task-save", "task-archive")
+    ui.click("task-dismiss")
+    if not ui.element("id:project-issue-0")["focused"]:
+        raise RuntimeError("Reader lost focus after closing the project's card")
+    if api("issues/" + overdue["id"]) != overdue:
+        raise RuntimeError("Reader changed the overdue task")
+    api("issues/" + overdue["id"] + "/archive", version=overdue["version"])
+    ui.click("studio-refresh")
+    ui.ready('id:project-count label:"Открытых задач · 5"')
+    check_issues(ui, issues[:4], "project")
+
+
+def project_links(ui, pages, issue):
+    open_project(ui, 5)
+    ui.click("project-tasks")
+    ui.ready("id:tasks-refresh")
+    ui.ready(issue_selector(issue, issue["assignee"]["display_name"]))
+    open_studio(ui)
+    open_project(ui, 5)
+    ui.click("project-board")
+    ui.ready("id:board-surface")
+    ui.ready("id:board-refresh")
+    open_studio(ui)
+    open_project(ui, 5)
+    # In the narrow layout, the full page list follows the tasks.
+    ui.command("scroll id:project-issue-0 0 -640")
+    ui.command("frame 3")
+    for index, page in enumerate(pages):
+        if button(ui, f"project-page-{index}") != page["title"]:
+            raise RuntimeError("Expected all active pages in server order")
+    roles.absent(ui, "project-page-4")
+    ui.capture("26-project-pages")
+    ui.click("project-page-2")
+    ui.ready(f'id:note-title label:"{pages[2]["title"]}"')
+    note(ui, [""], ids=["p"])
+    if not ui.element(smoke.NOTE_INPUT)["focused"]:
+        raise RuntimeError("Opening a project page must focus the editor")
+
+
 def deny_creation(ui, api, base, member):
     open_studio(ui)
     title = "Не создавать после отзыва прав"
@@ -474,9 +592,7 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     ui.click("studio-progress")
     ui.ready("id:tasks-refresh")
     open_studio(ui)
-    ui.click("studio-board")
-    ui.ready("id:board-surface")
-    ui.ready("id:board-refresh")
+    project_links(ui, pages, issues[0])
     open_studio(ui)
     check_issues(ui, issues[:3])
     issue = issues[0]
@@ -524,6 +640,20 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
     check_long_heading(ui)
     ui.ready('id:studio-empty-load label:"Открытых задач пока нет."')
     ui.capture("06-empty")
+    open_project(ui, 0, SECOND_SPACE)
+    ui.ready('id:project-empty-issues label:"Нет открытых задач со сроком."')
+    roles.absent(ui, "project-page-0", "project-issue-0")
+    ui.ready("id:studio-new-page")
+    check_cover(ui, "spectrum")
+    ui.capture("27-project-empty")
+    choose_cover(ui, "spectrum", "prism")
+    ui.click("project-back")
+    back_in_studio(ui)
+    check_cover(ui, "prism")
+    choose_cover(ui, "prism", "spectrum")
+    open_project(ui, 0, SECOND_SPACE)
+    ui.click("nav-studio")
+    back_in_studio(ui)
     ui.click("space-0")
     note(ui, [""], ids=["p"])
     open_studio(ui)
@@ -539,14 +669,17 @@ def exercise(ui, api, base, pages, issues, member, empty_base, today):
         raise RuntimeError("Unexpected writes after the external update")
     created, day = create_tasks(ui, api, base, issues, member, today)
     edit_tasks(ui, api, base, issues, created, day)
+    project_archive(ui, api, base, member, today, day)
     read_only(ui, api, base, member, updated, today)
+    project_reader(ui, api, base, issues, today)
 
     api(f"{base}/members/{member['id']}", method="DELETE")
     ui.click("studio-refresh")
     ui.ready(roles.DENIED)
     ui.ready(f'id:space-0 label:"{SECOND_SPACE}"')
     ui.ready('id:empty-create label:"Создать заметку"')
-    roles.absent(ui, "space-1", "page-0", "studio-issue-0", "studio-page-0", "editor", "task-editor")
+    roles.absent(ui, "space-1", "page-0", "studio-issue-0", "studio-page-0", "editor", "task-editor",
+                 "project-title", "project-count", "project-issue-0", "project-page-0", "project-back")
     ui.capture("07-revoked")
 
     # A colleague creates the first page while this space has no active editor.
@@ -617,7 +750,8 @@ def main():
     binaries = {path: acceptance.sha256(path) for path in (identity.CLIENT, smoke.SERVER)}
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", identity.APP], check=True, env=env)
     acceptance.check_database(url, sys.stdout.buffer)
-    with duo.pinned_client() as binary:
+    # Both viewport runs and the reader's restart share this process deadline.
+    with duo.pinned_client(timeout=240) as binary:
         screens = binary.parent.parent / "screens"
         print(f"Studio screenshots in {screens}", flush=True)
         if acceptance.sha256(binary) != binaries[identity.CLIENT]:
@@ -640,7 +774,8 @@ def main():
                         profile, previous_email = ui.profile, email
                     print(f"Passed {size}: scope, day, week, note, progress, board, task, refresh, empty space, "
                           "return, revocation, first new note, cancel, create for self and teammate, denied save, "
-                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer, covers, widgets",
+                          "fresh title, Kanban, Esc, rename, complete, archive, denied edit, viewer, covers, widgets, "
+                          "project deadlines, pages, routes, focus, refresh and access loss",
                           flush=True)
                 print("Passed: restored the reader's cover and widgets after restarting with the same profile", flush=True)
         finally:

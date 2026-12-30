@@ -1,4 +1,7 @@
-use super::{Issue, IssueStatus, Page, State, Studio, SvgRenderer, Uuid, cover::Cover};
+use super::{
+    Issue, IssueStatus, Page, State, Studio, SvgRenderer, Uuid, cover::Cover, open_issues,
+    project::upcoming,
+};
 use std::sync::Arc;
 
 #[test]
@@ -94,6 +97,49 @@ fn snapshot_filters_before_progress_and_orders_undated_tasks_last() {
     assert!(matches!(studio.state, State::Closed));
 }
 
+#[test]
+fn project_counts_all_open_tasks_but_shows_only_the_first_eight_deadlines() {
+    let space = Uuid::now_v7();
+    let mut studio = Studio::default();
+    let mut rows = vec![
+        Issue {
+            start_date: Some("2026-12-01".into()),
+            ..issue(space, None)
+        },
+        Issue {
+            status: IssueStatus::Done,
+            ..issue(space, Some("2026-12-01"))
+        },
+        Issue {
+            archived: true,
+            ..issue(space, Some("2026-12-02"))
+        },
+        issue(Uuid::now_v7(), Some("2026-12-03")),
+    ];
+    let overdue = issue(space, Some("2026-12-04"));
+    rows.push(overdue.clone());
+    studio.set_issues(space, rows);
+    let State::Ready(rows) = &studio.state else {
+        panic!("No snapshot")
+    };
+    assert_eq!(open_issues(rows).count(), 2);
+    assert_eq!(upcoming(rows).collect::<Vec<_>>(), [&overdue]);
+
+    let mut rows = rows.clone();
+    for day in (1..=8).rev() {
+        rows.push(issue(space, Some(&format!("2027-01-{day:02}"))));
+    }
+    studio.set_issues(space, rows);
+    let State::Ready(rows) = &studio.state else {
+        panic!("No snapshot")
+    };
+    let nearest: Vec<_> = upcoming(rows).collect();
+    assert_eq!(open_issues(rows).count(), 10);
+    assert_eq!(nearest.len(), 8);
+    assert_eq!(nearest[0], &overdue);
+    assert_eq!(nearest[7].due_date.as_deref(), Some("2027-01-07"));
+}
+
 #[cfg(feature = "native-tests")]
 mod navigation {
     use super::super::{
@@ -151,6 +197,36 @@ mod navigation {
             })
             .unwrap();
         cx.update(|cx| check(app.read(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn project_rechecks_membership_and_ignores_stale_navigation(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        with_studio(
+            cx,
+            |app, window, cx| {
+                let space = app.space.clone().unwrap();
+                let stale = super::issue(space.id, None);
+                app.studio.preview_issues(space.id, vec![stale.clone()]);
+                app.open_project(Uuid::now_v7(), window, cx);
+                assert!(app.studio.project.is_none());
+                app.open_project(space.id, window, cx);
+                assert!(app.studio.project.is_some());
+                assert!(matches!(app.studio.state, State::Loading { .. }));
+                app.studio_loaded(space.id, Ok((vec![stale], vec![], vec![])), window, cx);
+                assert!(matches!(
+                    app.studio.state,
+                    State::AccessChanged { denied: true }
+                ));
+                assert!(app.busy);
+                app.set_space(None, vec![], window, cx);
+                app.open_project(space.id, window, cx);
+            },
+            |app| {
+                assert!(app.studio.project.is_none());
+                assert!(matches!(app.studio.state, State::Closed));
+            },
+        );
     }
 
     #[gpui_kit::test]

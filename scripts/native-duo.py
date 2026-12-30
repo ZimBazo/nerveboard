@@ -167,17 +167,16 @@ def assert_caret(state, offset):
         raise RuntimeError("Remote insert did not preserve the anchored local caret")
 
 
-def abort(signum, frame):
-    raise RuntimeError("90 second timeout" if signum == signal.SIGALRM else "Terminated")
-
-
 @contextmanager
-def pinned_client():
+def pinned_client(*, timeout=90):
+    def abort(signum, frame):
+        raise RuntimeError(f"{timeout} second timeout" if signum == signal.SIGALRM else "Terminated")
+
     run = smoke.identity.create_run()
     binary = smoke.identity.pin_client(run)
     signal.signal(signal.SIGALRM, abort)
     signal.signal(signal.SIGTERM, abort)
-    signal.alarm(90)
+    signal.alarm(timeout)
     try:
         yield binary
     finally:

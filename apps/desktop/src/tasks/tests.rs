@@ -80,6 +80,59 @@ fn follow(app: &Entity<Desktop>, issue: &Issue, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn project_follows_the_moved_task_and_falls_back_when_its_deadline_is_removed(
+    cx: &mut TestAppContext,
+) {
+    with_note(cx, Role::Member, |app, mut linked, cx| {
+        let first = ("project-issue", 0usize);
+        let second = ("project-issue", 1usize);
+        let mut other = issue(linked.space_id, "Второй срок");
+        linked.due_date = Some("2027-01-01".into());
+        other.due_date = Some("2027-01-02".into());
+        cx.update(|window, cx| {
+            window.click("nav-studio", cx);
+            window.click("studio-project", cx);
+            app.update(cx, |app, _| {
+                app.studio
+                    .preview_issues(linked.space_id, vec![linked.clone(), other]);
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("project-back").focused(), Some(true));
+            window.click(first, cx);
+        });
+        for (due, moved) in [(Some("2027-01-03"), true), (None, false)] {
+            cx.update(|window, cx| {
+                linked.version += 1;
+                linked.due_date = due.map(str::to_owned);
+                app.read(cx).studio.test_panel().update(cx, |panel, cx| {
+                    panel.loaded(Ok(vec![linked.clone()]), window, cx);
+                });
+                window.render_frame(cx);
+                window.press("escape", cx);
+            });
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("project-count").label(),
+                    Some("Открытых задач · 2")
+                );
+                if moved {
+                    assert!(window.find(second).label().unwrap().contains(&linked.title));
+                    assert_eq!(window.find(second).focused(), Some(true));
+                    window.click(second, cx);
+                } else {
+                    assert!(window.try_find(second).is_none());
+                    assert_eq!(window.find("project-tasks").focused(), Some(true));
+                    window.click("nav-studio", cx);
+                    window.render_frame(cx);
+                    assert_eq!(window.find("studio-project").focused(), Some(true));
+                }
+            });
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn calendar_cancels_a_pending_link_and_returns_to_the_moved_task_without_losing_a_draft(
     cx: &mut TestAppContext,
 ) {

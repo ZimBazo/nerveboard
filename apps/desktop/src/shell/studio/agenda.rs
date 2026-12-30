@@ -14,7 +14,7 @@ use nerveboard_core::{Issue, IssueAssignee, IssueStatus, User};
 use uuid::Uuid;
 
 use super::{
-    Desktop, Section, section_header,
+    Desktop, Section, Studio, section_header,
     widgets::{Widget, Widgets},
 };
 use crate::{
@@ -27,7 +27,6 @@ pub(super) struct Agenda {
     team: bool,
     week: Option<NaiveDate>,
     pub(super) selected: Option<NaiveDate>,
-    pub(super) last_issue: Option<(Uuid, FocusHandle)>,
     fallback_focus: OnceCell<FocusHandle>,
 }
 
@@ -77,11 +76,16 @@ impl Agenda {
         issue.status != IssueStatus::Done && (self.team || issue.assignee_id() == Some(user))
     }
 
-    pub(super) fn return_focus(&self, issues: &[Issue], user: Uuid) -> Option<&FocusHandle> {
-        let (id, trigger) = self.last_issue.as_ref()?;
+    pub(super) fn return_focus<'a>(
+        &'a self,
+        issues: &[Issue],
+        user: Uuid,
+        id: Uuid,
+        trigger: &'a FocusHandle,
+    ) -> Option<&'a FocusHandle> {
         // The task can move to a different row or leave the filtered list altogether.
         if issues.iter().any(|issue| {
-            issue.id == *id
+            issue.id == id
                 && self.includes(issue, user)
                 && self.selected.is_none_or(|day| planned(issue, day))
         }) {
@@ -95,26 +99,29 @@ impl Agenda {
         self.week = week;
         self.selected = None;
     }
+}
 
-    pub(super) fn render(
+impl Studio {
+    pub(super) fn agenda_view(
         &self,
         issues: &[Issue],
         user: Uuid,
         today: NaiveDate,
-        create_focus: Option<&FocusHandle>,
-        widgets: &Widgets,
+        writable: bool,
         cx: &Context<Desktop>,
     ) -> Div {
+        let agenda = &self.agenda;
+        let widgets = self.preferences.widgets();
         let mut active: Vec<_> = issues
             .iter()
-            .filter(|issue| self.includes(issue, user))
+            .filter(|issue| agenda.includes(issue, user))
             .collect();
-        let title = if self.team {
+        let title = if agenda.team {
             "Задачи команды"
         } else {
             "Мои задачи"
         };
-        let scope = if self.team {
+        let scope = if agenda.team {
             "Мои задачи"
         } else {
             "Вся команда"
@@ -122,7 +129,7 @@ impl Agenda {
         // Hide the day filter while a week change is being written. A failed
         // write restores both the calendar and its previous selection.
         let dates = widgets.has(Widget::Dates);
-        let selected = self.selected.filter(|_| dates);
+        let selected = agenda.selected.filter(|_| dates);
         let schedule = column()
             .min_w_0()
             .flex_1()
@@ -133,11 +140,16 @@ impl Agenda {
                         .small()
                         .label(scope)
                         .when(selected.is_none(), |button| {
-                            button
-                                .track_focus(self.fallback_focus.get_or_init(|| cx.focus_handle()))
+                            button.track_focus(
+                                agenda.fallback_focus.get_or_init(|| cx.focus_handle()),
+                            )
                         })
                         .icon(icon(
-                            if self.team { Glyph::User } else { Glyph::Users },
+                            if agenda.team {
+                                Glyph::User
+                            } else {
+                                Glyph::Users
+                            },
                             15.,
                         ))
                         .on_click(cx.listener(|app, _, _, cx| {
@@ -147,7 +159,7 @@ impl Agenda {
                 ),
             )
             .when(dates, |schedule| {
-                schedule.child(self.calendar(&active, today, cx))
+                schedule.child(agenda.calendar(&active, today, cx))
             });
         if !widgets.has(Widget::Tasks) && selected.is_none() {
             return schedule;
@@ -170,14 +182,14 @@ impl Agenda {
                             .min_w_0()
                             .truncate(),
                     )
-                    .when_some(create_focus, |row, focus| {
+                    .when(writable, |row| {
                         row.child(
                             Button::new("studio-new-task")
                                 .ghost()
                                 .small()
                                 .icon(icon(Glyph::Plus, 14.))
                                 .label("Новая задача")
-                                .track_focus(focus)
+                                .track_focus(self.create_focus.get_or_init(|| cx.focus_handle()))
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     app.studio_task(None, window, cx)
                                 })),
@@ -197,7 +209,7 @@ impl Agenda {
             .when(active.is_empty(), |this| {
                 let text = if selected.is_some() {
                     "На этот день открытых задач нет."
-                } else if !self.team && issues.iter().any(|i| i.status != IssueStatus::Done) {
+                } else if !agenda.team && issues.iter().any(|i| i.status != IssueStatus::Done) {
                     "У вас нет открытых задач. Посмотрите задачи команды."
                 } else {
                     "Открытых задач пока нет."
@@ -212,12 +224,15 @@ impl Agenda {
                         .child(text),
                 )
             })
-            .children(active.into_iter().enumerate().map(|(index, issue)| {
-                let target = self.last_issue.as_ref().filter(|(id, _)| *id == issue.id);
-                issue_row(issue, index, today, target.map(|(_, focus)| focus), cx)
-            }))
+            .children(
+                active.into_iter().enumerate().map(|(index, issue)| {
+                    self.issue_row(("studio-issue", index), issue, today, cx)
+                }),
+            )
     }
+}
 
+impl Agenda {
     fn calendar(&self, active: &[&Issue], today: NaiveDate, cx: &Context<Desktop>) -> Div {
         let start = self
             .week
@@ -342,64 +357,67 @@ impl Agenda {
     }
 }
 
-fn issue_row(
-    issue: &Issue,
-    index: usize,
-    today: NaiveDate,
-    focus: Option<&FocusHandle>,
-    cx: &Context<Desktop>,
-) -> impl IntoElement + use<> {
-    let id = issue.id;
-    let due = date(issue.due_date.as_deref());
-    let overdue = due.is_some_and(|day| day < today);
-    let when = match (due, date(issue.start_date.as_deref())) {
-        (Some(day), _) if overdue => format!("Просрочено · {}", short_date(day, today.year())),
-        (Some(day), _) => short_date(day, today.year()),
-        (_, Some(day)) => format!("С {}", short_date(day, today.year())),
-        _ => "Без срока".to_owned(),
-    };
-    let status = tasks::status_name(&issue.status);
-    let label = format!("{} · {status} · {when}", tasks::issue_label(issue));
-    control(("studio-issue", index), label.clone())
-        .test_support()
-        .when_some(focus, |row, focus| row.track_focus(focus))
-        .flex()
-        .items_center()
-        .gap_3()
-        .h(px(65.))
-        .min_w_0()
-        .px_1()
-        .border_0()
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .focus_visible(|s| s.bg(rgb(TINT)))
-        .hover(|s| s.bg(rgb(PANEL)))
-        .tooltip(move |window, cx| {
-            Tooltip::new(label.clone())
-                .max_w(px(360.))
-                .build(window, cx)
-        })
-        .child(tasks::status_mark(&issue.status, cx))
-        .child(
-            column()
-                .min_w_0()
-                .flex_1()
-                .gap_1()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(issue.title.clone()),
-                )
-                .child(caption(format!("{} · {status}", issue.key)).truncate()),
-        )
-        .child(caption(when).when(overdue, |s| {
-            s.text_color(rgb(ERROR)).font_weight(FontWeight::SEMIBOLD)
-        }))
-        .when_some(issue.assignee.as_ref(), |row, who| {
-            row.child(avatar(&who.display_name, 22.))
-        })
-        .on_click(cx.listener(move |app, _, window, cx| app.studio_task(Some(id), window, cx)))
+impl Studio {
+    pub(super) fn issue_row(
+        &self,
+        row_id: (&'static str, usize),
+        issue: &Issue,
+        today: NaiveDate,
+        cx: &Context<Desktop>,
+    ) -> impl IntoElement + use<> {
+        let id = issue.id;
+        let target = self.last_issue.as_ref().filter(|(last, _)| *last == id);
+        let due = date(issue.due_date.as_deref());
+        let overdue = due.is_some_and(|day| day < today);
+        let when = match (due, date(issue.start_date.as_deref())) {
+            (Some(day), _) if overdue => format!("Просрочено · {}", short_date(day, today.year())),
+            (Some(day), _) => short_date(day, today.year()),
+            (_, Some(day)) => format!("С {}", short_date(day, today.year())),
+            _ => "Без срока".to_owned(),
+        };
+        let status = tasks::status_name(&issue.status);
+        let label = format!("{} · {status} · {when}", tasks::issue_label(issue));
+        control(row_id, label.clone())
+            .test_support()
+            .when_some(target, |row, (_, focus)| row.track_focus(focus))
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(65.))
+            .min_w_0()
+            .px_1()
+            .border_0()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .focus_visible(|s| s.bg(rgb(TINT)))
+            .hover(|s| s.bg(rgb(PANEL)))
+            .tooltip(move |window, cx| {
+                Tooltip::new(label.clone())
+                    .max_w(px(360.))
+                    .build(window, cx)
+            })
+            .child(tasks::status_mark(&issue.status, cx))
+            .child(
+                column()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(issue.title.clone()),
+                    )
+                    .child(caption(format!("{} · {status}", issue.key)).truncate()),
+            )
+            .child(caption(when).when(overdue, |s| {
+                s.text_color(rgb(ERROR)).font_weight(FontWeight::SEMIBOLD)
+            }))
+            .when_some(issue.assignee.as_ref(), |row, who| {
+                row.child(avatar(&who.display_name, 22.))
+            })
+            .on_click(cx.listener(move |app, _, window, cx| app.studio_task(Some(id), window, cx)))
+    }
 }
 
 #[cfg(test)]

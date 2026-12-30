@@ -478,6 +478,9 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.section == Section::Studio && section == Section::Studio {
+            return self.return_to_studio(window, cx);
+        }
         if self.busy || section == self.section || !self.can_leave(cx) {
             return;
         }
