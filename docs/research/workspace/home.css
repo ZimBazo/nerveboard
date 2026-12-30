@@ -375,8 +375,14 @@ div.library-item small { margin: 2px 0 0; font-size: 12px; }
 div.library-item:focus-within { background: var(--hover); }
 .library-item > button { flex: none; color: var(--secondary); background: var(--panel); }
 .library-item > svg { color: var(--accent); }
+.library-item[data-event] { display: grid; grid-template-columns: 16px 1fr auto; }
+.library-item .event-location { display: flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; font-size: 12px; }
+@media (max-width: 600px) {
+  .library-item[data-event] { row-gap: 6px; }
+  .event-location { grid-column: 2 / -1; }
+}
 @media (max-width: 760px), (pointer: coarse) {
-  .library-item > button { min-height: 44px; }
+  .library-item > button, .studio-library [data-read] { min-height: 44px; }
 }
 
 #covers button { display: flex; width: 205px; justify-content: start; padding: 8px; gap: 12px; }

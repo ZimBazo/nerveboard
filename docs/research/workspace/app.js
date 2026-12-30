@@ -206,12 +206,13 @@
       if (note) state.folded = state.folded.filter(item => item !== note.id);
     }
   }
-  function openNoteTask(block) {
-    const row = storedLink('Tasks', task => task.id === block.id);
-    if (!row) return NBTasks.open(block.id);
+  function openStoredTask(source) {
+    const row = storedLink('Tasks', task => task.id === source.id);
+    if (!row) return false;
     go(row.view, row);
-    // У одной задачи может быть несколько ссылок даже на одной странице.
-    history[cursor].fromTaskBlock = block;
+    // Несколько блоков или уведомлений могут ссылаться на одну задачу и менять порядок.
+    history[cursor].taskSource = source;
+    return true;
   }
   function openBoardPreview() {
     transitionBoard(() => {
@@ -623,9 +624,12 @@
       content.scrollTop = state.view === view ? next.scrollTop : 0;
       let target;
       if (next.tasks) target = NBTasks.returnToTask(content, next.tasks);
-      if (delta < 0 && from.fromTaskBlock && state.view === 'note') {
-        const index = findNote(noteId).blocks.indexOf(from.fromTaskBlock);
-        target = content.querySelector(`.doc-block[data-index="${index}"] .doc-task`);
+      if (delta < 0 && from.taskSource) {
+        if (state.view === 'inbox') target = NBStudio.eventButton(from.taskSource);
+        if (state.view === 'note') {
+          const index = findNote(noteId).blocks.indexOf(from.taskSource);
+          target = content.querySelector(`.doc-block[data-index="${index}"] .doc-task`);
+        }
         target?.scrollIntoView({block:'nearest'});
       }
       if (view === 'note' && state.view !== view) target = NBStudio.restoreButton({type:'Notes', id:noteId});
@@ -755,7 +759,7 @@
   window.NB = {
     state, save, saveProposal, render, esc, plainText, icon, avatar, go, updateTitle, action,
     fresh, openAgent, openBoardPreview, newPage, pageLink, storedLink, itemTitle, pagePaths, updateTracking, tree, account, key, baseKey,
-    statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, openNoteTask, newTask: NBTasks.create
+    statusIcon: NBTasks.statusIcon, openTask: NBTasks.open, openStoredTask, newTask: NBTasks.create
   };
   if (NBBoard.viewer()) return;
   render();

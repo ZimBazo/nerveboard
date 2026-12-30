@@ -63,6 +63,7 @@
     const { labels, priorities, statusIcon, options } = NBTasks;
     const fromDeadlines = document.activeElement.closest('.studio-tasks-block');
     const fromBlock = document.activeElement.closest('.doc-task-block')?.dataset.index;
+    const fromEvent = state.inbox[document.activeElement.dataset.event];
     const assignees = Object.fromEntries(state.people.map(name => [name, name]));
     const originIndex = task.origin && window.NBAgent ? NBAgentRules.locate(task.origin) : -1;
     const origin = originIndex >= 0 && state.notes.find(note => note.id === task.origin.id);
@@ -300,7 +301,7 @@
       sheet.close();
       if (store) {
         NBStudio.move('Tasks', task.id, store);
-        if (state.view === 'note') restoreFocus();
+        if (state.view === 'note' || state.view === 'inbox') restoreFocus();
         return;
       }
       if (button.hasAttribute('data-origin')) return NBAgent.source(task.origin);
@@ -316,6 +317,10 @@
       }
     };
     function restoreFocus() {
+      if (fromEvent) {
+        const button = NBStudio.eventButton(fromEvent);
+        if (button) return button.focus();
+      }
       const id = CSS.escape(task.id);
       const links = [...document.querySelectorAll(`#content :is([data-task-id="${id}"], [data-task="${id}"])`)]
         .filter(node => !node.closest('[inert], [hidden]'));

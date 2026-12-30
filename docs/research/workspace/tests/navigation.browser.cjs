@@ -448,10 +448,68 @@ async function checkNoteTasks(page, narrow) {
   assert.match(await second.innerText(), /В корзине/);
 }
 
+async function checkInbox(page, narrow) {
+  const activate = async (selector, hold = false) => {
+    if (narrow) return page.tap(selector);
+    if (!hold) return page.press(selector, 'Enter');
+    await page.focus(selector);
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+  };
+  const back = () => activate('#topbar [data-action=back]');
+  const event = i => `.library-item[data-event="${i}"]`;
+  const focused = async selector => assert.equal(await page.locator(selector + ':focus').count(), 1, selector);
+  const row = '.library-item [data-type=Tasks][data-id="ЗАП-3"]';
+  const restore = row + '[data-to=""]';
+  const read = () => page.evaluate(() => NB.state.inbox.map(item => item.read));
+  await page.goto(url);
+  await page.evaluate(() => {
+    const {state} = NB;
+    state.prefs.events = true;
+    state.prefs.sound = false;
+    const item = {id:'ЗАП-3', action:'Новый комментарий', read:false, date:Date.now()};
+    state.inbox = [{...item}, {...item}];
+    state.archivedNotes.push({id:item.id, title:'Подготовить каталог работ', blocks:[]});
+    NBStudio.move('Tasks', item.id, 'archived');
+    NB.go('inbox');
+  });
+  for (const [view, label] of [['archive','В архиве'], ['trash','В корзине']]) {
+    assert.ok((await page.innerText(event(1))).includes(label));
+    await activate(event(1), true);
+    assert.equal(await page.getAttribute('#content', 'data-view'), view);
+    await focused(restore);
+    assert.deepEqual(await read(), [false, true]);
+    await back();
+    await focused(event(1));
+    await activate('#topbar [data-action=forward]');
+    await focused(restore);
+    await activate(view === 'archive' ? row + '[data-to=trashed]' : restore);
+    await back();
+    await focused(event(1));
+  }
+  await activate(event(1));
+  assert.equal(await page.innerText('#task-sheet h2'), 'ЗАП-3');
+  await page.fill('#task-sheet [name=title]', 'Сверить каталог');
+  await activate('#task-sheet [type=submit]');
+  await focused(event(2));
+  assert.deepEqual(await read(), [false, false, true]);
+  await page.reload();
+  assert.match(await page.innerText(event(2)), /Сверить каталог/);
+  await activate(event(2));
+  await activate('#task-sheet [data-store=archived]');
+  await focused(event(2));
+  assert.match(await page.innerText(event(2)), /В архиве/);
+  await activate('[data-read]', true);
+  assert.deepEqual(await read(), [true, true, true]);
+  assert.equal(await page.getAttribute('#content', 'data-view'), 'inbox');
+  await focused(event(0));
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks, checkNoteTasks]) for (const narrow of [false, true]) {
+    for (const check of [checkTasks, checkPages, checkArchive, checkBoardPages, checkBoardTasks, checkNoteTasks, checkInbox]) for (const narrow of [false, true]) {
       const context = await browser.newContext({
         viewport:narrow ? {width:320, height:680} : {width:1280, height:820},
         hasTouch:narrow, reducedMotion:'reduce', offline:true

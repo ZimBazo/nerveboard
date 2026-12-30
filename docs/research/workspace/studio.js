@@ -36,7 +36,7 @@
       destination.push(entry);
     }
     state.recent = state.recent.filter(id => state.notes.some(note => note.id === id));
-    if (state.view === 'note' && type === 'Tasks') {
+    if (type === 'Tasks' && (state.view === 'note' || state.view === 'inbox')) {
       NB.save(true);
       NB.render();
       return;
@@ -47,6 +47,10 @@
     const button = document.querySelector(`.library-item [data-type="${type}"][data-id="${CSS.escape(id)}"][data-to=""]`);
     button?.scrollIntoView({block:'center'});
     return button;
+  }
+  function eventButton(entry) {
+    const index = NB.state.inbox.indexOf(entry);
+    return document.querySelector(`.library-item[data-event="${index}"]`);
   }
   function render(root) {
     const { state, esc, icon, statusIcon } = NB;
@@ -68,10 +72,13 @@
     }
     const rows = isInbox ? state.inbox.map((event, index) => {
       const task = state.tasks.find(t => t.id === event.id);
+      const stored = !task && NB.storedLink('Tasks', t => t.id === event.id);
+      const title = task ? NB.itemTitle(task) : stored?.title || 'Задача недоступна';
       return `<button class="library-item" data-event="${index}">
         ${event.read ? icon('check') : icon('bell')}
-        <span><small>${esc(event.action)} · ${event.id}</small>${esc(task?.title || 'Задача недоступна')}</span>
+        <span><small>${esc(event.action)} · ${esc(event.id)}</small>${esc(title)}</span>
         ${task ? statusIcon(task.status) : ''}
+        ${stored ? `<small class="event-location">${icon(stored.view, 14)}${stored.status}</small>` : ''}
       </button>`;
     }).join('') : ['Notes','Tasks'].map(type => state[prefix + type].map(row => item(row,type)).join('')).join('');
     root.innerHTML = `<article class="studio-library">
@@ -80,7 +87,7 @@
     </article>`;
     const library = root.querySelector('article');
     library.onkeydown = event => {
-      if (!isInbox && event.key === 'Enter' && event.repeat) event.preventDefault();
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
     };
     library.onclick = event => {
       const button = event.target.closest('button');
@@ -95,12 +102,21 @@
         remaining[Math.min(position, remaining.length - 1)]?.querySelector('button').focus();
         return;
       }
+      if (button.hasAttribute('data-read')) {
+        state.inbox.forEach(row => row.read = true);
+        NB.save();
+        NB.render();
+        root.querySelector('[data-event]')?.focus();
+        return;
+      }
       const entry = state.inbox[index];
-      if (entry) entry.read = true;
-      else state.inbox.forEach(row => row.read = true);
+      if (!entry) return;
+      entry.read = true;
+      if (NB.openStoredTask(entry)) return;
       NB.save();
       NB.render();
-      if (entry && state.tasks.some(task => task.id === entry.id)) NB.openTask(entry.id);
+      eventButton(entry).focus({preventScroll:true});
+      if (state.tasks.some(task => task.id === entry.id)) NB.openTask(entry.id);
     };
   }
   function login() {
@@ -172,5 +188,5 @@
     draw();
     dialog.showModal();
   }
-  window.NBStudio = { unread, notify, move, restoreButton, render, login };
+  window.NBStudio = { unread, notify, move, restoreButton, eventButton, render, login };
 })();

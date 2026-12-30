@@ -727,7 +727,7 @@
       }
       if (trigger.dataset.do === 'open') {
         trigger.focus({preventScroll:true});
-        NB.openNoteTask(block);
+        if (!NB.openStoredTask(block)) NB.openTask(block.id);
       }
       if (trigger.dataset.do === 'insert') insertMenu(i, trigger.getBoundingClientRect(), false);
       if (trigger.dataset.do === 'options') optionsMenu(i, trigger);
